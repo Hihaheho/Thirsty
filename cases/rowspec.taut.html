@@ -9,7 +9,7 @@
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// (through its borrows) as the same row built with repr::build. Run from</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="com">// thirsty/ with read access to fixtures/ and permission to invoke the</span>
 <a class="ln" id="L8" href="#L8">8</a><span class="com">// compiler.</span>
-<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, stop }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, env, stop }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::base
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> std::list
@@ -55,8 +55,8 @@
 <a class="ln" id="L52" href="#L52">52</a><span class="kw">fn</span> <span class="fn">row_names</span>(): <span class="ty">List</span>(<span class="ty">Text</span>) { [<span class="str">&quot;SpotRow&quot;</span>, <span class="str">&quot;MaybeName&quot;</span>, <span class="str">&quot;ValueName&quot;</span>, <span class="str">&quot;LitRow&quot;</span>, <span class="str">&quot;Unlit&quot;</span>, <span class="str">&quot;LabelRow&quot;</span>, <span class="str">&quot;PlainRow&quot;</span>, <span class="str">&quot;TextRow&quot;</span>] }
 <a class="ln" id="L53" href="#L53">53</a>
 <a class="ln" id="L54" href="#L54">54</a><span class="com">// The fixture's data definitions with the ones above.</span>
-<a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">datas</span>(): <span class="ty">List</span>(<span class="ty">NData</span>) ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, case_failed} {
-<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> c := <a href="#L31"><span class="fn">ok</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/get&quot;</span>, [<span class="str">&quot;get&quot;</span>]))
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">datas</span>(): <span class="ty">List</span>(<span class="ty">NData</span>) ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, case_failed} {
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> c := <a href="#L31"><span class="fn">ok</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/get&quot;</span>, [<span class="str">&quot;get&quot;</span>]))
 <a class="ln" id="L57" href="#L57">57</a>  <span class="kw">match</span> <span class="fn">nir::parse</span>(c.nir) {
 <a class="ln" id="L58" href="#L58">58</a>    <span class="ty">Err</span>(d) =&gt; <span class="kw">perform</span> <span class="fn">case_failed</span>(d.message)
 <a class="ln" id="L59" href="#L59">59</a>    <span class="ty">Ok</span>(tree) =&gt; <span class="fn">List::append</span>(<a href="#L31"><span class="fn">ok</span></a>(<span class="fn">nir_read</span>(tree)).datas, <a href="#L43"><span class="fn">described</span></a>())
@@ -86,7 +86,7 @@
 <a class="ln" id="L83" href="#L83">83</a><span class="kw">fn</span> <span class="fn">long_text</span>(): <span class="ty">Text</span> ! {div, overflow} { <a href="#L77"><span class="fn">repeat</span></a>(<span class="str">&quot;x&quot;</span>, <span class="num">512</span>) }
 <a class="ln" id="L84" href="#L84">84</a>
 <a class="ln" id="L85" href="#L85">85</a><span class="com">// a: Spot 1, Name 1, Label(&quot;hello&quot;, 5); b: Spot 2, Label(512 bytes, 6), Lit; c: Spot 3, Lit.</span>
-<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">fixture</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>): <a href="#L64"><span class="ty">Fx</span></a> ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">fixture</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>): <a href="#L64"><span class="ty">Fx</span></a> ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, case_failed} {
 <a class="ln" id="L87" href="#L87">87</a>  <span class="kw">let</span> ds := <a href="#L55"><span class="fn">datas</span></a>()
 <a class="ln" id="L88" href="#L88">88</a>  <span class="kw">var</span> ts := <span class="fn">types</span>()
 <a class="ln" id="L89" href="#L89">89</a>  <span class="kw">var</span> names := <a href="#L52"><span class="fn">row_names</span></a>()
@@ -208,7 +208,7 @@
 <a class="ln" id="L205" href="#L205">205</a>  <span class="kw">if</span> got != wanted { <span class="kw">perform</span> <span class="fn">case_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [what, <span class="str">&quot;: got &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, got), <span class="str">&quot; wanted &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, wanted)])) }
 <a class="ln" id="L206" href="#L206">206</a>}
 <a class="ln" id="L207" href="#L207">207</a>
-<a class="ln" id="L208" href="#L208">208</a><span class="kw">fn</span> <span class="fn">fixture_rows</span>(): <span class="ty">Unit</span> ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+<a class="ln" id="L208" href="#L208">208</a><span class="kw">fn</span> <span class="fn">fixture_rows</span>(): <span class="ty">Unit</span> ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, case_failed} {
 <a class="ln" id="L209" href="#L209">209</a>  <span class="kw">var</span> h := <span class="fn">heap</span>(<span class="kw">true</span>)
 <a class="ln" id="L210" href="#L210">210</a>  <span class="kw">let</span> f := <a href="#L86"><span class="fn">fixture</span></a>(&amp;<span class="kw">mut</span> h)
 <a class="ln" id="L211" href="#L211">211</a>  <span class="kw">let</span> ts := &amp;f.ts
@@ -248,7 +248,7 @@
 <a class="ln" id="L245" href="#L245">245</a>}
 <a class="ln" id="L246" href="#L246">246</a><span class="kw">fn</span> <span class="fn">nth_text</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">i</span>: u64): <span class="ty">Text</span> ! {overflow} { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> i == <span class="num">0</span> { x } <span class="kw">else</span> { <a href="#L246"><span class="fn">nth_text</span></a>(rest, i - <span class="num">1</span>) } } }
 <a class="ln" id="L247" href="#L247">247</a>
-<a class="ln" id="L248" href="#L248">248</a><span class="kw">fn</span> <span class="fn">boxed_rows</span>(): <span class="ty">Unit</span> ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+<a class="ln" id="L248" href="#L248">248</a><span class="kw">fn</span> <span class="fn">boxed_rows</span>(): <span class="ty">Unit</span> ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, case_failed} {
 <a class="ln" id="L249" href="#L249">249</a>  <span class="kw">var</span> h := <span class="fn">heap</span>(<span class="kw">true</span>)
 <a class="ln" id="L250" href="#L250">250</a>  <span class="kw">let</span> f := <a href="#L86"><span class="fn">fixture</span></a>(&amp;<span class="kw">mut</span> h)
 <a class="ln" id="L251" href="#L251">251</a>  <span class="kw">let</span> ts := &amp;f.ts
@@ -278,18 +278,18 @@
 <a class="ln" id="L275" href="#L275">275</a>}
 <a class="ln" id="L276" href="#L276">276</a><span class="kw">fn</span> <span class="fn">show_label</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">t</span>: <span class="ty">Text</span>, <span class="var">n</span>: i64): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div, overflow, divzero, case_failed} { <span class="kw">let</span> x := <a href="#L76"><span class="fn">label_of</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, t, n); <span class="fn">show</span>(&amp;h, &amp;ts, x) }
 <a class="ln" id="L277" href="#L277">277</a>
-<a class="ln" id="L278" href="#L278">278</a><span class="kw">fn</span> <span class="fn">rowspec_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L278" href="#L278">278</a><span class="kw">fn</span> <span class="fn">rowspec_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L279" href="#L279">279</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;rowspec.taut::rows of the fixture's row types delivered from store2 read as rows built in the heap&quot;</span>, () =&gt; {
 <a class="ln" id="L280" href="#L280">280</a>  <span class="kw">handle</span> { <a href="#L208"><span class="fn">fixture_rows</span></a>(); <span class="fn">expect</span>(<span class="kw">true</span>, <span class="str">&quot;fixture rows&quot;</span>) } <span class="kw">with</span> { <span class="fn">case_failed</span>(m) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, m), <span class="fn">divzero</span>() =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;division by zero&quot;</span>) }
 <a class="ln" id="L281" href="#L281">281</a>})
 <a class="ln" id="L282" href="#L282">282</a>}
-<a class="ln" id="L283" href="#L283">283</a><span class="kw">fn</span> <span class="fn">rowspec_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L283" href="#L283">283</a><span class="kw">fn</span> <span class="fn">rowspec_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L284" href="#L284">284</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;rowspec.taut::rows with a boxed component: &amp;C, Option(&amp;C), C, Option(C) and Has(C), Text of 5 and 512 bytes&quot;</span>, () =&gt; {
 <a class="ln" id="L285" href="#L285">285</a>  <span class="kw">handle</span> { <a href="#L248"><span class="fn">boxed_rows</span></a>(); <span class="fn">expect</span>(<span class="kw">true</span>, <span class="str">&quot;boxed rows&quot;</span>) } <span class="kw">with</span> { <span class="fn">case_failed</span>(m) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, m), <span class="fn">divzero</span>() =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;division by zero&quot;</span>) }
 <a class="ln" id="L286" href="#L286">286</a>})
 <a class="ln" id="L287" href="#L287">287</a>}
 <a class="ln" id="L288" href="#L288">288</a>
-<a class="ln" id="L289" href="#L289">289</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rowspec_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L289" href="#L289">289</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rowspec_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L290" href="#L290">290</a>  <a href="#L278"><span class="fn">rowspec_test_1</span></a>()
 <a class="ln" id="L291" href="#L291">291</a>  <a href="#L283"><span class="fn">rowspec_test_2</span></a>()
 <a class="ln" id="L292" href="#L292">292</a>}

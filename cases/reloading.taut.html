@@ -14,7 +14,7 @@
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> nir::print { nir_print }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> nir::read { nir_read }
 <a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> nir::syntax { nir, <span class="ty">nir::Closed</span> }
-<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { <span class="ty">Compiled</span>, compile_content_cached }
 <a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -29,11 +29,11 @@
 <a class="ln" id="L26" href="#L26">26</a>}
 <a class="ln" id="L27" href="#L27">27</a>
 <a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">load_content</span>(): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
-<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L30" href="#L30">30</a>} {
 <a class="ln" id="L31" href="#L31">31</a>  <span class="kw">handle</span> {
 <a class="ln" id="L32" href="#L32">32</a>    <span class="kw">let</span> project := <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/reloading/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L33" href="#L33">33</a>    #(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/reloading&quot;</span>, project.packages)))
+<a class="ln" id="L33" href="#L33">33</a>    #(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/reloading&quot;</span>, project.packages)))
 <a class="ln" id="L34" href="#L34">34</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L35" href="#L35">35</a>}
 <a class="ln" id="L36" href="#L36">36</a>
@@ -118,7 +118,7 @@
 <a class="ln" id="L115" href="#L115">115</a>  <span class="ty">Compiled</span> { nir: <span class="fn">nir_print</span>(<a href="#L95"><span class="fn">replace_functions</span></a>(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
 <a class="ln" id="L116" href="#L116">116</a>}
 <a class="ln" id="L117" href="#L117">117</a>
-<a class="ln" id="L118" href="#L118">118</a><span class="kw">fn</span> <span class="fn">reloading_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L118" href="#L118">118</a><span class="kw">fn</span> <span class="fn">reloading_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L119" href="#L119">119</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;reloading.taut::a call parked in an action resumes its old image while new calls use the reload&quot;</span>, () =&gt; {
 <a class="ln" id="L120" href="#L120">120</a>  <span class="kw">handle</span> {
 <a class="ln" id="L121" href="#L121">121</a>    <span class="kw">let</span> source := <a href="#L28"><span class="fn">load_content</span></a>()
@@ -147,7 +147,7 @@
 <a class="ln" id="L144" href="#L144">144</a>}
 <a class="ln" id="L145" href="#L145">145</a>
 <a class="ln" id="L146" href="#L146">146</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L147" href="#L147">147</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">reloading_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L147" href="#L147">147</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">reloading_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L148" href="#L148">148</a>  <a href="#L118"><span class="fn">reloading_test_1</span></a>()
 <a class="ln" id="L149" href="#L149">149</a>}
 </code></pre>

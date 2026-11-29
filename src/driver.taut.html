@@ -117,7 +117,7 @@
 <a class="ln" id="L114" href="#L114">114</a><span class="com">// The world type number of the registered component type `ty`.</span>
 <a class="ln" id="L115" href="#L115">115</a><span class="kw">fn</span> <span class="fn">component</span>(<span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">ty</span>: <span class="ty">NTy</span>): u64 ! {run_failed, div, overflow} {
 <a class="ln" id="L116" href="#L116">116</a>  <span class="kw">let</span> wanted := <a href="#L88"><span class="fn">unref</span></a>(ty)
-<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">let</span> found := <span class="kw">match</span> <a href="../src/compiler.taut.html#L900"><span class="fn">lookup</span></a>(&amp;ts, wanted) {
+<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">let</span> found := <span class="kw">match</span> <a href="../src/compiler.taut.html#L997"><span class="fn">lookup</span></a>(&amp;ts, wanted) {
 <a class="ln" id="L118" href="#L118">118</a>    <span class="ty">Some</span>(d) =&gt; <span class="kw">if</span> <a href="#L111"><span class="fn">bound</span></a>(types, d) { <a href="../src/stores/worlds.taut.html#L140"><span class="fn">type_number</span></a>(&amp;im, d) } <span class="kw">else</span> { <span class="ty">None</span> }
 <a class="ln" id="L119" href="#L119">119</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
 <a class="ln" id="L120" href="#L120">120</a>  }
@@ -148,7 +148,7 @@
 <a class="ln" id="L145" href="#L145">145</a>  }
 <a class="ln" id="L146" href="#L146">146</a>}
 <a class="ln" id="L147" href="#L147">147</a><span class="kw">fn</span> <span class="fn">state_type</span>(<span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">name</span>: <span class="ty">Text</span>): u64 ! {run_failed, div, overflow} {
-<a class="ln" id="L148" href="#L148">148</a>  <span class="kw">let</span> found := <span class="kw">match</span> <a href="../src/compiler.taut.html#L900"><span class="fn">lookup</span></a>(&amp;ts, ty) { <span class="ty">Some</span>(d) =&gt; <a href="../src/stores/worlds.taut.html#L140"><span class="fn">type_number</span></a>(&amp;im, d), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L148" href="#L148">148</a>  <span class="kw">let</span> found := <span class="kw">match</span> <a href="../src/compiler.taut.html#L997"><span class="fn">lookup</span></a>(&amp;ts, ty) { <span class="ty">Some</span>(d) =&gt; <a href="../src/stores/worlds.taut.html#L140"><span class="fn">type_number</span></a>(&amp;im, d), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
 <a class="ln" id="L149" href="#L149">149</a>  <span class="kw">match</span> found { <span class="ty">Some</span>(n) =&gt; n, <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;a State type was not bound: &quot;</span>, name)) }
 <a class="ln" id="L150" href="#L150">150</a>}
 <a class="ln" id="L151" href="#L151">151</a>
@@ -196,7 +196,7 @@
 <a class="ln" id="L193" href="#L193">193</a>}
 <a class="ln" id="L194" href="#L194">194</a><span class="com">// `get(T)`: the plan of one row of type `T`, the type the site returns.</span>
 <a class="ln" id="L195" href="#L195">195</a><span class="kw">fn</span> <span class="fn">resolve_get</span>(<span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">ask</span>: &amp;<span class="ty">Ask</span>): <a href="#L162"><span class="ty">Resolved</span></a> ! {run_failed, div, overflow} {
-<a class="ln" id="L196" href="#L196">196</a>  <span class="kw">match</span> <a href="../src/compiler.taut.html#L900"><span class="fn">lookup</span></a>(&amp;ts, ask.result) {
+<a class="ln" id="L196" href="#L196">196</a>  <span class="kw">match</span> <a href="../src/compiler.taut.html#L997"><span class="fn">lookup</span></a>(&amp;ts, ask.result) {
 <a class="ln" id="L197" href="#L197">197</a>    <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown compiled data type: &quot;</span>, <span class="fn">type_label</span>(ask.result)))
 <a class="ln" id="L198" href="#L198">198</a>    <span class="ty">Some</span>(r) =&gt; <span class="kw">match</span> <a href="../src/stores/rows.taut.html#L29"><span class="fn">plan_get</span></a>(&amp;ts, &amp;im, r) {
 <a class="ln" id="L199" href="#L199">199</a>      <span class="ty">Ok</span>(plan) =&gt; <span class="ty">Resolved</span> { op: <a href="../src/model.taut.html#L50"><span class="ty">OpGet</span></a>(r), plan: <span class="ty">Some</span>(<span class="ty">RowPlan</span> { row: r, plan: plan }) }

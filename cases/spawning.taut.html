@@ -9,7 +9,7 @@
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// each tick does.</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
-<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -24,11 +24,11 @@
 <a class="ln" id="L21" href="#L21">21</a>}
 <a class="ln" id="L22" href="#L22">22</a>
 <a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L24" href="#L24">24</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L24" href="#L24">24</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L25" href="#L25">25</a>} {
 <a class="ln" id="L26" href="#L26">26</a>  <span class="kw">handle</span> {
 <a class="ln" id="L27" href="#L27">27</a>    <span class="kw">let</span> project := <a href="#L19"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/spawning/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L28" href="#L28">28</a>    <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L19"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/spawning&quot;</span>, project.packages))))
+<a class="ln" id="L28" href="#L28">28</a>    <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L19"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/spawning&quot;</span>, project.packages))))
 <a class="ln" id="L29" href="#L29">29</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L30" href="#L30">30</a>}
 <a class="ln" id="L31" href="#L31">31</a>
@@ -76,7 +76,7 @@
 <a class="ln" id="L73" href="#L73">73</a>
 <a class="ln" id="L74" href="#L74">74</a><span class="kw">fn</span> <span class="fn">step</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} { <a href="#L19"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e)) }
 <a class="ln" id="L75" href="#L75">75</a>
-<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">spawning_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">spawning_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L77" href="#L77">77</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;spawning.taut::content spawns and despawns entities; Spawned, Despawned and independent triggers fire; another world's spawns stay there&quot;</span>, () =&gt; {
 <a class="ln" id="L78" href="#L78">78</a>  <span class="kw">handle</span> {
 <a class="ln" id="L79" href="#L79">79</a>    <span class="kw">let</span> t0 := <a href="#L74"><span class="fn">step</span></a>(<a href="#L23"><span class="fn">boot</span></a>())
@@ -125,7 +125,7 @@
 <a class="ln" id="L122" href="#L122">122</a>}
 <a class="ln" id="L123" href="#L123">123</a>
 <a class="ln" id="L124" href="#L124">124</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L125" href="#L125">125</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">spawning_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">spawning_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L126" href="#L126">126</a>  <a href="#L76"><span class="fn">spawning_test_1</span></a>()
 <a class="ln" id="L127" href="#L127">127</a>}
 </code></pre>

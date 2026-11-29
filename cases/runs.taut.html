@@ -9,7 +9,7 @@
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// ticks; `clock` (no query; world_state_get of Lingered and Ticks) counts</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="com">// Ticks; `idle` (always) counts its runs. The spare world starts empty.</span>
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
-<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -31,11 +31,11 @@
 <a class="ln" id="L28" href="#L28">28</a>}
 <a class="ln" id="L29" href="#L29">29</a>
 <a class="ln" id="L30" href="#L30">30</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L31" href="#L31">31</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L31" href="#L31">31</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L32" href="#L32">32</a>} {
 <a class="ln" id="L33" href="#L33">33</a>  <span class="kw">handle</span> {
 <a class="ln" id="L34" href="#L34">34</a>    <span class="kw">let</span> project := <a href="#L26"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/starts/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L35" href="#L35">35</a>    <a href="#L26"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L26"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/starts&quot;</span>, project.packages))))
+<a class="ln" id="L35" href="#L35">35</a>    <a href="#L26"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L26"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/starts&quot;</span>, project.packages))))
 <a class="ln" id="L36" href="#L36">36</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L37" href="#L37">37</a>}
 <a class="ln" id="L38" href="#L38">38</a>
@@ -86,7 +86,7 @@
 <a class="ln" id="L83" href="#L83">83</a>
 <a class="ln" id="L84" href="#L84">84</a><span class="kw">fn</span> <span class="fn">main_starts</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {scenario_failed, div, overflow} { <a href="#L80"><span class="fn">starts</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;main&quot;</span>, <span class="str">&quot;main::main&quot;</span>, name) }
 <a class="ln" id="L85" href="#L85">85</a>
-<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">runs_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">runs_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L87" href="#L87">87</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;runs.taut::a query-bound system starts where its query matches a non-empty archetype, and stops when it empties&quot;</span>, () =&gt; {
 <a class="ln" id="L88" href="#L88">88</a>  <span class="kw">handle</span> {
 <a class="ln" id="L89" href="#L89">89</a>    <span class="kw">var</span> e := <a href="#L30"><span class="fn">boot</span></a>()
@@ -108,7 +108,7 @@
 <a class="ln" id="L105" href="#L105">105</a>})
 <a class="ln" id="L106" href="#L106">106</a>}
 <a class="ln" id="L107" href="#L107">107</a>
-<a class="ln" id="L108" href="#L108">108</a><span class="kw">fn</span> <span class="fn">runs_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L108" href="#L108">108</a><span class="kw">fn</span> <span class="fn">runs_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L109" href="#L109">109</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;runs.taut::a parked continuation resumes where its system no longer starts&quot;</span>, () =&gt; {
 <a class="ln" id="L110" href="#L110">110</a>  <span class="kw">handle</span> {
 <a class="ln" id="L111" href="#L111">111</a>    <span class="kw">var</span> one := <a href="#L39"><span class="fn">steps</span></a>(<a href="#L30"><span class="fn">boot</span></a>(), <span class="num">1</span>)
@@ -125,7 +125,7 @@
 <a class="ln" id="L122" href="#L122">122</a>})
 <a class="ln" id="L123" href="#L123">123</a>}
 <a class="ln" id="L124" href="#L124">124</a>
-<a class="ln" id="L125" href="#L125">125</a><span class="kw">fn</span> <span class="fn">runs_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">fn</span> <span class="fn">runs_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L126" href="#L126">126</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;runs.taut::a system starts by the queries of its row, with or without ^; without a query, by its world_state_get cells; always everywhere&quot;</span>, () =&gt; {
 <a class="ln" id="L127" href="#L127">127</a>  <span class="kw">handle</span> {
 <a class="ln" id="L128" href="#L128">128</a>    <span class="kw">var</span> two := <a href="#L39"><span class="fn">steps</span></a>(<a href="#L30"><span class="fn">boot</span></a>(), <span class="num">2</span>)
@@ -145,7 +145,7 @@
 <a class="ln" id="L142" href="#L142">142</a>})
 <a class="ln" id="L143" href="#L143">143</a>}
 <a class="ln" id="L144" href="#L144">144</a>
-<a class="ln" id="L145" href="#L145">145</a><span class="kw">fn</span> <span class="fn">runs_test_4</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L145" href="#L145">145</a><span class="kw">fn</span> <span class="fn">runs_test_4</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L146" href="#L146">146</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;runs.taut::the same system runs in two worlds once both have matching data&quot;</span>, () =&gt; {
 <a class="ln" id="L147" href="#L147">147</a>  <span class="kw">handle</span> {
 <a class="ln" id="L148" href="#L148">148</a>    <span class="kw">var</span> two := <a href="#L39"><span class="fn">steps</span></a>(<a href="#L30"><span class="fn">boot</span></a>(), <span class="num">2</span>)
@@ -165,7 +165,7 @@
 <a class="ln" id="L162" href="#L162">162</a>  <span class="kw">match</span> <a href="../src/program.taut.html#L470"><span class="fn">rule_of</span></a>(<span class="str">&quot;starts.systems::idle&quot;</span>, facts, queries) { <span class="ty">Ok</span>(_) =&gt; <span class="str">&quot;accepted&quot;</span>, <span class="ty">Err</span>(m) =&gt; m }
 <a class="ln" id="L163" href="#L163">163</a>}
 <a class="ln" id="L164" href="#L164">164</a>
-<a class="ln" id="L165" href="#L165">165</a><span class="kw">fn</span> <span class="fn">runs_test_5</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L165" href="#L165">165</a><span class="kw">fn</span> <span class="fn">runs_test_5</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L166" href="#L166">166</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;runs.taut::a system with no query, no world_state_get and no always is rejected, naming it&quot;</span>, () =&gt; {
 <a class="ln" id="L167" href="#L167">167</a>  <span class="kw">handle</span> {
 <a class="ln" id="L168" href="#L168">168</a>    <span class="fn">expect</span>(<a href="#L161"><span class="fn">rule_error</span></a>(<span class="ty">Nil</span>, <span class="ty">Nil</span>) ==
@@ -184,7 +184,7 @@
 <a class="ln" id="L181" href="#L181">181</a>  <span class="kw">handle</span> { <span class="ty">Ok</span>({ <a href="../src/content.taut.html#L50"><span class="fn">check_cross_world</span></a>(&amp;ts, &amp;rs, &amp;ps); <a href="../src/content.taut.html#L63"><span class="fn">check_cross_reads</span></a>(&amp;rs, &amp;ps) }) } <span class="kw">with</span> { <span class="fn">build_error</span>(m) =&gt; <span class="ty">Err</span>(m) }
 <a class="ln" id="L182" href="#L182">182</a>}
 <a class="ln" id="L183" href="#L183">183</a>
-<a class="ln" id="L184" href="#L184">184</a><span class="kw">fn</span> <span class="fn">runs_test_6</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L184" href="#L184">184</a><span class="kw">fn</span> <span class="fn">runs_test_6</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L185" href="#L185">185</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;runs.taut::cross-world content without a placement is rejected&quot;</span>, () =&gt; {
 <a class="ln" id="L186" href="#L186">186</a>  <span class="kw">let</span> read := <span class="ty">ReadDef</span> { name: <span class="str">&quot;r&quot;</span>, read: <span class="ty">WorldRead</span> { world: <span class="str">&quot;main&quot;</span>, name: <span class="str">&quot;Main&quot;</span> } }
 <a class="ln" id="L187" href="#L187">187</a>  <span class="fn">expect</span>(<a href="#L180"><span class="fn">cross_ok</span></a>(<span class="ty">Nil</span>, [read], <span class="ty">Nil</span>) == <span class="ty">Err</span>(<span class="str">&quot;r reads world main and has no placement; cross-world content names the namespaces of the one world it runs in&quot;</span>), <span class="str">&quot;a world read needs a placement&quot;</span>)
@@ -198,7 +198,7 @@
 <a class="ln" id="L195" href="#L195">195</a>}
 <a class="ln" id="L196" href="#L196">196</a>
 <a class="ln" id="L197" href="#L197">197</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L198" href="#L198">198</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">runs_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L198" href="#L198">198</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">runs_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L199" href="#L199">199</a>  <a href="#L86"><span class="fn">runs_test_1</span></a>()
 <a class="ln" id="L200" href="#L200">200</a>  <a href="#L108"><span class="fn">runs_test_2</span></a>()
 <a class="ln" id="L201" href="#L201">201</a>  <a href="#L125"><span class="fn">runs_test_3</span></a>()

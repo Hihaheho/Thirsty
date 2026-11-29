@@ -8,7 +8,7 @@
 <a class="ln" id="L5" href="#L5">5</a><span class="com">// compiler. fixtures/lookup/lookup/systems/src/lookup.taut says what each</span>
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// tick does.</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
-<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -23,11 +23,11 @@
 <a class="ln" id="L20" href="#L20">20</a>}
 <a class="ln" id="L21" href="#L21">21</a>
 <a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L24" href="#L24">24</a>} {
 <a class="ln" id="L25" href="#L25">25</a>  <span class="kw">handle</span> {
 <a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> project := <a href="#L18"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/lookup/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L27" href="#L27">27</a>    <a href="#L18"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/lookup&quot;</span>, project.packages))))
+<a class="ln" id="L27" href="#L27">27</a>    <a href="#L18"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/lookup&quot;</span>, project.packages))))
 <a class="ln" id="L28" href="#L28">28</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L29" href="#L29">29</a>}
 <a class="ln" id="L30" href="#L30">30</a>
@@ -57,7 +57,7 @@
 <a class="ln" id="L54" href="#L54">54</a>
 <a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">shown</span>(<span class="var">n</span>: i64): <span class="ty">Text</span> { <span class="fn">Text::of_i64</span>(n) }
 <a class="ln" id="L56" href="#L56">56</a>
-<a class="ln" id="L57" href="#L57">57</a><span class="kw">fn</span> <span class="fn">lookup_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">fn</span> <span class="fn">lookup_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L58" href="#L58">58</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;lookup.taut::an index kept by content finds what a walk finds, follows the run's own changes as documented, and is the same after a load&quot;</span>, () =&gt; {
 <a class="ln" id="L59" href="#L59">59</a>  <span class="kw">handle</span> {
 <a class="ln" id="L60" href="#L60">60</a>    <span class="kw">var</span> t0 := <a href="#L53"><span class="fn">step</span></a>(<a href="#L22"><span class="fn">boot</span></a>())
@@ -81,7 +81,7 @@
 <a class="ln" id="L78" href="#L78">78</a>}
 <a class="ln" id="L79" href="#L79">79</a>
 <a class="ln" id="L80" href="#L80">80</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L81" href="#L81">81</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">lookup_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L81" href="#L81">81</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">lookup_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L82" href="#L82">82</a>  <a href="#L57"><span class="fn">lookup_test_1</span></a>()
 <a class="ln" id="L83" href="#L83">83</a>}
 </code></pre>

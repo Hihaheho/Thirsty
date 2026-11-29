@@ -22,7 +22,7 @@
 <a class="ln" id="L19" href="#L19">19</a><span class="com">//</span>
 <a class="ln" id="L20" href="#L20">20</a><span class="com">// Run from thirsty/, with read access to the games and permission to invoke</span>
 <a class="ln" id="L21" href="#L21">21</a><span class="com">// the compiler.</span>
-<a class="ln" id="L22" href="#L22">22</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L23" href="#L23">23</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { <span class="ty">Compiled</span>, compile_content_cached }
 <a class="ln" id="L24" href="#L24">24</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { <span class="ty">Project</span>, parse_project, with_packages }
 <a class="ln" id="L25" href="#L25">25</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -87,16 +87,16 @@
 <a class="ln" id="L84" href="#L84">84</a><span class="com">// The project of `root` as its `Thirsty.eure` writes it, then with `mods` in</span>
 <a class="ln" id="L85" href="#L85">85</a><span class="com">// place of its own when given, and its compiled content.</span>
 <a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">compiled_with</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
-<a class="ln" id="L87" href="#L87">87</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L87" href="#L87">87</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L88" href="#L88">88</a>} {
 <a class="ln" id="L89" href="#L89">89</a>  <span class="kw">handle</span> {
 <a class="ln" id="L90" href="#L90">90</a>    <span class="kw">let</span> authored := <a href="#L31"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/Thirsty.eure&quot;</span>))))
 <a class="ln" id="L91" href="#L91">91</a>    <span class="kw">let</span> project := <span class="kw">match</span> mods { <span class="ty">Nil</span> =&gt; authored, _ =&gt; <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(authored, mods) }
-<a class="ln" id="L92" href="#L92">92</a>    #(authored, #(project, <a href="#L31"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages))))
+<a class="ln" id="L92" href="#L92">92</a>    #(authored, #(project, <a href="#L31"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(root, project.packages))))
 <a class="ln" id="L93" href="#L93">93</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L94" href="#L94">94</a>}
 <a class="ln" id="L95" href="#L95">95</a><span class="kw">fn</span> <span class="fn">compiled</span>(<span class="var">root</span>: <span class="ty">Text</span>): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
-<a class="ln" id="L96" href="#L96">96</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L96" href="#L96">96</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L97" href="#L97">97</a>} {
 <a class="ln" id="L98" href="#L98">98</a>  <a href="#L86"><span class="fn">compiled_with</span></a>(root, <span class="ty">Nil</span>).snd
 <a class="ln" id="L99" href="#L99">99</a>}
@@ -136,7 +136,7 @@
 <a class="ln" id="L133" href="#L133">133</a>}
 <a class="ln" id="L134" href="#L134">134</a>
 <a class="ln" id="L135" href="#L135">135</a><span class="kw">fn</span> <span class="fn">round_trip</span>(<span class="var">t</span>: <a href="#L45"><span class="ty">Trip</span></a>): <span class="ty">Text</span> ! {
-<a class="ln" id="L136" href="#L136">136</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+<a class="ln" id="L136" href="#L136">136</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 <a class="ln" id="L137" href="#L137">137</a>} {
 <a class="ln" id="L138" href="#L138">138</a>  <span class="kw">let</span> given := <a href="#L86"><span class="fn">compiled_with</span></a>(t.root, t.mods)
 <a class="ln" id="L139" href="#L139">139</a>  <span class="kw">let</span> begun := given.snd
@@ -217,7 +217,7 @@
 <a class="ln" id="L214" href="#L214">214</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [t.name, <span class="str">&quot;: a save of &quot;</span>, <span class="fn">Text::of_u64</span>(<span class="fn">Text::len</span>(text)), <span class="str">&quot; bytes with &quot;</span>, <span class="fn">Text::of_u64</span>(waiting), <span class="str">&quot; parked continuations loads back, and &quot;</span>, <span class="fn">Text::of_i64</span>(t.after), <span class="str">&quot; ticks go on alike&quot;</span>])
 <a class="ln" id="L215" href="#L215">215</a>}
 <a class="ln" id="L216" href="#L216">216</a>
-<a class="ln" id="L217" href="#L217">217</a><span class="kw">fn</span> <span class="fn">trip</span>(<span class="var">t</span>: <a href="#L45"><span class="ty">Trip</span></a>): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L217" href="#L217">217</a><span class="kw">fn</span> <span class="fn">trip</span>(<span class="var">t</span>: <a href="#L45"><span class="ty">Trip</span></a>): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L218" href="#L218">218</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;roundtrip.taut::&quot;</span>, t.name, <span class="str">&quot; saves, loads back as it was and goes on as the world never saved&quot;</span>]), () =&gt; {
 <a class="ln" id="L219" href="#L219">219</a>  <span class="kw">handle</span> {
 <a class="ln" id="L220" href="#L220">220</a>    <span class="kw">let</span> summary := <a href="#L135"><span class="fn">round_trip</span></a>(t)
@@ -228,14 +228,14 @@
 <a class="ln" id="L225" href="#L225">225</a>  }
 <a class="ln" id="L226" href="#L226">226</a>})
 <a class="ln" id="L227" href="#L227">227</a>}
-<a class="ln" id="L228" href="#L228">228</a><span class="kw">fn</span> <span class="fn">each_trip</span>(<span class="var">ts</span>: <span class="ty">List</span>(<a href="#L45"><span class="ty">Trip</span></a>)): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L228" href="#L228">228</a><span class="kw">fn</span> <span class="fn">each_trip</span>(<span class="var">ts</span>: <span class="ty">List</span>(<a href="#L45"><span class="ty">Trip</span></a>)): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L229" href="#L229">229</a>  <span class="kw">match</span> ts { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(t, rest) =&gt; { <a href="#L217"><span class="fn">trip</span></a>(t); <a href="#L228"><span class="fn">each_trip</span></a>(rest) } }
 <a class="ln" id="L230" href="#L230">230</a>}
 <a class="ln" id="L231" href="#L231">231</a>
 <a class="ln" id="L232" href="#L232">232</a><span class="com">// A save of one program does not load in another: its stored types are not</span>
 <a class="ln" id="L233" href="#L233">233</a><span class="com">// the running program's. The running world stays, and its heap adds up.</span>
 <a class="ln" id="L234" href="#L234">234</a><span class="kw">fn</span> <span class="fn">foreign</span>(): <span class="ty">Text</span> ! {
-<a class="ln" id="L235" href="#L235">235</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+<a class="ln" id="L235" href="#L235">235</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 <a class="ln" id="L236" href="#L236">236</a>} {
 <a class="ln" id="L237" href="#L237">237</a>  <span class="kw">let</span> boids := <a href="#L95"><span class="fn">compiled</span></a>(<span class="str">&quot;boids&quot;</span>)
 <a class="ln" id="L238" href="#L238">238</a>  <span class="kw">let</span> cells := <a href="#L95"><span class="fn">compiled</span></a>(<span class="str">&quot;cells&quot;</span>)
@@ -254,7 +254,7 @@
 <a class="ln" id="L251" href="#L251">251</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;refused: &quot;</span>, reason, <span class="str">&quot; | &quot;</span>, old])
 <a class="ln" id="L252" href="#L252">252</a>}
 <a class="ln" id="L253" href="#L253">253</a>
-<a class="ln" id="L254" href="#L254">254</a><span class="kw">fn</span> <span class="fn">persist_refusals</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L254" href="#L254">254</a><span class="kw">fn</span> <span class="fn">persist_refusals</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L255" href="#L255">255</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;roundtrip.taut::a save that does not fit the running program is refused and the running world stays&quot;</span>, () =&gt; {
 <a class="ln" id="L256" href="#L256">256</a>  <span class="kw">handle</span> {
 <a class="ln" id="L257" href="#L257">257</a>    <span class="kw">let</span> reasons := <a href="#L234"><span class="fn">foreign</span></a>()
@@ -267,7 +267,7 @@
 <a class="ln" id="L264" href="#L264">264</a>}
 <a class="ln" id="L265" href="#L265">265</a>
 <a class="ln" id="L266" href="#L266">266</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L267" href="#L267">267</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">roundtrip_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L267" href="#L267">267</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">roundtrip_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L268" href="#L268">268</a>  <a href="#L228"><span class="fn">each_trip</span></a>(<a href="#L47"><span class="fn">trips</span></a>())
 <a class="ln" id="L269" href="#L269">269</a>  <a href="#L254"><span class="fn">persist_refusals</span></a>()
 <a class="ln" id="L270" href="#L270">270</a>}

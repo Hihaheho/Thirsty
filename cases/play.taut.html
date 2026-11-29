@@ -11,7 +11,7 @@
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> nir::read { nir_read }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> nir::syntax { nir, <span class="ty">nir::Closed</span> }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
-<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { <span class="ty">Compiled</span>, compile_content_cached }
 <a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -36,17 +36,17 @@
 <a class="ln" id="L33" href="#L33">33</a>}
 <a class="ln" id="L34" href="#L34">34</a>
 <a class="ln" id="L35" href="#L35">35</a><span class="kw">fn</span> <span class="fn">load_content</span>(<span class="var">root</span>: <span class="ty">Text</span>): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
-<a class="ln" id="L36" href="#L36">36</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L36" href="#L36">36</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L37" href="#L37">37</a>} {
 <a class="ln" id="L38" href="#L38">38</a>  <span class="com">// A read failure is a scenario failure with its message.</span>
 <a class="ln" id="L39" href="#L39">39</a>  <span class="kw">handle</span> {
 <a class="ln" id="L40" href="#L40">40</a>    <span class="kw">let</span> project := <a href="#L21"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/Thirsty.eure&quot;</span>]))))
-<a class="ln" id="L41" href="#L41">41</a>    #(project, <a href="#L21"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages)))
+<a class="ln" id="L41" href="#L41">41</a>    #(project, <a href="#L21"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(root, project.packages)))
 <a class="ln" id="L42" href="#L42">42</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L43" href="#L43">43</a>}
 <a class="ln" id="L44" href="#L44">44</a>
 <a class="ln" id="L45" href="#L45">45</a><span class="kw">fn</span> <span class="fn">boot</span>(<span class="var">root</span>: <span class="ty">Text</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L46" href="#L46">46</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L46" href="#L46">46</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L47" href="#L47">47</a>} {
 <a class="ln" id="L48" href="#L48">48</a>  <span class="kw">let</span> source := <a href="#L35"><span class="fn">load_content</span></a>(root)
 <a class="ln" id="L49" href="#L49">49</a>  <a href="#L21"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(source.fst, source.snd))
@@ -105,7 +105,7 @@
 <a class="ln" id="L102" href="#L102">102</a>  <span class="fn">expect</span>(dx == vx &amp;&amp; dy == vy, <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [name, <span class="str">&quot; velocity &quot;</span>, <span class="fn">Text::of_i64</span>(dx), <span class="str">&quot;,&quot;</span>, <span class="fn">Text::of_i64</span>(dy)]))
 <a class="ln" id="L103" href="#L103">103</a>}
 <a class="ln" id="L104" href="#L104">104</a>
-<a class="ln" id="L105" href="#L105">105</a><span class="kw">fn</span> <span class="fn">play_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L105" href="#L105">105</a><span class="kw">fn</span> <span class="fn">play_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L106" href="#L106">106</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;play.taut::boids follows the compiled sense, steer and move schedule&quot;</span>, () =&gt; {
 <a class="ln" id="L107" href="#L107">107</a>  <span class="kw">handle</span> {
 <a class="ln" id="L108" href="#L108">108</a>    <span class="kw">let</span> first := <a href="#L21"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L45"><span class="fn">boot</span></a>(<span class="str">&quot;boids&quot;</span>)))
@@ -173,7 +173,7 @@
 <a class="ln" id="L170" href="#L170">170</a>  <span class="ty">Compiled</span> { nir: <span class="fn">nir_print</span>(<a href="#L150"><span class="fn">replace_functions</span></a>(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
 <a class="ln" id="L171" href="#L171">171</a>}
 <a class="ln" id="L172" href="#L172">172</a>
-<a class="ln" id="L173" href="#L173">173</a><span class="kw">fn</span> <span class="fn">play_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L173" href="#L173">173</a><span class="kw">fn</span> <span class="fn">play_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L174" href="#L174">174</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;play.taut::boids reload keeps live IDs and dirty values and rejects an invalid candidate&quot;</span>, () =&gt; {
 <a class="ln" id="L175" href="#L175">175</a>  <span class="kw">handle</span> {
 <a class="ln" id="L176" href="#L176">176</a>    <span class="kw">let</span> source := <a href="#L35"><span class="fn">load_content</span></a>(<span class="str">&quot;boids&quot;</span>)
@@ -217,7 +217,7 @@
 <a class="ln" id="L214" href="#L214">214</a>  }
 <a class="ln" id="L215" href="#L215">215</a>}
 <a class="ln" id="L216" href="#L216">216</a>
-<a class="ln" id="L217" href="#L217">217</a><span class="kw">fn</span> <span class="fn">play_test_6</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L217" href="#L217">217</a><span class="kw">fn</span> <span class="fn">play_test_6</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L218" href="#L218">218</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;play.taut::cells keeps a State per system and a WorldState per type across ticks&quot;</span>, () =&gt; {
 <a class="ln" id="L219" href="#L219">219</a>  <span class="kw">handle</span> {
 <a class="ln" id="L220" href="#L220">220</a>    <span class="kw">let</span> two := <a href="#L21"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L21"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L45"><span class="fn">boot</span></a>(<span class="str">&quot;cells&quot;</span>)))))
@@ -232,7 +232,7 @@
 <a class="ln" id="L229" href="#L229">229</a>}
 <a class="ln" id="L230" href="#L230">230</a>
 <a class="ln" id="L231" href="#L231">231</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L232" href="#L232">232</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">play_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L232" href="#L232">232</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">play_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L233" href="#L233">233</a>  <a href="#L105"><span class="fn">play_test_1</span></a>()
 <a class="ln" id="L234" href="#L234">234</a>  <a href="#L173"><span class="fn">play_test_3</span></a>()
 <a class="ln" id="L235" href="#L235">235</a>  <a href="#L217"><span class="fn">play_test_6</span></a>()

@@ -14,7 +14,7 @@
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
 <a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
-<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> nir::model { <span class="ty">NExpr</span>, <span class="ty">NKind</span>, <span class="ty">NPackage</span>, <span class="ty">NTy</span> }
 <a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> nir::print { nir_print }
 <a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> nir::read { nir_read }
@@ -129,7 +129,7 @@
 <a class="ln" id="L126" href="#L126">126</a><span class="com">// content. `authored`: the project as its `Thirsty.eure` writes it;</span>
 <a class="ln" id="L127" href="#L127">127</a><span class="com">// `project` and `running`: what runs now.</span>
 <a class="ln" id="L128" href="#L128">128</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">candidate</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">authored</span>: <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, <span class="var">project</span>: <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, <span class="var">running</span>: &amp;<a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a>, <span class="var">edit</span>: <a href="#L28"><span class="ty">Edit</span></a>): <span class="ty">Result</span>(<a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a>, <span class="ty">Text</span>) ! {
-<a class="ln" id="L129" href="#L129">129</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+<a class="ln" id="L129" href="#L129">129</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow,
 <a class="ln" id="L130" href="#L130">130</a>} {
 <a class="ln" id="L131" href="#L131">131</a>  <span class="kw">match</span> edit {
 <a class="ln" id="L132" href="#L132">132</a>    <span class="ty">Same</span> =&gt; <span class="ty">Ok</span>(#(project, running))
@@ -137,7 +137,7 @@
 <a class="ln" id="L134" href="#L134">134</a>    <span class="ty">NoEntries</span> =&gt; <span class="ty">Ok</span>(#(project, <span class="ty">Compiled</span> { nir: running.nir, entries: <span class="ty">Nil</span>, actions: <span class="ty">Nil</span>, events: <span class="ty">Nil</span>, packages: running.packages }))
 <a class="ln" id="L135" href="#L135">135</a>    <span class="ty">Mods</span>(mods) =&gt; {
 <a class="ln" id="L136" href="#L136">136</a>      <span class="kw">let</span> next := <span class="kw">match</span> mods { <span class="ty">Nil</span> =&gt; authored, _ =&gt; <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(authored, mods) }
-<a class="ln" id="L137" href="#L137">137</a>      <span class="kw">match</span> <a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, next.packages) { <span class="ty">Ok</span>(c) =&gt; <span class="ty">Ok</span>(#(next, c)), <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m) }
+<a class="ln" id="L137" href="#L137">137</a>      <span class="kw">match</span> <a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(root, next.packages) { <span class="ty">Ok</span>(c) =&gt; <span class="ty">Ok</span>(#(next, c)), <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m) }
 <a class="ln" id="L138" href="#L138">138</a>    }
 <a class="ln" id="L139" href="#L139">139</a>  }
 <a class="ln" id="L140" href="#L140">140</a>}

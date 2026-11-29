@@ -8,7 +8,7 @@
 <a class="ln" id="L5" href="#L5">5</a><span class="com">// compiler. fixtures/get/get/systems/src/get.taut says what probe reads;</span>
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// fixtures/peek has a system whose row has `get` and no query.</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
-<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -23,11 +23,11 @@
 <a class="ln" id="L20" href="#L20">20</a>}
 <a class="ln" id="L21" href="#L21">21</a>
 <a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">boot</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="ty">Text</span>) ! {
-<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L24" href="#L24">24</a>} {
 <a class="ln" id="L25" href="#L25">25</a>  <span class="kw">handle</span> {
 <a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> project := <a href="#L18"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/Thirsty.eure&quot;</span>))))
-<a class="ln" id="L27" href="#L27">27</a>    <a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(dir, project.packages)))
+<a class="ln" id="L27" href="#L27">27</a>    <a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(dir, project.packages)))
 <a class="ln" id="L28" href="#L28">28</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L29" href="#L29">29</a>}
 <a class="ln" id="L30" href="#L30">30</a>
@@ -55,7 +55,7 @@
 <a class="ln" id="L52" href="#L52">52</a>
 <a class="ln" id="L53" href="#L53">53</a><span class="kw">fn</span> <span class="fn">shown</span>(<span class="var">n</span>: i64): <span class="ty">Text</span> { <span class="fn">Text::of_i64</span>(n) }
 <a class="ln" id="L54" href="#L54">54</a>
-<a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">get_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">get_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L56" href="#L56">56</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;get.taut::get returns the row of one entity, None for an absent Option field and the borrow of a present one, and refuses a missing entity or component&quot;</span>, () =&gt; {
 <a class="ln" id="L57" href="#L57">57</a>  <span class="kw">handle</span> {
 <a class="ln" id="L58" href="#L58">58</a>    <span class="kw">let</span> t0 := <a href="#L18"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L18"><span class="fn">result</span></a>(<a href="#L22"><span class="fn">boot</span></a>(<span class="str">&quot;fixtures/get&quot;</span>))))
@@ -71,7 +71,7 @@
 <a class="ln" id="L68" href="#L68">68</a>})
 <a class="ln" id="L69" href="#L69">69</a>}
 <a class="ln" id="L70" href="#L70">70</a>
-<a class="ln" id="L71" href="#L71">71</a><span class="kw">fn</span> <span class="fn">get_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L71" href="#L71">71</a><span class="kw">fn</span> <span class="fn">get_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L72" href="#L72">72</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;get.taut::a row with entity: Entity and a filter field, and the run's own earlier update&quot;</span>, () =&gt; {
 <a class="ln" id="L73" href="#L73">73</a>  <span class="kw">handle</span> {
 <a class="ln" id="L74" href="#L74">74</a>    <span class="kw">let</span> t0 := <a href="#L18"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L18"><span class="fn">result</span></a>(<a href="#L22"><span class="fn">boot</span></a>(<span class="str">&quot;fixtures/get&quot;</span>))))
@@ -84,7 +84,7 @@
 <a class="ln" id="L81" href="#L81">81</a>})
 <a class="ln" id="L82" href="#L82">82</a>}
 <a class="ln" id="L83" href="#L83">83</a>
-<a class="ln" id="L84" href="#L84">84</a><span class="kw">fn</span> <span class="fn">get_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L84" href="#L84">84</a><span class="kw">fn</span> <span class="fn">get_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L85" href="#L85">85</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;get.taut::a system whose row has get and no query is rejected at install as one with no query&quot;</span>, () =&gt; {
 <a class="ln" id="L86" href="#L86">86</a>  <span class="kw">handle</span> {
 <a class="ln" id="L87" href="#L87">87</a>    <span class="kw">let</span> refused := <span class="kw">match</span> <a href="#L22"><span class="fn">boot</span></a>(<span class="str">&quot;fixtures/peek&quot;</span>) { <span class="ty">Ok</span>(_) =&gt; <span class="str">&quot;installed&quot;</span>, <span class="ty">Err</span>(m) =&gt; m }
@@ -96,7 +96,7 @@
 <a class="ln" id="L93" href="#L93">93</a>}
 <a class="ln" id="L94" href="#L94">94</a>
 <a class="ln" id="L95" href="#L95">95</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L96" href="#L96">96</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">get_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">get_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L97" href="#L97">97</a>  <a href="#L55"><span class="fn">get_test_1</span></a>()
 <a class="ln" id="L98" href="#L98">98</a>  <a href="#L71"><span class="fn">get_test_2</span></a>()
 <a class="ln" id="L99" href="#L99">99</a>  <a href="#L84"><span class="fn">get_test_3</span></a>()

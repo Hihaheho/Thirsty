@@ -10,7 +10,7 @@
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
-<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> repr::host { generation_image }
 <a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> frames::frame { decode_frame }
@@ -29,13 +29,13 @@
 <a class="ln" id="L26" href="#L26">26</a>}
 <a class="ln" id="L27" href="#L27">27</a>
 <a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L30" href="#L30">30</a>} {
 <a class="ln" id="L31" href="#L31">31</a>  <span class="kw">handle</span> {
 <a class="ln" id="L32" href="#L32">32</a>    <span class="kw">let</span> source := <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;cells/Thirsty.eure&quot;</span>)
 <a class="ln" id="L33" href="#L33">33</a>    <span class="kw">let</span> plain := <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(source))
 <a class="ln" id="L34" href="#L34">34</a>    <span class="kw">let</span> project := <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(plain, <span class="fn">List::append</span>(plain.packages, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L87"><span class="fn">render_settings</span></a>(source)).mods))
-<a class="ln" id="L35" href="#L35">35</a>    <a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L632"><span class="fn">compile_content</span></a>(<span class="str">&quot;cells&quot;</span>, project.packages))))
+<a class="ln" id="L35" href="#L35">35</a>    <a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L723"><span class="fn">compile_content</span></a>(<span class="str">&quot;cells&quot;</span>, project.packages))))
 <a class="ln" id="L36" href="#L36">36</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L37" href="#L37">37</a>}
 <a class="ln" id="L38" href="#L38">38</a>

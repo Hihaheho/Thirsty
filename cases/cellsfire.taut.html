@@ -7,7 +7,7 @@
 <a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
 <a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
 <a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
-<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../src/observe.taut&quot;</span> { <span class="ty">ObservedComponent</span>, <span class="ty">ObservedEntity</span>, <span class="ty">ObservedNamespace</span>, observe_world }
@@ -23,11 +23,11 @@
 <a class="ln" id="L20" href="#L20">20</a><span class="kw">fn</span> <span class="fn">scene_mods</span>(): <span class="ty">List</span>(<span class="ty">Text</span>) { [<span class="str">&quot;world&quot;</span>, <span class="str">&quot;stone&quot;</span>, <span class="str">&quot;water&quot;</span>, <span class="str">&quot;wood&quot;</span>, <span class="str">&quot;health&quot;</span>, <span class="str">&quot;fire&quot;</span>, <span class="str">&quot;scene&quot;</span>] }
 <a class="ln" id="L21" href="#L21">21</a>
 <a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L24" href="#L24">24</a>} {
 <a class="ln" id="L25" href="#L25">25</a>  <span class="kw">handle</span> {
 <a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> project := <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(<a href="#L16"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;cells/Thirsty.eure&quot;</span>))), <a href="#L20"><span class="fn">scene_mods</span></a>())
-<a class="ln" id="L27" href="#L27">27</a>    <a href="#L16"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L16"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;cells&quot;</span>, project.packages))))
+<a class="ln" id="L27" href="#L27">27</a>    <a href="#L16"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L16"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;cells&quot;</span>, project.packages))))
 <a class="ln" id="L28" href="#L28">28</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L29" href="#L29">29</a>}
 <a class="ln" id="L30" href="#L30">30</a>
@@ -131,7 +131,7 @@
 <a class="ln" id="L128" href="#L128">128</a>
 <a class="ln" id="L129" href="#L129">129</a><span class="kw">fn</span> <span class="fn">run</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {scenario_failed, div, overflow} { <span class="kw">if</span> n &lt;= <span class="num">0</span> { e } <span class="kw">else</span> { <a href="#L129"><span class="fn">run</span></a>(<a href="#L16"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e)), n - <span class="num">1</span>) } }
 <a class="ln" id="L130" href="#L130">130</a>
-<a class="ln" id="L131" href="#L131">131</a><span class="kw">fn</span> <span class="fn">cellsfire_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L131" href="#L131">131</a><span class="kw">fn</span> <span class="fn">cellsfire_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L132" href="#L132">132</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;cellsfire.taut::a wood line catches cell by cell, each cell burns for its Health, and the fire ends&quot;</span>, () =&gt; {
 <a class="ln" id="L133" href="#L133">133</a>  <span class="kw">let</span> outcome := <span class="kw">handle</span> {
 <a class="ln" id="L134" href="#L134">134</a>    <span class="kw">let</span> e := <a href="#L22"><span class="fn">boot</span></a>()
@@ -157,7 +157,7 @@
 <a class="ln" id="L154" href="#L154">154</a>})
 <a class="ln" id="L155" href="#L155">155</a>}
 <a class="ln" id="L156" href="#L156">156</a>
-<a class="ln" id="L157" href="#L157">157</a><span class="kw">fn</span> <span class="fn">cellsfire_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L157" href="#L157">157</a><span class="kw">fn</span> <span class="fn">cellsfire_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L158" href="#L158">158</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;cellsfire.taut::water beside a burning cell puts it out and is gone&quot;</span>, () =&gt; {
 <a class="ln" id="L159" href="#L159">159</a>  <span class="kw">let</span> outcome := <span class="kw">handle</span> {
 <a class="ln" id="L160" href="#L160">160</a>    <span class="kw">let</span> one := <a href="#L16"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L22"><span class="fn">boot</span></a>()))
@@ -174,7 +174,7 @@
 <a class="ln" id="L171" href="#L171">171</a>}
 <a class="ln" id="L172" href="#L172">172</a>
 <a class="ln" id="L173" href="#L173">173</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L174" href="#L174">174</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">cellsfire_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L174" href="#L174">174</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">cellsfire_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L175" href="#L175">175</a>  <a href="#L131"><span class="fn">cellsfire_test_1</span></a>()
 <a class="ln" id="L176" href="#L176">176</a>  <a href="#L157"><span class="fn">cellsfire_test_2</span></a>()
 <a class="ln" id="L177" href="#L177">177</a>}

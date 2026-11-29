@@ -10,7 +10,7 @@
 <a class="ln" id="L7" href="#L7">7</a><span class="com">// compiler. fixtures/rowforms/rowforms/systems/src/rowforms.taut says what</span>
 <a class="ln" id="L8" href="#L8">8</a><span class="com">// each system keeps.</span>
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
-<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> std::base
 <a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> std::text
@@ -32,11 +32,11 @@
 <a class="ln" id="L29" href="#L29">29</a>}
 <a class="ln" id="L30" href="#L30">30</a>
 <a class="ln" id="L31" href="#L31">31</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L32" href="#L32">32</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L32" href="#L32">32</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L33" href="#L33">33</a>} {
 <a class="ln" id="L34" href="#L34">34</a>  <span class="kw">handle</span> {
 <a class="ln" id="L35" href="#L35">35</a>    <span class="kw">let</span> project := <a href="#L27"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/rowforms/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L36" href="#L36">36</a>    <a href="#L27"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L27"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/rowforms&quot;</span>, project.packages))))
+<a class="ln" id="L36" href="#L36">36</a>    <a href="#L27"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L27"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/rowforms&quot;</span>, project.packages))))
 <a class="ln" id="L37" href="#L37">37</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L38" href="#L38">38</a>}
 <a class="ln" id="L39" href="#L39">39</a>
@@ -111,7 +111,7 @@
 <a class="ln" id="L108" href="#L108">108</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="num">0</span>, <span class="ty">Cons</span>(d, rest) =&gt; <span class="kw">if</span> d.name == name { <span class="num">1</span> + <a href="#L107"><span class="fn">datas_named</span></a>(rest, name) } <span class="kw">else</span> { <a href="#L107"><span class="fn">datas_named</span></a>(rest, name) } }
 <a class="ln" id="L109" href="#L109">109</a>}
 <a class="ln" id="L110" href="#L110">110</a>
-<a class="ln" id="L111" href="#L111">111</a><span class="kw">fn</span> <span class="fn">rowforms_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L111" href="#L111">111</a><span class="kw">fn</span> <span class="fn">rowforms_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L112" href="#L112">112</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;rowforms.taut::a struct, a record in place and a def read the same rows with query and get&quot;</span>, () =&gt; {
 <a class="ln" id="L113" href="#L113">113</a>  <span class="kw">handle</span> {
 <a class="ln" id="L114" href="#L114">114</a>    <span class="kw">let</span> e := <a href="#L40"><span class="fn">steps</span></a>(<a href="#L31"><span class="fn">boot</span></a>(), <span class="num">3</span>)
@@ -133,7 +133,7 @@
 <a class="ln" id="L130" href="#L130">130</a>})
 <a class="ln" id="L131" href="#L131">131</a>}
 <a class="ln" id="L132" href="#L132">132</a>
-<a class="ln" id="L133" href="#L133">133</a><span class="kw">fn</span> <span class="fn">rowforms_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L133" href="#L133">133</a><span class="kw">fn</span> <span class="fn">rowforms_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L134" href="#L134">134</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;rowforms.taut::query_across and query_in_world take each form&quot;</span>, () =&gt; {
 <a class="ln" id="L135" href="#L135">135</a>  <span class="kw">handle</span> {
 <a class="ln" id="L136" href="#L136">136</a>    <span class="kw">let</span> e := <a href="#L40"><span class="fn">steps</span></a>(<a href="#L31"><span class="fn">boot</span></a>(), <span class="num">3</span>)
@@ -151,7 +151,7 @@
 <a class="ln" id="L148" href="#L148">148</a>})
 <a class="ln" id="L149" href="#L149">149</a>}
 <a class="ln" id="L150" href="#L150">150</a>
-<a class="ln" id="L151" href="#L151">151</a><span class="kw">fn</span> <span class="fn">rowforms_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L151" href="#L151">151</a><span class="kw">fn</span> <span class="fn">rowforms_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L152" href="#L152">152</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;rowforms.taut::the three forms of a row give the same start rule, ^query included&quot;</span>, () =&gt; {
 <a class="ln" id="L153" href="#L153">153</a>  <span class="kw">handle</span> {
 <a class="ln" id="L154" href="#L154">154</a>    <span class="kw">var</span> e := <a href="#L40"><span class="fn">steps</span></a>(<a href="#L31"><span class="fn">boot</span></a>(), <span class="num">3</span>)
@@ -180,7 +180,7 @@
 <a class="ln" id="L177" href="#L177">177</a>}
 <a class="ln" id="L178" href="#L178">178</a>
 <a class="ln" id="L179" href="#L179">179</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L180" href="#L180">180</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rowforms_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L180" href="#L180">180</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rowforms_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L181" href="#L181">181</a>  <a href="#L111"><span class="fn">rowforms_test_1</span></a>()
 <a class="ln" id="L182" href="#L182">182</a>  <a href="#L133"><span class="fn">rowforms_test_2</span></a>()
 <a class="ln" id="L183" href="#L183">183</a>  <a href="#L151"><span class="fn">rowforms_test_3</span></a>()

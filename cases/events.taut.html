@@ -8,7 +8,7 @@
 <a class="ln" id="L5" href="#L5">5</a><span class="com">// fixtures/events: every trigger appends its digit to the WorldState Log;</span>
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// fixtures/events/events/systems/src/events.taut says what each tick does.</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
-<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -23,11 +23,11 @@
 <a class="ln" id="L20" href="#L20">20</a>}
 <a class="ln" id="L21" href="#L21">21</a>
 <a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L24" href="#L24">24</a>} {
 <a class="ln" id="L25" href="#L25">25</a>  <span class="kw">handle</span> {
 <a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> project := <a href="#L18"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/events/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L27" href="#L27">27</a>    <a href="#L18"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/events&quot;</span>, project.packages))))
+<a class="ln" id="L27" href="#L27">27</a>    <a href="#L18"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/events&quot;</span>, project.packages))))
 <a class="ln" id="L28" href="#L28">28</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L29" href="#L29">29</a>}
 <a class="ln" id="L30" href="#L30">30</a>
@@ -66,7 +66,7 @@
 <a class="ln" id="L63" href="#L63">63</a>
 <a class="ln" id="L64" href="#L64">64</a><span class="kw">fn</span> <span class="fn">step</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} { <a href="#L18"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e)) }
 <a class="ln" id="L65" href="#L65">65</a>
-<a class="ln" id="L66" href="#L66">66</a><span class="kw">fn</span> <span class="fn">events_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L66" href="#L66">66</a><span class="kw">fn</span> <span class="fn">events_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L67" href="#L67">67</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;events.taut::same-world triggers fire at judgement points, consume their material and chain depth first&quot;</span>, () =&gt; {
 <a class="ln" id="L68" href="#L68">68</a>  <span class="kw">handle</span> {
 <a class="ln" id="L69" href="#L69">69</a>    <span class="kw">let</span> t0 := <a href="#L64"><span class="fn">step</span></a>(<a href="#L22"><span class="fn">boot</span></a>())
@@ -95,7 +95,7 @@
 <a class="ln" id="L92" href="#L92">92</a>}
 <a class="ln" id="L93" href="#L93">93</a>
 <a class="ln" id="L94" href="#L94">94</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L95" href="#L95">95</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">events_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">events_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L96" href="#L96">96</a>  <a href="#L66"><span class="fn">events_test_1</span></a>()
 <a class="ln" id="L97" href="#L97">97</a>}
 </code></pre>

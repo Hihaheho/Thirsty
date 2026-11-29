@@ -7,7 +7,7 @@
 <a class="ln" id="L4" href="#L4">4</a><span class="com">// line in Tauto.eure and a line in `draw_with` below (its name then shows up</span>
 <a class="ln" id="L5" href="#L5">5</a><span class="com">// in `available`). Choosing plugins from the game's own</span>
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// dependencies comes with the planned &quot;MODs as dependencies&quot; change.</span>
-<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, wait }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, env, sleep, spawn, stderr, stdout, wait }
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;host.taut&quot;</span> { host }
 <a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;window.taut&quot;</span> { <span class="ty">Output</span> }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> rects::rects { rects_plugin }
@@ -15,8 +15,8 @@
 <a class="ln" id="L12" href="#L12">12</a>
 <a class="ln" id="L13" href="#L13">13</a><span class="com">// Runs the engine drawing with the plugin `name`; `None`: no such plugin.</span>
 <a class="ln" id="L14" href="#L14">14</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">draw_with</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">out</span>: <a href="../src/window.taut.html#L20"><span class="ty">Output</span></a>, <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<span class="ty">Result</span>((), <span class="ty">Text</span>)) ! {
-<a class="ln" id="L15" href="#L15">15</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
-<a class="ln" id="L16" href="#L16">16</a>  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, <span class="fn">spawn</span>(() -&gt; <span class="ty">Unit</span> ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+<a class="ln" id="L15" href="#L15">15</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env, fs_write, fs_rename, stdout,
+<a class="ln" id="L16" href="#L16">16</a>  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, <span class="fn">spawn</span>(() -&gt; <span class="ty">Unit</span> ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, env, sleep, stderr, stdout, wait}), wait,
 <a class="ln" id="L17" href="#L17">17</a>} {
 <a class="ln" id="L18" href="#L18">18</a>  <span class="kw">match</span> name {
 <a class="ln" id="L19" href="#L19">19</a>    <span class="str">&quot;rects&quot;</span> =&gt; <span class="ty">Some</span>(<a href="../src/host.taut.html#L51"><span class="fn">host</span></a>(<span class="fn">rects_plugin</span>(), out, args))

@@ -4,7 +4,7 @@
 <pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
 <a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
 <a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
-<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { eprint, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, print, proc_run, sleep, stderr, stdout, stop, wait }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { eprint, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, print, proc_run, env, sleep, stderr, stdout, stop, wait }
 <a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> nir::model { <span class="ty">NData</span>, <span class="ty">NTy</span> }
 <a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::build { <span class="ty">Part</span>, construct_labelled }
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span>, mark, rewind }
@@ -69,7 +69,7 @@
 <a class="ln" id="L66" href="#L66">66</a><span class="kw">struct</span> <span class="ty">Started</span> { engine: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, watch: <a href="#L62"><span class="ty">Watch</span></a>, duration: u64 }
 <a class="ln" id="L67" href="#L67">67</a>
 <a class="ln" id="L68" href="#L68">68</a><span class="kw">fn</span> <span class="fn">initial</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">tries</span>: <span class="ty">Nat</span>, <span class="var">view</span>: <span class="ty">Bool</span>, <span class="var">profile</span>: <span class="ty">Bool</span>, <span class="var">compiler</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">fresh</span>: <span class="ty">Bool</span>): <a href="#L66"><span class="ty">Started</span></a> ! {
-<a class="ln" id="L69" href="#L69">69</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L69" href="#L69">69</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L70" href="#L70">70</a>  sleep, stop, div, divzero, overflow, monotonic_clock, stderr,
 <a class="ln" id="L71" href="#L71">71</a>} {
 <a class="ln" id="L72" href="#L72">72</a>  <span class="kw">let</span> t0 := <span class="kw">perform</span> <span class="fn">monotonic_clock</span>()
@@ -119,7 +119,7 @@
 <a class="ln" id="L116" href="#L116">116</a><span class="com">// installs them in the running engine; a refused candidate leaves the engine</span>
 <a class="ln" id="L117" href="#L117">117</a><span class="com">// as it was.</span>
 <a class="ln" id="L118" href="#L118">118</a><span class="kw">fn</span> <span class="fn">reload</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">w</span>: <a href="#L62"><span class="ty">Watch</span></a>, <span class="var">view</span>: <span class="ty">Bool</span>, <span class="var">compiler</span>: <span class="ty">Option</span>(<span class="ty">Text</span>)): <a href="#L62"><span class="ty">Watch</span></a> ! {
-<a class="ln" id="L119" href="#L119">119</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L119" href="#L119">119</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L120" href="#L120">120</a>  stderr, div, divzero, overflow,
 <a class="ln" id="L121" href="#L121">121</a>} {
 <a class="ln" id="L122" href="#L122">122</a>  <span class="kw">match</span> <a href="../src/compiler.taut.html#L105"><span class="fn">source_snapshot</span></a>(root) {
@@ -319,7 +319,7 @@
 <a class="ln" id="L316" href="#L316">316</a>  <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">view</span>: <span class="ty">Bool</span>, <span class="var">window</span>: <span class="ty">Bool</span>,
 <a class="ln" id="L317" href="#L317">317</a>  <span class="var">exchange</span>: (&amp;<span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Handle</span>)) -&gt; <a href="#L57"><span class="ty">HostReply</span></a> ! {sleep, div, divzero, overflow, mutex_claim, wait}
 <a class="ln" id="L318" href="#L318">318</a>): <span class="ty">Unit</span> ! {
-<a class="ln" id="L319" href="#L319">319</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L319" href="#L319">319</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L320" href="#L320">320</a>  fs_write, fs_rename, sleep, stdout, stderr, stop, div, divzero, overflow, monotonic_clock, mutex_claim, wait,
 <a class="ln" id="L321" href="#L321">321</a>} {
 <a class="ln" id="L322" href="#L322">322</a>  <span class="kw">match</span> <a href="../src/options.taut.html#L61"><span class="fn">options</span></a>(args) {

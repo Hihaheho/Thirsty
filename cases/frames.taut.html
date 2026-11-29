@@ -14,7 +14,7 @@
 <a class="ln" id="L11" href="#L11">11</a><span class="com">// (cases/references.taut). Run from thirsty/, with read access to the games</span>
 <a class="ln" id="L12" href="#L12">12</a><span class="com">// and permission to invoke the compiler.</span>
 <a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
-<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> repr::host { generation_image }
 <a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> frames::frame { decode_frame }
 <a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> iso::scene { decode_scene }
@@ -36,13 +36,13 @@
 <a class="ln" id="L33" href="#L33">33</a><span class="com">// on (src/compiler.taut `compile_content_cached`). A game with a MOD that is</span>
 <a class="ln" id="L34" href="#L34">34</a><span class="com">// a link to a directory outside the game is compiled every time.</span>
 <a class="ln" id="L35" href="#L35">35</a><span class="kw">fn</span> <span class="fn">compiled</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">view</span>: <span class="ty">Bool</span>, <span class="var">cached</span>: <span class="ty">Bool</span>): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
-<a class="ln" id="L36" href="#L36">36</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L36" href="#L36">36</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L37" href="#L37">37</a>} {
 <a class="ln" id="L38" href="#L38">38</a>  <span class="kw">handle</span> {
 <a class="ln" id="L39" href="#L39">39</a>    <span class="kw">let</span> source := <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/Thirsty.eure&quot;</span>))
 <a class="ln" id="L40" href="#L40">40</a>    <span class="kw">let</span> authored := <a href="#L28"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(source))
 <a class="ln" id="L41" href="#L41">41</a>    <span class="kw">let</span> project := <span class="kw">if</span> view { <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(authored, <span class="fn">List::append</span>(authored.packages, <a href="#L28"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L87"><span class="fn">render_settings</span></a>(source)).mods)) } <span class="kw">else</span> { authored }
-<a class="ln" id="L42" href="#L42">42</a>    #(project, <a href="#L28"><span class="fn">result</span></a>(<span class="kw">if</span> cached { <a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages) } <span class="kw">else</span> { <a href="../src/compiler.taut.html#L632"><span class="fn">compile_content</span></a>(root, project.packages) }))
+<a class="ln" id="L42" href="#L42">42</a>    #(project, <a href="#L28"><span class="fn">result</span></a>(<span class="kw">if</span> cached { <a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(root, project.packages) } <span class="kw">else</span> { <a href="../src/compiler.taut.html#L723"><span class="fn">compile_content</span></a>(root, project.packages) }))
 <a class="ln" id="L43" href="#L43">43</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L44" href="#L44">44</a>}
 <a class="ln" id="L45" href="#L45">45</a>
@@ -127,7 +127,7 @@
 <a class="ln" id="L124" href="#L124">124</a>}
 <a class="ln" id="L125" href="#L125">125</a>
 <a class="ln" id="L126" href="#L126">126</a><span class="kw">fn</span> <span class="fn">compare</span>(<span class="var">g</span>: <a href="../cases/frames_games.taut.html#L13"><span class="ty">FrameGame</span></a>): <span class="ty">Text</span> ! {
-<a class="ln" id="L127" href="#L127">127</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+<a class="ln" id="L127" href="#L127">127</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 <a class="ln" id="L128" href="#L128">128</a>} {
 <a class="ln" id="L129" href="#L129">129</a>  <span class="com">// A game that is not in this checkout is left out.</span>
 <a class="ln" id="L130" href="#L130">130</a>  <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_read</span>(<span class="fn">concat</span>(g.root, <span class="str">&quot;/Thirsty.eure&quot;</span>)) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(_) =&gt; { <span class="kw">return</span> <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [g.name, <span class="str">&quot;: no &quot;</span>, g.root, <span class="str">&quot;/Thirsty.eure here, left out&quot;</span>]) } }
@@ -143,7 +143,7 @@
 <a class="ln" id="L140" href="#L140">140</a>    <span class="kw">match</span> out.stopped { <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Some</span>(m) =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;; stops at the next tick as in the reference: &quot;</span>, m]) }])
 <a class="ln" id="L141" href="#L141">141</a>}
 <a class="ln" id="L142" href="#L142">142</a>
-<a class="ln" id="L143" href="#L143">143</a><span class="kw">fn</span> <span class="fn">game</span>(<span class="var">g</span>: <a href="../cases/frames_games.taut.html#L13"><span class="ty">FrameGame</span></a>): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L143" href="#L143">143</a><span class="kw">fn</span> <span class="fn">game</span>(<span class="var">g</span>: <a href="../cases/frames_games.taut.html#L13"><span class="ty">FrameGame</span></a>): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L144" href="#L144">144</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;frames.taut::&quot;</span>, g.name, <span class="str">&quot; hands the host the frames of &quot;</span>, <span class="fn">Text::of_i64</span>(g.ticks), <span class="str">&quot; ticks as its reference says&quot;</span>]), () =&gt; {
 <a class="ln" id="L145" href="#L145">145</a>  <span class="kw">handle</span> {
 <a class="ln" id="L146" href="#L146">146</a>    <span class="kw">let</span> summary := <a href="#L126"><span class="fn">compare</span></a>(g)
@@ -154,7 +154,7 @@
 <a class="ln" id="L151" href="#L151">151</a>  }
 <a class="ln" id="L152" href="#L152">152</a>})
 <a class="ln" id="L153" href="#L153">153</a>}
-<a class="ln" id="L154" href="#L154">154</a><span class="kw">fn</span> <span class="fn">each_game</span>(<span class="var">gs</span>: <span class="ty">List</span>(<a href="../cases/frames_games.taut.html#L13"><span class="ty">FrameGame</span></a>)): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L154" href="#L154">154</a><span class="kw">fn</span> <span class="fn">each_game</span>(<span class="var">gs</span>: <span class="ty">List</span>(<a href="../cases/frames_games.taut.html#L13"><span class="ty">FrameGame</span></a>)): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L155" href="#L155">155</a>  <span class="kw">match</span> gs { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(g, rest) =&gt; { <a href="#L143"><span class="fn">game</span></a>(g); <a href="#L154"><span class="fn">each_game</span></a>(rest) } }
 <a class="ln" id="L156" href="#L156">156</a>}
 <a class="ln" id="L157" href="#L157">157</a>
@@ -188,7 +188,7 @@
 <a class="ln" id="L185" href="#L185">185</a>  }
 <a class="ln" id="L186" href="#L186">186</a>}
 <a class="ln" id="L187" href="#L187">187</a>
-<a class="ln" id="L188" href="#L188">188</a><span class="kw">fn</span> <span class="fn">frames_test_spoiled_taken</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L188" href="#L188">188</a><span class="kw">fn</span> <span class="fn">frames_test_spoiled_taken</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L189" href="#L189">189</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;frames.taut::a frame presented by a trigger that then fails is dropped, and the world's frame from before is its latest again&quot;</span>, () =&gt; {
 <a class="ln" id="L190" href="#L190">190</a>  <span class="kw">handle</span> {
 <a class="ln" id="L191" href="#L191">191</a>    <span class="kw">let</span> g := <a href="#L163"><span class="fn">spoiling</span></a>()
@@ -213,7 +213,7 @@
 <a class="ln" id="L210" href="#L210">210</a>})
 <a class="ln" id="L211" href="#L211">211</a>}
 <a class="ln" id="L212" href="#L212">212</a>
-<a class="ln" id="L213" href="#L213">213</a><span class="kw">fn</span> <span class="fn">frames_test_spoiled_kept</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L213" href="#L213">213</a><span class="kw">fn</span> <span class="fn">frames_test_spoiled_kept</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L214" href="#L214">214</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;frames.taut::frames the host does not take are replaced by the next ones of their world, also across a failing trigger&quot;</span>, () =&gt; {
 <a class="ln" id="L215" href="#L215">215</a>  <span class="kw">handle</span> {
 <a class="ln" id="L216" href="#L216">216</a>    <span class="kw">let</span> g := <a href="#L163"><span class="fn">spoiling</span></a>()
@@ -238,7 +238,7 @@
 <a class="ln" id="L235" href="#L235">235</a>}
 <a class="ln" id="L236" href="#L236">236</a>
 <a class="ln" id="L237" href="#L237">237</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L238" href="#L238">238</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">frames_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L238" href="#L238">238</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">frames_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L239" href="#L239">239</a>  <a href="#L154"><span class="fn">each_game</span></a>(<a href="../cases/frames_games.taut.html#L20"><span class="fn">frame_games</span></a>())
 <a class="ln" id="L240" href="#L240">240</a>  <a href="#L188"><span class="fn">frames_test_spoiled_taken</span></a>()
 <a class="ln" id="L241" href="#L241">241</a>  <a href="#L213"><span class="fn">frames_test_spoiled_kept</span></a>()

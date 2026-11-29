@@ -9,7 +9,7 @@
 <a class="ln" id="L6" href="#L6">6</a><span class="com">// waits 3 ticks; `snooze` (both) waits 2; `control` (lanes::a) branches</span>
 <a class="ln" id="L7" href="#L7">7</a><span class="com">// lanes::b from the primary and activates it when its Ticks reads 5.</span>
 <a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
-<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 <a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
 <a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
 <a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
@@ -24,11 +24,11 @@
 <a class="ln" id="L21" href="#L21">21</a>}
 <a class="ln" id="L22" href="#L22">22</a>
 <a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L24" href="#L24">24</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L24" href="#L24">24</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L25" href="#L25">25</a>} {
 <a class="ln" id="L26" href="#L26">26</a>  <span class="kw">handle</span> {
 <a class="ln" id="L27" href="#L27">27</a>    <span class="kw">let</span> project := <a href="#L19"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/lanes/Thirsty.eure&quot;</span>)))
-<a class="ln" id="L28" href="#L28">28</a>    <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L19"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/lanes&quot;</span>, project.packages))))
+<a class="ln" id="L28" href="#L28">28</a>    <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L19"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1163"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/lanes&quot;</span>, project.packages))))
 <a class="ln" id="L29" href="#L29">29</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
 <a class="ln" id="L30" href="#L30">30</a>}
 <a class="ln" id="L31" href="#L31">31</a>
@@ -36,7 +36,7 @@
 <a class="ln" id="L33" href="#L33">33</a><span class="com">// the marker entity the lanes systems are gated on (namespaces.md 「配置」),</span>
 <a class="ln" id="L34" href="#L34">34</a><span class="com">// which main's entity declarations put in the primary only.</span>
 <a class="ln" id="L35" href="#L35">35</a><span class="kw">fn</span> <span class="fn">marked</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
-<a class="ln" id="L36" href="#L36">36</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L36" href="#L36">36</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 <a class="ln" id="L37" href="#L37">37</a>} {
 <a class="ln" id="L38" href="#L38">38</a>  <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L137"><span class="fn">branched</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="str">&quot;main&quot;</span>, <span class="str">&quot;lanes::b&quot;</span>, <span class="str">&quot;lanes::a&quot;</span>))
 <a class="ln" id="L39" href="#L39">39</a>}
@@ -75,7 +75,7 @@
 <a class="ln" id="L72" href="#L72">72</a><span class="kw">fn</span> <span class="fn">ticks</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} { <a href="#L65"><span class="fn">field</span></a>(e, ns, <span class="str">&quot;Ticks&quot;</span>, <span class="str">&quot;count&quot;</span>) }
 <a class="ln" id="L73" href="#L73">73</a><span class="kw">fn</span> <span class="fn">pair</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: <span class="ty">Text</span>, <span class="var">ty</span>: <span class="ty">Text</span>): i64 × i64 ! {scenario_failed, div, overflow} { #(<a href="#L65"><span class="fn">field</span></a>(e, ns, ty, <span class="str">&quot;started&quot;</span>), <a href="#L65"><span class="fn">field</span></a>(e, ns, ty, <span class="str">&quot;woke&quot;</span>)) }
 <a class="ln" id="L74" href="#L74">74</a>
-<a class="ln" id="L75" href="#L75">75</a><span class="kw">fn</span> <span class="fn">namespaces_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">fn</span> <span class="fn">namespaces_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L76" href="#L76">76</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;namespaces.taut::two active namespaces advance together and share the world's tick&quot;</span>, () =&gt; {
 <a class="ln" id="L77" href="#L77">77</a>  <span class="kw">handle</span> {
 <a class="ln" id="L78" href="#L78">78</a>    <span class="kw">let</span> both := <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L142"><span class="fn">with_active</span></a>(<a href="#L35"><span class="fn">marked</span></a>(), <span class="str">&quot;main&quot;</span>, <span class="str">&quot;lanes::b&quot;</span>, <span class="kw">true</span>))
@@ -89,7 +89,7 @@
 <a class="ln" id="L86" href="#L86">86</a>})
 <a class="ln" id="L87" href="#L87">87</a>}
 <a class="ln" id="L88" href="#L88">88</a>
-<a class="ln" id="L89" href="#L89">89</a><span class="kw">fn</span> <span class="fn">namespaces_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L89" href="#L89">89</a><span class="kw">fn</span> <span class="fn">namespaces_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L90" href="#L90">90</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;namespaces.taut::an inactive namespace runs nothing while the tick goes on and is at the world's tick when made active&quot;</span>, () =&gt; {
 <a class="ln" id="L91" href="#L91">91</a>  <span class="kw">handle</span> {
 <a class="ln" id="L92" href="#L92">92</a>    <span class="kw">let</span> three := <a href="#L41"><span class="fn">steps</span></a>(<a href="#L35"><span class="fn">marked</span></a>(), <span class="num">3</span>)
@@ -106,7 +106,7 @@
 <a class="ln" id="L103" href="#L103">103</a>})
 <a class="ln" id="L104" href="#L104">104</a>}
 <a class="ln" id="L105" href="#L105">105</a>
-<a class="ln" id="L106" href="#L106">106</a><span class="kw">fn</span> <span class="fn">namespaces_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">fn</span> <span class="fn">namespaces_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L107" href="#L107">107</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;namespaces.taut::a branch carries a parked continuation; the original and the copy resume independently&quot;</span>, () =&gt; {
 <a class="ln" id="L108" href="#L108">108</a>  <span class="kw">handle</span> {
 <a class="ln" id="L109" href="#L109">109</a>    <span class="com">// Tick 0 in lanes::a: tally makes Ticks 1, snooze keeps 1 and waits two ticks.</span>
@@ -127,7 +127,7 @@
 <a class="ln" id="L124" href="#L124">124</a>})
 <a class="ln" id="L125" href="#L125">125</a>}
 <a class="ln" id="L126" href="#L126">126</a>
-<a class="ln" id="L127" href="#L127">127</a><span class="kw">fn</span> <span class="fn">namespaces_test_4</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L127" href="#L127">127</a><span class="kw">fn</span> <span class="fn">namespaces_test_4</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L128" href="#L128">128</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;namespaces.taut::re-assigning the primary moves a [primary]-placed continuation&quot;</span>, () =&gt; {
 <a class="ln" id="L129" href="#L129">129</a>  <span class="kw">handle</span> {
 <a class="ln" id="L130" href="#L130">130</a>    <span class="com">// Tick 0: doze keeps Ticks 1 and waits three ticks in lanes::a.</span>
@@ -147,7 +147,7 @@
 <a class="ln" id="L144" href="#L144">144</a>})
 <a class="ln" id="L145" href="#L145">145</a>}
 <a class="ln" id="L146" href="#L146">146</a>
-<a class="ln" id="L147" href="#L147">147</a><span class="kw">fn</span> <span class="fn">namespaces_test_5</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L147" href="#L147">147</a><span class="kw">fn</span> <span class="fn">namespaces_test_5</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L148" href="#L148">148</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;namespaces.taut::content branches a namespace and makes it active, applied at the end of the world's step&quot;</span>, () =&gt; {
 <a class="ln" id="L149" href="#L149">149</a>  <span class="kw">handle</span> {
 <a class="ln" id="L150" href="#L150">150</a>    <span class="kw">let</span> four := <a href="#L41"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">4</span>)
@@ -167,7 +167,7 @@
 <a class="ln" id="L164" href="#L164">164</a>}
 <a class="ln" id="L165" href="#L165">165</a>
 <a class="ln" id="L166" href="#L166">166</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
-<a class="ln" id="L167" href="#L167">167</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">namespaces_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L167" href="#L167">167</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">namespaces_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 <a class="ln" id="L168" href="#L168">168</a>  <a href="#L75"><span class="fn">namespaces_test_1</span></a>()
 <a class="ln" id="L169" href="#L169">169</a>  <a href="#L89"><span class="fn">namespaces_test_2</span></a>()
 <a class="ln" id="L170" href="#L170">170</a>  <a href="#L106"><span class="fn">namespaces_test_3</span></a>()

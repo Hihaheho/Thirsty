@@ -4,7 +4,7 @@
 <pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
 <a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
 <a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
-<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { argv, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { argv, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, env, stdout, stop }
 <a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::text { parse_dec }
 <a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;compiler.taut&quot;</span> { compile_content }
 <a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;engine.taut&quot;</span> { <span class="ty">Engine</span>, new_engine }
@@ -41,7 +41,7 @@
 <a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">us</span>(<span class="var">ns</span>: i64): <span class="ty">Text</span> { <span class="kw">handle</span> { <span class="fn">Text::of_i64</span>(<span class="fn">div</span>(ns, <span class="num">1000</span>)) } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="str">&quot;?&quot;</span>, <span class="fn">divzero</span>() =&gt; <span class="str">&quot;?&quot;</span> } }
 <a class="ln" id="L39" href="#L39">39</a>
 <a class="ln" id="L40" href="#L40">40</a><span class="kw">fn</span> <span class="fn">copy_tree</span>(<span class="var">source</span>: <span class="ty">Text</span>, <span class="var">to</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {fs_list_dir, fs_read, fs_write, fs_create_dir, fs_stat, stop, div, overflow} {
-<a class="ln" id="L41" href="#L41">41</a>  <a href="../src/io.taut.html#L41"><span class="fn">make_dir</span></a>(to)
+<a class="ln" id="L41" href="#L41">41</a>  <a href="../src/io.taut.html#L60"><span class="fn">make_dir</span></a>(to)
 <a class="ln" id="L42" href="#L42">42</a>  <span class="fn">each</span>(<a href="../src/io.taut.html#L17"><span class="fn">list_dir</span></a>(source), (<span class="var">name</span>: <span class="ty">Text</span>) =&gt; {
 <a class="ln" id="L43" href="#L43">43</a>    <span class="kw">let</span> src := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [source, <span class="str">&quot;/&quot;</span>, name])
 <a class="ln" id="L44" href="#L44">44</a>    <span class="kw">let</span> dst := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [to, <span class="str">&quot;/&quot;</span>, name])
@@ -49,7 +49,7 @@
 <a class="ln" id="L46" href="#L46">46</a>      <span class="ty">Ok</span>(<span class="ty">Some</span>(stat)) =&gt; <span class="kw">match</span> stat.kind {
 <a class="ln" id="L47" href="#L47">47</a>        <span class="ty">IsDir</span> =&gt; <span class="kw">if</span> name != <span class="str">&quot;target&quot;</span> { <a href="#L40"><span class="fn">copy_tree</span></a>(src, dst) }
 <a class="ln" id="L48" href="#L48">48</a>        <span class="ty">IsFile</span> =&gt; <span class="kw">if</span> <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.taut&quot;</span>) || <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.eure&quot;</span>) {
-<a class="ln" id="L49" href="#L49">49</a>          <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(dst, <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(src))
+<a class="ln" id="L49" href="#L49">49</a>          <a href="../src/io.taut.html#L56"><span class="fn">write</span></a>(dst, <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(src))
 <a class="ln" id="L50" href="#L50">50</a>        }
 <a class="ln" id="L51" href="#L51">51</a>        <span class="ty">IsOther</span> =&gt; #()
 <a class="ln" id="L52" href="#L52">52</a>      }
@@ -59,14 +59,14 @@
 <a class="ln" id="L56" href="#L56">56</a>}
 <a class="ln" id="L57" href="#L57">57</a>
 <a class="ln" id="L58" href="#L58">58</a><span class="kw">fn</span> <span class="fn">field</span>(<span class="var">project</span>: <span class="ty">Text</span>, <span class="var">size</span>: i64): <span class="ty">Unit</span> ! {fs_write, stop, div} {
-<a class="ln" id="L59" href="#L59">59</a>  <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(project, <span class="str">&quot;/field/entities/src/size.taut&quot;</span>),
+<a class="ln" id="L59" href="#L59">59</a>  <a href="../src/io.taut.html#L56"><span class="fn">write</span></a>(<span class="fn">concat</span>(project, <span class="str">&quot;/field/entities/src/size.taut&quot;</span>),
 <a class="ln" id="L60" href="#L60">60</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;// Written by src/bench.taut.\npub fn field_size(): i64 { &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; }\n&quot;</span>]))
 <a class="ln" id="L61" href="#L61">61</a>}
 <a class="ln" id="L62" href="#L62">62</a>
-<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">built</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {fs_read, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, fs_list_dir, fs_read_link, proc_run, stop, div, overflow, divzero} {
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">built</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {fs_read, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, fs_list_dir, fs_read_link, proc_run, env, stop, div, overflow, divzero} {
 <a class="ln" id="L64" href="#L64">64</a>  <span class="kw">match</span> <a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/Thirsty.eure&quot;</span>))) {
 <a class="ln" id="L65" href="#L65">65</a>    <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
-<a class="ln" id="L66" href="#L66">66</a>    <span class="ty">Ok</span>(project) =&gt; <span class="kw">match</span> <a href="../src/compiler.taut.html#L632"><span class="fn">compile_content</span></a>(dir, project.packages) {
+<a class="ln" id="L66" href="#L66">66</a>    <span class="ty">Ok</span>(project) =&gt; <span class="kw">match</span> <a href="../src/compiler.taut.html#L723"><span class="fn">compile_content</span></a>(dir, project.packages) {
 <a class="ln" id="L67" href="#L67">67</a>      <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
 <a class="ln" id="L68" href="#L68">68</a>      <span class="ty">Ok</span>(compiled) =&gt; <span class="kw">match</span> <a href="../src/engine.taut.html#L675"><span class="fn">new_engine</span></a>(project, compiled) {
 <a class="ln" id="L69" href="#L69">69</a>        <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
@@ -111,7 +111,7 @@
 <a class="ln" id="L108" href="#L108">108</a><span class="kw">fn</span> <span class="fn">line</span>(<span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {stdout, div} { <span class="fn">print</span>(<span class="fn">concat</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, parts), <span class="str">&quot;\n&quot;</span>)) }
 <a class="ln" id="L109" href="#L109">109</a>
 <a class="ln" id="L110" href="#L110">110</a><span class="kw">fn</span> <span class="fn">measure</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">size</span>: i64): <span class="ty">Unit</span> ! {
-<a class="ln" id="L111" href="#L111">111</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L111" href="#L111">111</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L112" href="#L112">112</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
 <a class="ln" id="L113" href="#L113">113</a>} {
 <a class="ln" id="L114" href="#L114">114</a>  <span class="kw">let</span> dir := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [work, <span class="str">&quot;/cells-&quot;</span>, <span class="fn">Text::of_i64</span>(size)])
@@ -139,7 +139,7 @@
 <a class="ln" id="L136" href="#L136">136</a>}
 <a class="ln" id="L137" href="#L137">137</a>
 <a class="ln" id="L138" href="#L138">138</a><span class="kw">fn</span> <span class="fn">measure_all</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">xs</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {
-<a class="ln" id="L139" href="#L139">139</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L139" href="#L139">139</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L140" href="#L140">140</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
 <a class="ln" id="L141" href="#L141">141</a>} {
 <a class="ln" id="L142" href="#L142">142</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(size, rest) =&gt; { <a href="#L110"><span class="fn">measure</span></a>(root, work, ticks, size); <a href="#L138"><span class="fn">measure_all</span></a>(root, work, ticks, rest) } }
@@ -151,13 +151,13 @@
 <a class="ln" id="L148" href="#L148">148</a><span class="com">// TICKS ticks are, each updating one key of the full map.</span>
 <a class="ln" id="L149" href="#L149">149</a><span class="com">//   target/tauto/run-&lt;hash&gt;/target/release/bench map THIRSTY_DIR WORK_DIR TICKS SIZE...</span>
 <a class="ln" id="L150" href="#L150">150</a><span class="kw">fn</span> <span class="fn">measure_map</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">size</span>: i64): <span class="ty">Unit</span> ! {
-<a class="ln" id="L151" href="#L151">151</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L151" href="#L151">151</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L152" href="#L152">152</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
 <a class="ln" id="L153" href="#L153">153</a>} {
-<a class="ln" id="L154" href="#L154">154</a>  <a href="../src/io.taut.html#L41"><span class="fn">make_dir</span></a>(<span class="fn">concat</span>(work, <span class="str">&quot;/maps&quot;</span>))
+<a class="ln" id="L154" href="#L154">154</a>  <a href="../src/io.taut.html#L60"><span class="fn">make_dir</span></a>(<span class="fn">concat</span>(work, <span class="str">&quot;/maps&quot;</span>))
 <a class="ln" id="L155" href="#L155">155</a>  <span class="kw">let</span> dir := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [work, <span class="str">&quot;/maps/map-&quot;</span>, <span class="fn">Text::of_i64</span>(size)])
 <a class="ln" id="L156" href="#L156">156</a>  <a href="#L40"><span class="fn">copy_tree</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/fixtures/mapbench&quot;</span>), dir)
-<a class="ln" id="L157" href="#L157">157</a>  <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/map/systems/src/size.taut&quot;</span>),
+<a class="ln" id="L157" href="#L157">157</a>  <a href="../src/io.taut.html#L56"><span class="fn">write</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/map/systems/src/size.taut&quot;</span>),
 <a class="ln" id="L158" href="#L158">158</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;// Rewritten by src/bench.taut.\npub fn map_size(): i64 { &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; }\n&quot;</span>]))
 <a class="ln" id="L159" href="#L159">159</a>  <span class="kw">var</span> e := <a href="#L63"><span class="fn">built</span></a>(dir)
 <a class="ln" id="L160" href="#L160">160</a>  <span class="kw">let</span> filled := <a href="#L77"><span class="fn">run_for</span></a>(&amp;<span class="kw">mut</span> e, size, <span class="ty">Nil</span>)
@@ -167,14 +167,14 @@
 <a class="ln" id="L164" href="#L164">164</a>}
 <a class="ln" id="L165" href="#L165">165</a>
 <a class="ln" id="L166" href="#L166">166</a><span class="kw">fn</span> <span class="fn">measure_maps</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">xs</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {
-<a class="ln" id="L167" href="#L167">167</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L167" href="#L167">167</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L168" href="#L168">168</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
 <a class="ln" id="L169" href="#L169">169</a>} {
 <a class="ln" id="L170" href="#L170">170</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(size, rest) =&gt; { <a href="#L150"><span class="fn">measure_map</span></a>(root, work, ticks, size); <a href="#L166"><span class="fn">measure_maps</span></a>(root, work, ticks, rest) } }
 <a class="ln" id="L171" href="#L171">171</a>}
 <a class="ln" id="L172" href="#L172">172</a>
 <a class="ln" id="L173" href="#L173">173</a><span class="kw">fn</span> <span class="fn">bench</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {
-<a class="ln" id="L174" href="#L174">174</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L174" href="#L174">174</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L175" href="#L175">175</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
 <a class="ln" id="L176" href="#L176">176</a>} {
 <a class="ln" id="L177" href="#L177">177</a>  <span class="kw">match</span> args {
@@ -187,7 +187,7 @@
 <a class="ln" id="L184" href="#L184">184</a>}
 <a class="ln" id="L185" href="#L185">185</a>
 <a class="ln" id="L186" href="#L186">186</a><span class="kw">fn</span> <span class="fn">bench_cells</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {
-<a class="ln" id="L187" href="#L187">187</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L187" href="#L187">187</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
 <a class="ln" id="L188" href="#L188">188</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
 <a class="ln" id="L189" href="#L189">189</a>} {
 <a class="ln" id="L190" href="#L190">190</a>  <span class="kw">match</span> args {
