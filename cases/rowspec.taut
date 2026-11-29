@@ -6,7 +6,7 @@
 // (through its borrows) as the same row built with repr::build. Run from
 // thirsty/ with read access to fixtures/ and permission to invoke the
 // compiler.
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, env, stop }
 import std::text_ops { Text }
 import std::base
 import std::list
@@ -52,7 +52,7 @@ fn described(): List(NData) {
 fn row_names(): List(Text) { ["SpotRow", "MaybeName", "ValueName", "LitRow", "Unlit", "LabelRow", "PlainRow", "TextRow"] }
 
 // The fixture's data definitions with the ones above.
-fn datas(): List(NData) ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, case_failed} {
+fn datas(): List(NData) ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, case_failed} {
   let c := ok(compile_content_cached("fixtures/get", ["get"]))
   match nir::parse(c.nir) {
     Err(d) => perform case_failed(d.message)
@@ -83,7 +83,7 @@ fn repeat(t: Text, n: u64): Text ! {div, overflow} {
 fn long_text(): Text ! {div, overflow} { repeat("x", 512) }
 
 // a: Spot 1, Name 1, Label("hello", 5); b: Spot 2, Label(512 bytes, 6), Lit; c: Spot 3, Lit.
-fn fixture(h: &mut Heap): Fx ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+fn fixture(h: &mut Heap): Fx ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, case_failed} {
   let ds := datas()
   var ts := types()
   var names := row_names()
@@ -205,7 +205,7 @@ fn same(got: List(Text), wanted: List(Text), what: Text): Unit ! {case_failed} {
   if got != wanted { perform case_failed(Text::join("", [what, ": got ", Text::join(" | ", got), " wanted ", Text::join(" | ", wanted)])) }
 }
 
-fn fixture_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+fn fixture_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, case_failed} {
   var h := heap(true)
   let f := fixture(&mut h)
   let ts := &f.ts
@@ -245,7 +245,7 @@ fn fixture_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_
 }
 fn nth_text(xs: &List(Text), i: u64): Text ! {overflow} { match xs { Nil => "", Cons(x, rest) => if i == 0 { x } else { nth_text(rest, i - 1) } } }
 
-fn boxed_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+fn boxed_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, case_failed} {
   var h := heap(true)
   let f := fixture(&mut h)
   let ts := &f.ts
@@ -275,18 +275,18 @@ fn boxed_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_di
 }
 fn show_label(h: &mut Heap, ts: &Types, t: Text, n: i64): Option(Text) ! {div, overflow, divzero, case_failed} { let x := label_of(&mut h, &ts, t, n); show(&h, &ts, x) }
 
-fn rowspec_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn rowspec_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("rowspec.taut::rows of the fixture's row types delivered from store2 read as rows built in the heap", () => {
   handle { fixture_rows(); expect(true, "fixture rows") } with { case_failed(m) => expect(false, m), divzero() => expect(false, "division by zero") }
 })
 }
-fn rowspec_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn rowspec_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("rowspec.taut::rows with a boxed component: &C, Option(&C), C, Option(C) and Has(C), Text of 5 and 512 bytes", () => {
   handle { boxed_rows(); expect(true, "boxed rows") } with { case_failed(m) => expect(false, m), divzero() => expect(false, "division by zero") }
 })
 }
 
-pub fn rowspec_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn rowspec_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   rowspec_test_1()
   rowspec_test_2()
 }

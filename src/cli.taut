@@ -53,7 +53,7 @@ fn names_compiler(args: List(Text)): Bool {
 
 pub fn cli(args: List(Text)): Unit ! {
   fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
-  stderr, exit, env, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+  stderr, exit, env, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, env, sleep, stderr, stdout, wait}), wait,
 } {
   let split := split_command(args)
   match split.bad { Some(m) => { perform stderr(Text::join("", [m, "\n", usage(), "\n"])); perform exit(2) }, None => #() }

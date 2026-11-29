@@ -23,7 +23,7 @@
 // device: the task runs and the main thread waits for it.
 import std::base { List }
 import std::text_ops { Text }
-import std::builtin::host { Mutex, Task, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, stop, wait }
+import std::builtin::host { Mutex, Task, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, env, sleep, spawn, stderr, stdout, stop, wait }
 import repr::pages { Heap }
 import repr::types { Types }
 import repr::view { Handle }
@@ -49,8 +49,8 @@ fn exchange<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), cell: Mutex(Slot(F
 // draws what it presents with `p` into `out`. Returns the first error of the
 // drawing or of the engine.
 pub fn host<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), out: Output, args: List(Text)): Result((), Text) ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
-  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env, fs_write, fs_rename, stdout,
+  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, env, sleep, stderr, stdout, wait}), wait,
 } {
   let every := match out { Offscreen(_, _) => true, Window(_) => false }
   let cell := perform mutex_new(Slot { frame: None, seq: 0, done: false, closing: false, error: None, keys: Nil })
@@ -76,8 +76,8 @@ pub fn host<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), out: Output, args:
 
 // No window, no device: the engine on a task, its frames dropped.
 pub fn headless(args: List(Text)): Result((), Text) ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout, stderr, overflow,
-  sleep, div, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait} {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env, fs_write, fs_rename, stdout, stderr, overflow,
+  sleep, div, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, env, sleep, stderr, stdout, wait}), wait} {
   let cell := perform mutex_new(Slot { frame: None, seq: 0, done: false, closing: false, error: None, keys: Nil })
   let engine := perform spawn(() => {
     handle {

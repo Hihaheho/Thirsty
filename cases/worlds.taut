@@ -5,7 +5,7 @@ import std::text_ops { Text }
 // no node in main; the shadow world's trigger `follow` subscribes to
 // PhaseDone(main, Tock), counts Seen, commits, then counts After.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import std::base
 import "../src/compiler.taut" { compile_content_cached }
@@ -25,7 +25,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(root: Text): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read(Text::join("", [root, "/Thirsty.eure"]))))
@@ -69,7 +69,7 @@ fn seen(e: &Engine, ty: Text): i64 × i64 ! {scenario_failed, div, overflow} {
   #(state_field(e, "follow::shadow", "follow::shade", ty, "tick"), state_field(e, "follow::shadow", "follow::shade", ty, "late"))
 }
 
-fn worlds_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a second world follows main by PhaseDone, also of a phase with no node in main", () => {
   handle {
     let two := result(stepped(result(stepped(boot("fixtures/follow")))))
@@ -84,7 +84,7 @@ perform test("worlds.taut::a second world follows main by PhaseDone, also of a p
 })
 }
 
-fn worlds_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a paused world neither runs nor fires; resuming it continues", () => {
   handle {
     let one := result(stepped(boot("fixtures/follow")))
@@ -100,7 +100,7 @@ perform test("worlds.taut::a paused world neither runs nor fires; resuming it co
 })
 }
 
-fn worlds_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a failing trigger drops only its own transaction and is reported by name", () => {
   handle {
     let two := result(stepped(result(stepped(boot("fixtures/follow")))))
@@ -118,7 +118,7 @@ fn phases_ok(e: &Engine, phase: Text): Result(Unit, Text) {
   handle { Ok(check_trigger_phases(&ts, &e.program.schedule.phases)) } with { build_error(m) => Err(m) }
 }
 
-fn worlds_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a subscription to a phase that can never fire is rejected", () => {
   handle {
     let e := boot("fixtures/follow")
@@ -130,7 +130,7 @@ perform test("worlds.taut::a subscription to a phase that can never fire is reje
 })
 }
 
-fn worlds_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a trigger holds main at the end of the phase until its first commit, and keeps that version after it", () => {
   handle {
     let two := result(stepped(result(stepped(boot("fixtures/follow")))))
@@ -145,7 +145,7 @@ perform test("worlds.taut::a trigger holds main at the end of the phase until it
 })
 }
 
-fn worlds_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a trigger that commits first does not hold main and still reads the version that fired it", () => {
   handle {
     let one := result(stepped(boot("fixtures/follow")))
@@ -161,7 +161,7 @@ perform test("worlds.taut::a trigger that commits first does not hold main and s
 })
 }
 
-fn worlds_test_7(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_7(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::all systems of one schedule run of the reader see the same version", () => {
   handle {
     let three := result(stepped(result(stepped(result(stepped(boot("fixtures/follow")))))))
@@ -180,7 +180,7 @@ fn placement_world(e: &Engine, xs: List(Target)): Result(Text, Text) {
   handle { Ok(placement_of("x", &e.program.registered, xs).world) } with { install_error(m) => Err(m) }
 }
 
-fn worlds_test_8(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_8(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a placement names namespaces of one world; unplaced content is a candidate in every world", () => {
   handle {
     let e := boot("fixtures/follow")
@@ -202,7 +202,7 @@ fn graph_ok(e: &Engine, ts: List(TriggerDef), rs: List(ReadDef), ps: List(Availa
   handle { Ok(check_world_graph(&e.program.registered, &ts, &rs, &ps)) } with { build_error(m) => Err(m) }
 }
 
-fn worlds_test_9(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_9(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::worlds that would wait on each other are rejected, by subscription or by read", () => {
   handle {
     let e := boot("fixtures/follow")
@@ -228,7 +228,7 @@ fn naps(e: &Engine, world: Text, ns: Text): i64 × i64 ! {scenario_failed, div, 
   #(state_field(e, world, ns, "Naps", "started"), state_field(e, world, ns, "Naps", "woke"))
 }
 
-fn worlds_test_10(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_10(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a world synced while a system waits carries the continuation; both copies resume on their own", () => {
   handle {
     // Tick 0: count makes Ticks 1, then nap keeps 1 in a local and waits two ticks.
@@ -254,7 +254,7 @@ perform test("worlds.taut::a world synced while a system waits carries the conti
 })
 }
 
-fn worlds_test_11(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_11(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::content syncs its world from another with sync_world, applied when its world's step ends", () => {
   handle {
     let one := result(stepped(boot("fixtures/follow")))
@@ -272,7 +272,7 @@ perform test("worlds.taut::content syncs its world from another with sync_world,
 
 fn heard(e: &Engine, name: Text): i64 ! {scenario_failed, div, overflow} { state_field(e, "main", "main::main", "Heard", name) }
 
-fn worlds_test_12(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_12(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::a value sent to a world arrives at its next tick boundary and is read for that step only, in send order", () => {
   handle {
     // Advance 1: main steps first and hears nothing; then the shadow world
@@ -295,7 +295,7 @@ perform test("worlds.taut::a value sent to a world arrives at its next tick boun
 })
 }
 
-fn worlds_test_13(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_13(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::content pauses its own world with pause_world, when its step ends", () => {
   handle {
     let e := boot("fixtures/follow")
@@ -318,7 +318,7 @@ fn stepped_times(e: &mut Engine, left: i64): Unit ! {scenario_failed, div, overf
   if left <= 0 { #() } else { result(step(&mut e)); stepped_times(&mut e, left - 1) }
 }
 
-fn worlds_test_14(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_14(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::an engine that is not observing builds no text of what world_inbox read, and its worlds are the same", () => {
   handle {
     // fixtures/sleeper: `listen` reads a Ping with world_inbox from its second step on.
@@ -343,7 +343,7 @@ perform test("worlds.taut::an engine that is not observing builds no text of wha
 })
 }
 
-fn worlds_test_15(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn worlds_test_15(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("worlds.taut::the plans made ahead are those the first steps of the worlds use, and the worlds run the same", () => {
   handle {
     var ahead := boot("fixtures/follow")
@@ -370,7 +370,7 @@ perform test("worlds.taut::the plans made ahead are those the first steps of the
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn worlds_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn worlds_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   worlds_test_1()
   worlds_test_2()
   worlds_test_3()

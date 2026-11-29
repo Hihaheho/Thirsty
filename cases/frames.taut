@@ -11,7 +11,7 @@ import std::text_ops { Text }
 // (cases/references.taut). Run from thirsty/, with read access to the games
 // and permission to invoke the compiler.
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import repr::host { generation_image }
 import frames::frame { decode_frame }
 import iso::scene { decode_scene }
@@ -33,7 +33,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
 // on (src/compiler.taut `compile_content_cached`). A game with a MOD that is
 // a link to a directory outside the game is compiled every time.
 fn compiled(root: Text, view: Bool, cached: Bool): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let source := read(concat(root, "/Thirsty.eure"))
@@ -124,7 +124,7 @@ fn walked(r: &Reference, g: &FrameGame, e: &mut Engine, w: Walk): Walk ! {fs_rea
 }
 
 fn compare(g: FrameGame): Text ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   // A game that is not in this checkout is left out.
   match perform fs_read(concat(g.root, "/Thirsty.eure")) { Ok(_) => #(), Err(_) => { return Text::join("", [g.name, ": no ", g.root, "/Thirsty.eure here, left out"]) } }
@@ -140,7 +140,7 @@ fn compare(g: FrameGame): Text ! {
     match out.stopped { None => "", Some(m) => Text::join("", ["; stops at the next tick as in the reference: ", m]) }])
 }
 
-fn game(g: FrameGame): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn game(g: FrameGame): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test(Text::join("", ["frames.taut::", g.name, " hands the host the frames of ", Text::of_i64(g.ticks), " ticks as its reference says"]), () => {
   handle {
     let summary := compare(g)
@@ -151,7 +151,7 @@ perform test(Text::join("", ["frames.taut::", g.name, " hands the host the frame
   }
 })
 }
-fn each_game(gs: List(FrameGame)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn each_game(gs: List(FrameGame)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   match gs { Nil => #(), Cons(g, rest) => { game(g); each_game(rest) } }
 }
 
@@ -185,7 +185,7 @@ fn spoiled(e: &mut Engine, g: &FrameGame, tick: i64): Unit ! {div, overflow, div
   }
 }
 
-fn frames_test_spoiled_taken(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn frames_test_spoiled_taken(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("frames.taut::a frame presented by a trigger that then fails is dropped, and the world's frame from before is its latest again", () => {
   handle {
     let g := spoiling()
@@ -210,7 +210,7 @@ perform test("frames.taut::a frame presented by a trigger that then fails is dro
 })
 }
 
-fn frames_test_spoiled_kept(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn frames_test_spoiled_kept(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("frames.taut::frames the host does not take are replaced by the next ones of their world, also across a failing trigger", () => {
   handle {
     let g := spoiling()
@@ -235,7 +235,7 @@ perform test("frames.taut::frames the host does not take are replaced by the nex
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn frames_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn frames_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   each_game(frame_games())
   frames_test_spoiled_taken()
   frames_test_spoiled_kept()

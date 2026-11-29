@@ -1,7 +1,7 @@
 import api::text { glue, replace, split_text }
-import "io.taut" { die, list_dir, make_dir, read, remove, run_program, temp_dir, write }
+import "io.taut" { die, list_dir, make_dir, read, remove, run_compiler, run_program, temp_dir, write }
 import std::text_ops { Text }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::base { List }
 import std::data { Option }
 import std::list { List }
@@ -249,13 +249,14 @@ fn trigger_events(fns: List(NFn), entries: List(CompiledEntry)): List(Text × NT
   }
 }
 
-fn compile_to(program: Text, entry: Text, output: Text, exports: List(Text)): Result(Text, Text) ! {proc_run, fs_read, div} {
+// Builds the root tote in `dir` (its `src/main.taut`) with the compiler started there.
+fn compile_to(program: Text, dir: Text, output: Text, exports: List(Text)): Result(Text, Text) ! {proc_run, env, fs_read, div} {
   handle {
-    let result := run_program(program,List::append(["build", "--backend", "llvm", "--emit", "nir"], List::append(exports, ["-o", output, entry])))
+    let result := run_compiler(program, dir, List::append(["build", "--backend", "llvm", "--emit", "nir"], List::append(exports, ["-o", output, "src/main.taut"])))
     match result.status {
       Some(0) => Ok(read(output))
-      Some(code) => Err(Text::join("", [entry, ": compiler exited with ", Text::of_u64(code), "\n", result.stderr]))
-      None => Err(Text::join("", [entry, ": compiler interrupted\n", result.stderr]))
+      Some(code) => Err(Text::join("", [dir, ": compiler exited with ", Text::of_u64(code), "\n", result.stderr]))
+      None => Err(Text::join("", [dir, ": compiler interrupted\n", result.stderr]))
     }
   } with { stop(message) => Err(message) }
 }
@@ -347,7 +348,7 @@ fn check_packages(root: Text, remaining: List(Text), packages: List(Text)): Resu
 // inside a member, the order of its exports (by file path, then by position in the file).
 // Entities spawn in this order.
 
-pub(open) struct Member { dir: Text, tote: Text }
+pub(open) struct Member { dir: Text, mod_dir: Text, tote: Text }
 
 fn manifest_of(path: Text): Result(Node, Text) ! {fs_read, stop, div} {
   match parse(read(path)) {
@@ -395,7 +396,7 @@ fn members_named(root: Text, dir: Text, names: List(Text)): Result(List(Member),
           None => Err(concat(path, ": a MOD member needs package.name"))
           Some(tote) => match members_named(root, dir, rest) {
             Err(reason) => Err(reason)
-            Ok(ms) => Ok(Cons(Member { dir: member, tote: tote }, ms))
+            Ok(ms) => Ok(Cons(Member { dir: member, mod_dir: dir, tote: tote }, ms))
           }
         }
       }
@@ -426,6 +427,96 @@ fn root_manifest_at(members: List(Member), up: Text): Text ! {div} {
     "package {\n  name = \"thirsty-content\"\n  version = \"0.1.0\"\n}\n\ndependencies {\n",
     Text::join("", deps), "}\n",
   ])
+}
+
+// The `@ totes[] { ... }` blocks of a Tauto.lock, by the name of the tote and
+// the text of the block. `cur`: the lines of the block read so far, last first.
+fn lock_blocks(lines: List(Text), cur: List(Text), open: Bool): List(Text × Text) ! {div, overflow} {
+  match lines {
+    Nil => Nil
+    Cons(line, rest) => if open {
+      let seen := Cons(line, cur)
+      if line == "}" {
+        let block := List::reverse(seen)
+        Cons(#(lock_name(block), Text::join("\n", block)), lock_blocks(rest, Nil, false))
+      } else { lock_blocks(rest, seen, true) }
+    } else if Text::starts_with(line, "@ totes[]") { lock_blocks(rest, Cons(line, Nil), true) } else { lock_blocks(rest, Nil, false) }
+  }
+}
+
+// The `name` of a block of lines, or "" without one.
+fn lock_name(block: List(Text)): Text ! {div, overflow} {
+  match block {
+    Nil => ""
+    Cons(line, rest) => if Text::starts_with(line, "  name = \"") && Text::ends_with(line, "\"") {
+      match Text::slice(line, 10, Text::len(line) - 1) { Some(name) => name, None => "" }
+    } else { lock_name(rest) }
+  }
+}
+
+// A tote of a lock: its block, and the lock it was read from.
+struct Locked { name: Text, block: Text, source: Text }
+
+fn locked_named(found: List(Locked), name: Text): Option(Locked) {
+  match found { Nil => None, Cons(l, rest) => if l.name == name { Some(l) } else { locked_named(rest, name) } }
+}
+
+fn lock_add(path: Text, blocks: List(Text × Text), found: List(Locked)): Result(List(Locked), Text) ! {div, overflow} {
+  match blocks {
+    Nil => Ok(found)
+    Cons(b, rest) => if b.fst == "" { Err(concat(path, ": a totes block without a name")) } else {
+      match locked_named(found, b.fst) {
+        None => lock_add(path, rest, Cons(Locked { name: b.fst, block: b.snd, source: path }, found))
+        Some(old) => if old.block == b.snd { lock_add(path, rest, found) } else {
+          Err(Text::join("", [old.source, " and ", path, " lock the tote ", b.fst, " differently"]))
+        }
+      }
+    }
+  }
+}
+
+fn lock_merge(root: Text, mods: List(Text), found: List(Locked)): Result(List(Locked), Text) ! {fs_read, fs_stat, stop, div, overflow} {
+  match mods {
+    Nil => Ok(found)
+    Cons(m, rest) => {
+      let path := Text::join("", [root, "/", m, "/Tauto.lock"])
+      match read_if_present(path) {
+        None => lock_merge(root, rest, found)
+        Some(text) => match lock_add(path, lock_blocks(Text::split_on(text, 10), Nil, false), found) {
+          Err(reason) => Err(reason)
+          Ok(more) => lock_merge(root, rest, more)
+        }
+      }
+    }
+  }
+}
+
+fn mod_dirs(members: List(Member), seen: List(Text)): List(Text) {
+  match members {
+    Nil => List::reverse(seen)
+    Cons(m, rest) => if has_text(seen, m.mod_dir) { mod_dirs(rest, seen) } else { mod_dirs(rest, Cons(m.mod_dir, seen)) }
+  }
+}
+
+fn has_text(items: List(Text), t: Text): Bool {
+  match items { Nil => false, Cons(i, rest) => if i == t { true } else { has_text(rest, t) } }
+}
+
+fn lock_text(found: List(Locked)): Text {
+  Text::join("", [
+    "// Written by Thirsty from the Tauto.lock of the MODs in Thirsty.eure for one compilation.\n",
+    "format = 1\n\n",
+    Text::join("\n\n", List::map((l: Locked) => l.block, List::reverse(found))), "\n",
+  ])
+}
+
+// The Tauto.lock of the generated root: the totes of the Tauto.lock of every
+// MOD, each once. It is "" when no MOD has a Tauto.lock.
+fn merged_lock(root: Text, members: List(Member)): Result(Text, Text) ! {fs_read, fs_stat, stop, div, overflow} {
+  match lock_merge(root, mod_dirs(members, Nil), Nil) {
+    Err(reason) => Err(reason)
+    Ok(found) => match found { Nil => Ok(""), _ => Ok(lock_text(found)) }
+  }
 }
 
 // The manifest as the key of the content cache states it: the same for every
@@ -630,7 +721,7 @@ fn read_exports(source: Text, members: List(Member)): Result(Compiled, Text) ! {
 
 // Compiles the MODs of `Thirsty.eure` (`content.mods`) with `tauto` from PATH.
 pub fn compile_content(root: Text, mods: List(Text)): Result(Compiled, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, env, div, overflow,
 } {
   handle {
     match all_members(root, mods) {
@@ -646,23 +737,27 @@ pub fn compile_content(root: Text, mods: List(Text)): Result(Compiled, Text) ! {
 // run has), and removes it afterwards: two engines starting on the same game
 // do not write over each other's root.
 fn compile_members(program: Text, root: Text, members: List(Member)): Result(Compiled, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, stop, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, env, stop, div, overflow,
 } {
   let dirs := List::map((m: Member) => m.dir, members)
   match check_packages(root, dirs, dirs) {
     Err(reason) => Err(reason)
-    Ok(_) => {
-      let work := temp_dir()
-      let gen := Text::join("", [root, "/target/thirsty/run-", base_name(work)])
-      ensure_dir(concat(gen, "/src"))
-      write(concat(gen, "/Tauto.eure"), root_manifest_at(members, "../../../"))
-      write(concat(gen, "/src/main.taut"), "// Written by Thirsty: the entries come from the exports of the MOD members.\n#()\n")
-      let result := compile_to(program, concat(gen, "/src/main.taut"), concat(work, "/world.nir"), export_flags(members))
-      remove(work)
-      remove(gen)
-      match result {
-        Err(message) => Err(message)
-        Ok(source) => read_exports(source, members)
+    Ok(_) => match merged_lock(root, members) {
+      Err(reason) => Err(reason)
+      Ok(lock) => {
+        let work := temp_dir()
+        let gen := Text::join("", [root, "/target/thirsty/run-", base_name(work)])
+        ensure_dir(concat(gen, "/src"))
+        write(concat(gen, "/Tauto.eure"), root_manifest_at(members, "../../../"))
+        if lock == "" { #() } else { write(concat(gen, "/Tauto.lock"), lock) }
+        write(concat(gen, "/src/main.taut"), "// Written by Thirsty: the entries come from the exports of the MOD members.\n#()\n")
+        let result := compile_to(program, gen, concat(work, "/world.nir"), export_flags(members))
+        remove(work)
+        remove(gen)
+        match result {
+          Err(message) => Err(message)
+          Ok(source) => read_exports(source, members)
+        }
       }
     }
   }
@@ -688,14 +783,15 @@ fn base_name(path: Text): Text ! {div} {
 //
 // The key holds every input of the compilation: the identity of the compiler
 // binary (`sha256 <hex>` of its contents), the command line but for its paths
-// (which only name the temporary root and output), the generated manifest, and
+// (which only name the temporary root and output), the generated manifest, the merged `Tauto.lock` of the MODs, and
 // the full text of every `.taut`, `.eure`, `.tables` and `Tauto.lock` under
 // the root (its `Thirsty.eure` too) and under each directory reached by `path`
 // dependencies from the MOD members, transitively. A directory is taken as the
 // file system reads it: a MOD that is a link is read where it lies. The
 // standard library is part of the `tauto` binary (it is built into it), so the
-// binary's identity covers it. The child `tauto` gets an empty environment, so
-// nothing of the caller's environment is an input.
+// binary's identity covers it. The child `tauto` gets PATH, HOME, TMPDIR, TAUTO_TOTES and
+// TAUTO_LANG of the caller (`run_compiler`); what it fetches from Git is fixed
+// by the `Tauto.lock` of each MOD, whose text is in the key.
 //
 // The compiler's identity: for the tests, the SHA-256 in
 // `target/content-cache/tauto-id` under the directory this run is in, which
@@ -834,8 +930,9 @@ pub fn cache_inputs(root: Text, mods: List(Text)): Result(List(Text), Text) ! {f
 }
 
 fn cache_key(tool: Text, root: Text, members: List(Member), manifest: Text): Text ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+  let lock := match merged_lock(root, members) { Err(reason) => perform stop(reason), Ok(text) => text }
   glue(List::append(
-    ["thirsty content cache 2\n", tool, "\ntauto build --backend llvm --emit nir ", Text::join(" ", export_flags(members)), " -o OUTPUT ROOT/src/main.taut\n", manifest, "\n"],
+    ["thirsty content cache 2\n", tool, "\ntauto build --backend llvm --emit nir ", Text::join(" ", export_flags(members)), " -o OUTPUT ROOT/src/main.taut\n", manifest, "\n== lock\n", lock, "\n"],
     snapshots(key_dirs(root, members)),
   ))
 }
@@ -1009,7 +1106,7 @@ fn binary_identity(dir: Text, path: Text): Option(Text) ! {fs_read, fs_write, fs
 }
 
 fn reuse(root: Text, members: List(Member), program: Text, tool: Text, fresh: Bool, recheck: Bool): Result(Compiled × Bool, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stop, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, stop, div, overflow,
 } {
   let dir := cache_dir(root)
   let key := cache_key(tool, root, members, root_manifest(members))
@@ -1031,7 +1128,7 @@ fn reuse(root: Text, members: List(Member), program: Text, tool: Text, fresh: Bo
 // run cannot identify, so nothing is cached). `fresh`: an entry is not used,
 // but the result is kept. The `Bool` says whether an entry was used.
 pub fn compile_content_reused(root: Text, mods: List(Text), program: Option(Text), fresh: Bool): Result(Compiled × Bool, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow,
 } {
   handle {
     match all_members(root, mods) {
@@ -1050,7 +1147,7 @@ pub fn compile_content_reused(root: Text, mods: List(Text), program: Option(Text
 // The same with the compiler's identity given (the tests of the cache): it
 // is trusted to identify `program`.
 pub fn compile_content_as(root: Text, mods: List(Text), program: Text, tool: Text, fresh: Bool): Result(Compiled × Bool, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow,
 } {
   handle {
     match all_members(root, mods) {
@@ -1064,7 +1161,7 @@ pub fn compile_content_as(root: Text, mods: List(Text), program: Text, tool: Tex
 // of `tool_identity`, and the entry is written in place (the tests run one at
 // a time; the seal tells a pair half written).
 pub fn compile_content_cached(root: Text, mods: List(Text)): Result(Compiled, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow,
 } {
   handle {
     match tool_identity() {

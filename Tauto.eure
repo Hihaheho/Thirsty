@@ -55,7 +55,7 @@ rust {
 trust {
   extern = ["wgpu", "winit"]
   run {
-    env = ["PATH", "HOME", "TMPDIR"]
+    env = ["PATH", "HOME", "TMPDIR", "TAUTO_TOTES", "TAUTO_LANG"]
     div = true
   }
 }

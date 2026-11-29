@@ -5,7 +5,7 @@ import std::text_ops { Text }
 // compiler. fixtures/lookup/lookup/systems/src/lookup.taut says what each
 // tick does.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -20,7 +20,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/lookup/Thirsty.eure")))
@@ -54,7 +54,7 @@ fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e
 
 fn shown(n: i64): Text { Text::of_i64(n) }
 
-fn lookup_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn lookup_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("lookup.taut::an index kept by content finds what a walk finds, follows the run's own changes as documented, and is the same after a load", () => {
   handle {
     var t0 := step(boot())
@@ -78,6 +78,6 @@ perform test("lookup.taut::an index kept by content finds what a walk finds, fol
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn lookup_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn lookup_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   lookup_test_1()
 }

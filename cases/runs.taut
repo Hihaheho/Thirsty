@@ -6,7 +6,7 @@ import "../src/io.taut" { read }
 // ticks; `clock` (no query; world_state_get of Lingered and Ticks) counts
 // Ticks; `idle` (always) counts its runs. The spare world starts empty.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -28,7 +28,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/starts/Thirsty.eure")))
@@ -83,7 +83,7 @@ fn starts(e: &mut Engine, world: Text, ns: Text, name: Text): Bool ! {scenario_f
 
 fn main_starts(e: &mut Engine, name: Text): Bool ! {scenario_failed, div, overflow} { starts(&mut e, "main", "main::main", name) }
 
-fn runs_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn runs_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("runs.taut::a query-bound system starts where its query matches a non-empty archetype, and stops when it empties", () => {
   handle {
     var e := boot()
@@ -105,7 +105,7 @@ perform test("runs.taut::a query-bound system starts where its query matches a n
 })
 }
 
-fn runs_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn runs_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("runs.taut::a parked continuation resumes where its system no longer starts", () => {
   handle {
     var one := steps(boot(), 1)
@@ -122,7 +122,7 @@ perform test("runs.taut::a parked continuation resumes where its system no longe
 })
 }
 
-fn runs_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn runs_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("runs.taut::a system starts by the queries of its row, with or without ^; without a query, by its world_state_get cells; always everywhere", () => {
   handle {
     var two := steps(boot(), 2)
@@ -142,7 +142,7 @@ perform test("runs.taut::a system starts by the queries of its row, with or with
 })
 }
 
-fn runs_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn runs_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("runs.taut::the same system runs in two worlds once both have matching data", () => {
   handle {
     var two := steps(boot(), 2)
@@ -162,7 +162,7 @@ fn rule_error(facts: List(Text), queries: List(StartQuery)): Text ! {div, overfl
   match rule_of("starts.systems::idle", facts, queries) { Ok(_) => "accepted", Err(m) => m }
 }
 
-fn runs_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn runs_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("runs.taut::a system with no query, no world_state_get and no always is rejected, naming it", () => {
   handle {
     expect(rule_error(Nil, Nil) ==
@@ -181,7 +181,7 @@ fn cross_ok(ts: List(TriggerDef), rs: List(ReadDef), ps: List(Availability)): Re
   handle { Ok({ check_cross_world(&ts, &rs, &ps); check_cross_reads(&rs, &ps) }) } with { build_error(m) => Err(m) }
 }
 
-fn runs_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn runs_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("runs.taut::cross-world content without a placement is rejected", () => {
   let read := ReadDef { name: "r", read: WorldRead { world: "main", name: "Main" } }
   expect(cross_ok(Nil, [read], Nil) == Err("r reads world main and has no placement; cross-world content names the namespaces of the one world it runs in"), "a world read needs a placement")
@@ -195,7 +195,7 @@ perform test("runs.taut::cross-world content without a placement is rejected", (
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn runs_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn runs_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   runs_test_1()
   runs_test_2()
   runs_test_3()

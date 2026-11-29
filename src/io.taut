@@ -1,4 +1,4 @@
-import std::builtin::host { IoError, Process, ProcessOutput, fs_create_dir, fs_list_dir, fs_read, fs_remove, fs_temp_dir, fs_write, io_message, proc_run, read_file, stop }
+import std::builtin::host { IoError, Process, ProcessOutput, fs_create_dir, fs_list_dir, fs_read, fs_remove, fs_temp_dir, fs_write, env, io_message, proc_run, read_file, stop }
 
 // Reading files and running programs, each stopping with the path or program
 // and the host's reason when the host fails.
@@ -27,10 +27,29 @@ pub fn temp_dir(): Text ! {fs_temp_dir, stop, div} {
 }
 
 // Runs a program with these arguments where this run is, with an
-// empty environment (the child `tauto` needs none) and no input, and gives
+// empty environment (the child needs none) and no input, and gives
 // how it ended.
 pub fn run_program(program: Text, args: List(Text)): ProcessOutput ! {proc_run, stop, div} {
-  let p := Process { program: program, args: args, dir: "", env: Nil, stdin: Bytes::of_text("") }
+  run_with(program, "", args, Nil)
+}
+
+// The values of these environment variables that are set in this run.
+pub fn passed(names: List(Text)): List(Text × Text) ! {env} {
+  match names {
+    Nil => Nil
+    Cons(n, rest) => match perform env(n) { Ok(Some(v)) => Cons(#(n, v), passed(rest)), _ => passed(rest) }
+  }
+}
+
+// Runs the compiler in `dir` with PATH, HOME, TMPDIR, TAUTO_TOTES and
+// TAUTO_LANG of this run (those that are set): it finds the totes fetched
+// from Git there.
+pub fn run_compiler(program: Text, dir: Text, args: List(Text)): ProcessOutput ! {proc_run, env, stop, div} {
+  run_with(program, dir, args, passed(["PATH", "HOME", "TMPDIR", "TAUTO_TOTES", "TAUTO_LANG"]))
+}
+
+fn run_with(program: Text, dir: Text, args: List(Text), vars: List(Text × Text)): ProcessOutput ! {proc_run, stop, div} {
+  let p := Process { program: program, args: args, dir: dir, env: vars, stdin: Bytes::of_text("") }
   match perform proc_run(p) { Ok(o) => o, Err(e) => die(program, e) }
 }
 

@@ -17,7 +17,7 @@
 //   line is the profile's total, the part of it inside the interpreter and
 //   the instructions (src/profile.taut `prof_report`).
 import std::text_ops { Text }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, env, stdout, stop }
 import "../src/io.taut" { read }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/profile.taut" { Prof, ms, prof_merge, prof_new, prof_report }
@@ -40,7 +40,7 @@ fn profiled(next: &mut Engine, left: i64, total: Prof): Prof ! {stop, div, overf
 fn first_line(t: Text): Text ! {div} { match Text::split_on(t, 10) { Cons(l, _) => l, Nil => t } }
 
 fn measure(root: Text, ticks: i64): Unit ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stdout, stop, div, overflow, divzero, monotonic_clock,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, stdout, stop, div, overflow, divzero, monotonic_clock,
 } {
   let project := checked(parse_project(read(concat(root, "/Thirsty.eure"))))
   let compiled := checked(compile_content_cached(root, project.packages))

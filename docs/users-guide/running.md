@@ -52,8 +52,10 @@ engine は起動のたびに game の MOD を子の `tauto`（PATH で見つか�
 使い回すのは、次のすべてが前と同じときだけである。
 
 - game のルートの下の `.taut`・`.eure`・`Tauto.lock`（`Thirsty.eure` も）と、MOD の member から `path` 依存で推移的にたどれるディレクトリ（`totes/api`・`totes/macros`・`totes/scheduler` など）の下のそれらと `.tauto-syntax` の表。中身を一字ずつ比べる。symbolic link はたどった先を読む。
-- 生成する root の `Tauto.eure` と、`--export` の並び。
+- 生成する root の `Tauto.eure` と、MOD の `Tauto.lock` を合わせた `Tauto.lock`、`--export` の並び。
 - compiler：`tauto` の実行ファイルの SHA-256。std は `tauto` に組み込まれているので、これに含まれる。SHA-256 は、実行ファイルの場所・device・inode・大きさ・中身と状態が最後に変わった時刻（マイクロ秒まで）とともに `target/thirsty/cache/tauto-id` に覚え、そのどれかが違えば計算し直す。
+
+MOD の member は Git で tote に依存してもよい。その commit は MOD のディレクトリの `Tauto.lock`（MOD のディレクトリで `tauto lock` を実行して作る）で固定する。engine は MOD の `Tauto.lock` を合わせて生成する root に置き、取得済みの tote を compiler が見つけられるよう、子の `tauto` に PATH・HOME・TMPDIR・TAUTO_TOTES・TAUTO_LANG（設定されているもの）を渡す。
 
 取っておいた NIR はその長さと digest とともに書き、読むときに確かめる。書きかけや壊れたものは使わずに compile し直す。書くときは別のファイルに書いてから名前を変えるので、止めた実行が半端なファイルを残すことはない。同じ game で二つの engine を同時に起動してもよい（compile ごとに `target/thirsty/run-<名前>/` に root を作って消す）。
 

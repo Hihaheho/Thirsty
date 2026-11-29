@@ -11,7 +11,7 @@ import nir::model { NExpr, NKind, NPackage, NTy }
 import nir::print { nir_print }
 import nir::read { nir_read }
 import nir::syntax { nir, nir::Closed }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -26,7 +26,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn load_content(): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/reloading/Thirsty.eure")))
@@ -115,7 +115,7 @@ fn without_compiled_body(source: Compiled, target: Text): Compiled ! {
   Compiled { nir: nir_print(replace_functions(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
 }
 
-fn reloading_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn reloading_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("reloading.taut::a call parked in an action resumes its old image while new calls use the reload", () => {
   handle {
     let source := load_content()
@@ -144,6 +144,6 @@ perform test("reloading.taut::a call parked in an action resumes its old image w
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn reloading_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn reloading_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   reloading_test_1()
 }

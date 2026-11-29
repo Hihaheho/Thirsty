@@ -8,7 +8,7 @@ import nir::print { nir_print }
 import nir::read { nir_read }
 import nir::syntax { nir, nir::Closed }
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -33,7 +33,7 @@ fn some<A: Shared>(value: Option(A), reason: Text): A ! {scenario_failed, div, o
 }
 
 fn load_content(root: Text): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   // A read failure is a scenario failure with its message.
   handle {
@@ -43,7 +43,7 @@ fn load_content(root: Text): Project × Compiled ! {
 }
 
 fn boot(root: Text): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   let source := load_content(root)
   result(started(source.fst, source.snd))
@@ -102,7 +102,7 @@ fn assert_boid(
   expect(dx == vx && dy == vy, Text::join("", [name, " velocity ", Text::of_i64(dx), ",", Text::of_i64(dy)]))
 }
 
-fn play_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn play_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("play.taut::boids follows the compiled sense, steer and move schedule", () => {
   handle {
     let first := result(stepped(boot("boids")))
@@ -170,7 +170,7 @@ fn without_compiled_body(source: Compiled, target: Text): Compiled ! {
   Compiled { nir: nir_print(replace_functions(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
 }
 
-fn play_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn play_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("play.taut::boids reload keeps live IDs and dirty values and rejects an invalid candidate", () => {
   handle {
     let source := load_content("boids")
@@ -214,7 +214,7 @@ fn cell_count(ns: ObservedNamespace, owner: Text, ty: Text): i64 ! {scenario_fai
   }
 }
 
-fn play_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn play_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("play.taut::cells keeps a State per system and a WorldState per type across ticks", () => {
   handle {
     let two := result(stepped(result(stepped(boot("cells")))))
@@ -229,7 +229,7 @@ perform test("play.taut::cells keeps a State per system and a WorldState per typ
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn play_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn play_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   play_test_1()
   play_test_3()
   play_test_6()

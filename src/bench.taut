@@ -1,7 +1,7 @@
 import std::text_ops { Text }
 import std::base { List }
 import std::list { List }
-import std::builtin::host { argv, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+import std::builtin::host { argv, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, env, stdout, stop }
 import api::text { parse_dec }
 import "compiler.taut" { compile_content }
 import "engine.taut" { Engine, new_engine }
@@ -60,7 +60,7 @@ fn field(project: Text, size: i64): Unit ! {fs_write, stop, div} {
     Text::join("", ["// Written by src/bench.taut.\npub fn field_size(): i64 { ", Text::of_i64(size), " }\n"]))
 }
 
-fn built(dir: Text): Engine ! {fs_read, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, fs_list_dir, fs_read_link, proc_run, stop, div, overflow, divzero} {
+fn built(dir: Text): Engine ! {fs_read, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, fs_list_dir, fs_read_link, proc_run, env, stop, div, overflow, divzero} {
   match parse_project(read(concat(dir, "/Thirsty.eure"))) {
     Err(reason) => perform stop(reason)
     Ok(project) => match compile_content(dir, project.packages) {
@@ -108,7 +108,7 @@ fn per_tick(count: u64, ticks: i64): Text ! {divzero, overflow} { Text::of_i64(p
 fn line(parts: List(Text)): Unit ! {stdout, div} { print(concat(Text::join("", parts), "\n")) }
 
 fn measure(root: Text, work: Text, ticks: i64, size: i64): Unit ! {
-  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
   monotonic_clock, stdout, stop, div, overflow, divzero,
 } {
   let dir := Text::join("", [work, "/cells-", Text::of_i64(size)])
@@ -136,7 +136,7 @@ fn sizes(xs: List(Text)): List(i64) ! {stop, div} {
 }
 
 fn measure_all(root: Text, work: Text, ticks: i64, xs: List(i64)): Unit ! {
-  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
   monotonic_clock, stdout, stop, div, overflow, divzero,
 } {
   match xs { Nil => #(), Cons(size, rest) => { measure(root, work, ticks, size); measure_all(root, work, ticks, rest) } }
@@ -148,7 +148,7 @@ fn measure_all(root: Text, work: Text, ticks: i64, xs: List(i64)): Unit ! {
 // TICKS ticks are, each updating one key of the full map.
 //   target/tauto/run-<hash>/target/release/bench map THIRSTY_DIR WORK_DIR TICKS SIZE...
 fn measure_map(root: Text, work: Text, ticks: i64, size: i64): Unit ! {
-  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
   monotonic_clock, stdout, stop, div, overflow, divzero,
 } {
   make_dir(concat(work, "/maps"))
@@ -164,14 +164,14 @@ fn measure_map(root: Text, work: Text, ticks: i64, size: i64): Unit ! {
 }
 
 fn measure_maps(root: Text, work: Text, ticks: i64, xs: List(i64)): Unit ! {
-  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
   monotonic_clock, stdout, stop, div, overflow, divzero,
 } {
   match xs { Nil => #(), Cons(size, rest) => { measure_map(root, work, ticks, size); measure_maps(root, work, ticks, rest) } }
 }
 
 fn bench(args: List(Text)): Unit ! {
-  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
   monotonic_clock, stdout, stop, div, overflow, divzero,
 } {
   match args {
@@ -184,7 +184,7 @@ fn bench(args: List(Text)): Unit ! {
 }
 
 fn bench_cells(args: List(Text)): Unit ! {
-  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run, env,
   monotonic_clock, stdout, stop, div, overflow, divzero,
 } {
   match args {

@@ -11,7 +11,7 @@ import std::text_ops { Text }
 // The references hold what the engine on `Cell` values gave
 // (cases/references.taut). Run from thirsty/, with read access to the games
 // and permission to invoke the compiler.
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/project.taut" { Project, parse_project, with_packages }
 import "../src/engine.taut" { Engine }
@@ -81,7 +81,7 @@ fn stepped(r: &Reference, name: Text, next: &mut Engine, at: At, left: i64): At 
 }
 
 fn staged(r: &Reference, s: &Scenario, authored: Project, next: &mut Engine, at: At, stages: List(Stage)): At ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, scenario_failed, div, overflow, divzero,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, scenario_failed, div, overflow, divzero,
 } {
   match stages {
     Nil => at
@@ -114,7 +114,7 @@ fn staged(r: &Reference, s: &Scenario, authored: Project, next: &mut Engine, at:
 }
 
 fn compare(s: Scenario): Text ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   let input: Project × Project × Compiled := handle {
     let authored := result(parse_project(read(concat(s.root, "/Thirsty.eure"))))
@@ -135,7 +135,7 @@ fn alike_first(r: &Reference, name: Text, next: &Engine): Unit ! {fs_read, scena
   match heap_check(&next) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [name, " after install: ", m])) }
 }
 
-fn scenario(s: Scenario): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn scenario(s: Scenario): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test(Text::join("", ["reload.taut::", s.name, " reloads as its reference says"]), () => {
   handle {
     let summary := compare(s)
@@ -146,11 +146,11 @@ perform test(Text::join("", ["reload.taut::", s.name, " reloads as its reference
   }
 })
 }
-fn each(xs: List(Scenario)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn each(xs: List(Scenario)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   match xs { Nil => #(), Cons(s, rest) => { scenario(s); each(rest) } }
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn reload_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn reload_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   each(scenarios())
 }

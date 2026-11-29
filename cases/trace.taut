@@ -12,7 +12,7 @@ import std::text_ops { Text }
 // loop writes to stderr between them. A part is `@<tick>.trace`. Run from thirsty/, with read access to the games and
 // permission to invoke the compiler.
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/project.taut" { Project, parse_project }
 import "../src/engine.taut" { Engine }
@@ -60,7 +60,7 @@ fn lines_from(a: List(Text), b: List(Text), n: i64): Text ! {div, overflow} {
 }
 
 fn compiled(root: Text): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read(concat(root, "/Thirsty.eure"))))
@@ -72,7 +72,7 @@ fn compiled(root: Text): Project × Compiled ! {
 fn written(lines: List(Text)): Text ! {div} { Text::join("", List::map((l: Text) => concat(l, "\n"), lines)) }
 
 fn compare(g: TraceGame): Text ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   let input := compiled(g.root)
   let reference := result(read_reference(trace_reference_path(g.name)))
@@ -100,7 +100,7 @@ fn compare(g: TraceGame): Text ! {
   Text::join("", [g.name, ": ", Text::of_i64(g.ticks), " ticks alike, ", Text::of_nat(lines), " lines"])
 }
 
-fn game(g: TraceGame): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn game(g: TraceGame): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test(Text::join("", ["trace.taut::", g.name, " traces ", Text::of_i64(g.ticks), " ticks as its reference says"]), () => {
   handle {
     let summary := compare(g)
@@ -111,11 +111,11 @@ perform test(Text::join("", ["trace.taut::", g.name, " traces ", Text::of_i64(g.
   }
 })
 }
-fn each_game(gs: List(TraceGame)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn each_game(gs: List(TraceGame)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   match gs { Nil => #(), Cons(g, rest) => { game(g); each_game(rest) } }
 }
 
-fn trace_test_off(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn trace_test_off(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("trace.taut::an engine that does not trace keeps no lines", () => {
   handle {
     let input := compiled("boids")
@@ -131,7 +131,7 @@ perform test("trace.taut::an engine that does not trace keeps no lines", () => {
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn trace_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn trace_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   each_game(trace_games())
   trace_test_off()
 }

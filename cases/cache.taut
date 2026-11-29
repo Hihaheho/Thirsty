@@ -1,6 +1,6 @@
 import std::text_ops { Text }
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import "../src/io.taut" { list_dir, make_dir, read, remove, write }
 import "../src/compiler.taut" { Compiled, compile_content_as, compiler_identity, content_key, digest }
 // The content cache (src/compiler.taut `compile_content_reused`). Run from
@@ -54,7 +54,7 @@ fn fresh_copy(): Unit ! {fs_list_dir, fs_stat, fs_read, fs_write, fs_create_dir,
 
 // Compiles the copy: (NIR, whether a kept entry was used).
 fn compiled_as(who: Text, fresh: Bool): Text × Bool ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stop, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, stop, div, overflow,
 } {
   match compile_content_as(game(), mods(), "tauto", who, fresh) {
     Err(reason) => perform stop(reason)
@@ -63,7 +63,7 @@ fn compiled_as(who: Text, fresh: Bool): Text × Bool ! {
 }
 
 fn compiled(): Text × Bool ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stop, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, stop, div, overflow,
 } { compiled_as(tool(), false) }
 
 // Appends a comment to a file and gives back what it held.
@@ -81,13 +81,13 @@ fn slot(): Text ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overf
   }
 }
 
-fn checked(body: () -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stop, div, overflow, fail(Text)}): Unit ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, fail(Text),
+fn checked(body: () -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, stop, div, overflow, fail(Text)}): Unit ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, fail(Text),
 } {
   handle { body() } with { stop(message) => expect(false, message) }
 }
 
-fn cache_test_2(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run})} {
+fn cache_test_2(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env})} {
 perform test("cache.taut::unchanged content is reused with the same NIR", () => checked(() => {
   fresh_copy()
   let first := compiled()
@@ -98,7 +98,7 @@ perform test("cache.taut::unchanged content is reused with the same NIR", () => 
 }))
 }
 
-fn cache_test_3(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run})} {
+fn cache_test_3(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env})} {
 perform test("cache.taut::a changed byte in a MOD, a path dependency or a Tauto.eure compiles again", () => checked(() => {
   let base := compiled()
   // A source of the MOD; then back as it was: its entry is still kept.
@@ -127,7 +127,7 @@ perform test("cache.taut::a changed byte in a MOD, a path dependency or a Tauto.
 }))
 }
 
-fn cache_test_4(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run})} {
+fn cache_test_4(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env})} {
 perform test("cache.taut::another compiler or --fresh-content compiles again", () => checked(() => {
   expect(not(compiled_as("test compiler B", false).snd), "another compiler identity is a miss")
   expect(not(compiled_as(tool(), true).snd), "fresh: the entry is not used")
@@ -135,7 +135,7 @@ perform test("cache.taut::another compiler or --fresh-content compiles again", (
 }))
 }
 
-fn cache_test_5(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run})} {
+fn cache_test_5(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env})} {
 perform test("cache.taut::a half-written or cut entry is not used", () => checked(() => {
   let base := compiled()
   let at := slot()
@@ -175,7 +175,7 @@ perform test("cache.taut::the export list is in the key", () => {
 })
 }
 
-fn cache_test_7(): Unit ! {test(() -> Unit ! {fs_read, fs_write, fs_stat, fs_create_dir, fs_list_dir, fs_remove, proc_run})} {
+fn cache_test_7(): Unit ! {test(() -> Unit ! {fs_read, fs_write, fs_stat, fs_create_dir, fs_list_dir, fs_remove, proc_run, env})} {
 perform test("cache.taut::a compiler binary is identified by its contents", () => {
   handle {
     let dir := concat(scratch(), "/identity")
@@ -196,7 +196,7 @@ perform test("cache.taut::a compiler binary is identified by its contents", () =
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn cache_tests(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run})} {
+pub fn cache_tests(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env})} {
   cache_test_2()
   cache_test_3()
   cache_test_4()

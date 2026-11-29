@@ -11,7 +11,7 @@
 import std::text_ops { Text }
 import std::base { List }
 import std::list { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import nir::model { NExpr, NKind, NPackage, NTy }
 import nir::print { nir_print }
 import nir::read { nir_read }
@@ -126,7 +126,7 @@ fn without_compiled_body(source: &Compiled, target: Text): Result(Compiled, Text
 // content. `authored`: the project as its `Thirsty.eure` writes it;
 // `project` and `running`: what runs now.
 pub fn candidate(root: Text, authored: Project, project: Project, running: &Compiled, edit: Edit): Result(Project × Compiled, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow,
 } {
   match edit {
     Same => Ok(#(project, running))

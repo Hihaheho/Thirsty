@@ -19,7 +19,7 @@ import std::text_ops { Text }
 //
 // Run from thirsty/, with read access to the games and permission to invoke
 // the compiler.
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/project.taut" { Project, parse_project, with_packages }
 import "../src/engine.taut" { Engine }
@@ -84,7 +84,7 @@ fn same(what: Text, expected: Text, got: Text): Unit ! {scenario_failed, div, ov
 // The project of `root` as its `Thirsty.eure` writes it, then with `mods` in
 // place of its own when given, and its compiled content.
 fn compiled_with(root: Text, mods: List(Text)): Project × Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let authored := result(parse_project(read(concat(root, "/Thirsty.eure"))))
@@ -93,7 +93,7 @@ fn compiled_with(root: Text, mods: List(Text)): Project × Project × Compiled !
   } with { stop(message) => perform scenario_failed(message) }
 }
 fn compiled(root: Text): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   compiled_with(root, Nil).snd
 }
@@ -133,7 +133,7 @@ fn alike(t: &Trip, control: &mut Engine, kept: &mut Engine, fresh: &mut Engine, 
 }
 
 fn round_trip(t: Trip): Text ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   let given := compiled_with(t.root, t.mods)
   let begun := given.snd
@@ -214,7 +214,7 @@ fn round_trip(t: Trip): Text ! {
   Text::join("", [t.name, ": a save of ", Text::of_u64(Text::len(text)), " bytes with ", Text::of_u64(waiting), " parked continuations loads back, and ", Text::of_i64(t.after), " ticks go on alike"])
 }
 
-fn trip(t: Trip): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn trip(t: Trip): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test(Text::join("", ["roundtrip.taut::", t.name, " saves, loads back as it was and goes on as the world never saved"]), () => {
   handle {
     let summary := round_trip(t)
@@ -225,14 +225,14 @@ perform test(Text::join("", ["roundtrip.taut::", t.name, " saves, loads back as 
   }
 })
 }
-fn each_trip(ts: List(Trip)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn each_trip(ts: List(Trip)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   match ts { Nil => #(), Cons(t, rest) => { trip(t); each_trip(rest) } }
 }
 
 // A save of one program does not load in another: its stored types are not
 // the running program's. The running world stays, and its heap adds up.
 fn foreign(): Text ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   let boids := compiled("boids")
   let cells := compiled("cells")
@@ -251,7 +251,7 @@ fn foreign(): Text ! {
   Text::join("", ["refused: ", reason, " | ", old])
 }
 
-fn persist_refusals(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn persist_refusals(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("roundtrip.taut::a save that does not fit the running program is refused and the running world stays", () => {
   handle {
     let reasons := foreign()
@@ -264,7 +264,7 @@ perform test("roundtrip.taut::a save that does not fit the running program is re
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn roundtrip_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn roundtrip_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   each_trip(trips())
   persist_refusals()
 }

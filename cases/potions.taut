@@ -8,7 +8,7 @@ import std::text_ops { Text }
 // answers each with Execute. The same fixture is booted with and without
 // `flask`. The engine does not run @middleware! (see docs/design/declarations.md).
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -24,7 +24,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 
 // The fixture with the given MODs.
 fn boot(mods: List(Text)): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/potions/Thirsty.eure")))
@@ -84,7 +84,7 @@ fn health_of(es: List(ObservedEntity), key: Text): i64 ! {scenario_failed, div, 
   }
 }
 
-fn potions_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn potions_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("potions.taut::an action performed by a system runs its body; a second MOD's action in an earlier phase runs first", () => {
   handle {
     let withf := steps(boot(["arena", "flask"]), 1)
@@ -98,7 +98,7 @@ perform test("potions.taut::an action performed by a system runs its body; a sec
 })
 }
 
-fn potions_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn potions_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("potions.taut::without the second MOD only its action is missing, and the result differs", () => {
   handle {
     let bare := steps(boot(["arena"]), 1)
@@ -114,7 +114,7 @@ perform test("potions.taut::without the second MOD only its action is missing, a
 })
 }
 
-fn potions_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn potions_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("potions.taut::the effects go on over ticks, each phase before the next", () => {
   handle {
     let two := steps(boot(["arena", "flask"]), 2)
@@ -129,7 +129,7 @@ perform test("potions.taut::the effects go on over ticks, each phase before the 
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn potions_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn potions_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   potions_test_1()
   potions_test_2()
   potions_test_3()

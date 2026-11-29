@@ -12,7 +12,7 @@ import std::text_ops { Text }
 // (cases/references.taut). Run from thirsty/ with read access to the games
 // and permission to invoke the compiler.
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import scheduler::schedule { Node, Phase, PlanInput, PlanResult, SchedStep, ScheduleBody, SpecStep, Tree, phase_members, plan }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/content.taut" { Availability, ReadDef, TriggerDef }
@@ -122,7 +122,7 @@ fn same(r: &Reference, what: Text, shown: Text, game: Text, got: Text): Unit ! {
 }
 
 fn compiled(root: Text): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read(concat(root, "/Thirsty.eure"))))
@@ -159,7 +159,7 @@ fn installed_alike(r: &Reference, root: Text, project: Project, content: Compile
 // Installs `g` and compares it with its reference. Gives the number of
 // lines of the dump and of store chunks in use.
 fn compare(g: Installed): Text ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   if not(g.tracked) {
     match perform fs_read(concat(g.root, "/Thirsty.eure")) { Ok(_) => #(), Err(_) => { return Text::join("", [g.name, ": no ", g.root, "/Thirsty.eure here, left out"]) } }
@@ -181,7 +181,7 @@ fn compare(g: Installed): Text ! {
   }
 }
 
-fn game(name: Text, root: Text, tracked: Bool): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn game(name: Text, root: Text, tracked: Bool): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test(Text::join("", ["install.taut::", root, " installs as its reference says"]), () => {
   handle {
     let summary := compare(Installed { name: name, root: root, tracked: tracked })
@@ -195,7 +195,7 @@ perform test(Text::join("", ["install.taut::", root, " installs as its reference
 
 // The tests of this file, which tests/all.taut performs. A game that is
 // absent is left out.
-pub fn install_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn install_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   game("boids", "boids", true)
   game("cells", "cells", true)
   game("spawning", "fixtures/spawning", true)

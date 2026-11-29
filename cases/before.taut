@@ -5,7 +5,7 @@ import std::text_ops { Text }
 // and permission to invoke the compiler. fixtures/before/before/systems/src/before.taut
 // says what each tick does.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -20,7 +20,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/before/Thirsty.eure")))
@@ -56,7 +56,7 @@ fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e
 
 fn shown(n: i64): Text { Text::of_i64(n) }
 
-fn before_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn before_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("before.taut::Updated and Removed give the value before; one Or trigger gets both kinds in one judgement", () => {
   handle {
     let t0 := step(boot())
@@ -74,7 +74,7 @@ perform test("before.taut::Updated and Removed give the value before; one Or tri
 })
 }
 
-fn before_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn before_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("before.taut::declared entities fire Added once; a load and a branch carry the result and do not fire it again", () => {
   handle {
     var t0 := step(boot())
@@ -89,7 +89,7 @@ perform test("before.taut::declared entities fire Added once; a load and a branc
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn before_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn before_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   before_test_1()
   before_test_2()
 }

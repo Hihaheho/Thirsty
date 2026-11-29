@@ -5,7 +5,7 @@ import std::text_ops { Text }
 // compiler. fixtures/get/get/systems/src/get.taut says what probe reads;
 // fixtures/peek has a system whose row has `get` and no query.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -20,7 +20,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(dir: Text): Result(Engine, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read(concat(dir, "/Thirsty.eure"))))
@@ -52,7 +52,7 @@ fn seen(e: &Engine, field: Text): i64 ! {scenario_failed, div, overflow} {
 
 fn shown(n: i64): Text { Text::of_i64(n) }
 
-fn get_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn get_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("get.taut::get returns the row of one entity, None for an absent Option field and the borrow of a present one, and refuses a missing entity or component", () => {
   handle {
     let t0 := result(stepped(result(boot("fixtures/get"))))
@@ -68,7 +68,7 @@ perform test("get.taut::get returns the row of one entity, None for an absent Op
 })
 }
 
-fn get_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn get_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("get.taut::a row with entity: Entity and a filter field, and the run's own earlier update", () => {
   handle {
     let t0 := result(stepped(result(boot("fixtures/get"))))
@@ -81,7 +81,7 @@ perform test("get.taut::a row with entity: Entity and a filter field, and the ru
 })
 }
 
-fn get_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn get_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("get.taut::a system whose row has get and no query is rejected at install as one with no query", () => {
   handle {
     let refused := match boot("fixtures/peek") { Ok(_) => "installed", Err(m) => m }
@@ -93,7 +93,7 @@ perform test("get.taut::a system whose row has get and no query is rejected at i
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn get_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn get_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   get_test_1()
   get_test_2()
   get_test_3()

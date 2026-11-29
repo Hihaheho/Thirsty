@@ -4,7 +4,7 @@ import std::text_ops { Text }
 // from thirsty/ with read access to fixtures/ and permission to invoke the
 // compiler. fixtures/spawning says what each tick does; at tick 3 `napper`
 // parks in wait(2) with the tick in a local and wakes at tick 5.
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import api::text { find_from, replace }
 import "../src/compiler.taut" { compile_content_cached }
@@ -21,7 +21,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/spawning/Thirsty.eure")))
@@ -58,7 +58,7 @@ fn refused(e: &mut Engine, text: Text): Text ! {div, overflow} {
   match load_into(&mut e, text) { Ok(_) => "", Err(m) => m }
 }
 
-fn persist_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn persist_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("persist.taut::a saved world loads back as it was and goes on as the uninterrupted one", () => {
   handle {
     var t3 := steps(boot(), 4)
@@ -79,7 +79,7 @@ perform test("persist.taut::a saved world loads back as it was and goes on as th
 })
 }
 
-fn persist_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn persist_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("persist.taut::a damaged or unfitting save is refused and the running world stays", () => {
   handle {
     var t1 := steps(boot(), 2)
@@ -102,7 +102,7 @@ perform test("persist.taut::a damaged or unfitting save is refused and the runni
 
 
 fn boot_saving(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/saving/Thirsty.eure")))
@@ -134,7 +134,7 @@ fn int_of(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, ove
   }
 }
 
-fn persist_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn persist_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("persist.taut::content saves and loads: Saved now, Loaded after the load, ToteLoaded once per tote", () => {
   handle {
     let t0 := tick_io(boot_saving())
@@ -157,7 +157,7 @@ perform test("persist.taut::content saves and loads: Saved now, Loaded after the
 })
 }
 
-fn persist_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn persist_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("persist.taut::a continuation whose code cannot be read is dropped, its system starts again, and the load says so", () => {
   handle {
     var t3 := steps(boot(), 4)
@@ -178,7 +178,7 @@ perform test("persist.taut::a continuation whose code cannot be read is dropped,
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn persist_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn persist_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   persist_test_1()
   persist_test_2()
   persist_test_3()

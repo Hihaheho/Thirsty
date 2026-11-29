@@ -6,7 +6,7 @@ import std::text_ops { Text }
 // compiler. fixtures/placing/placing/systems/src/placing.taut says what
 // each system does.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -21,7 +21,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(dir: Text): Result(Engine, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read(concat(dir, "/Thirsty.eure"))))
@@ -61,7 +61,7 @@ fn check(e: &Engine, world: Text, ns: Text, ty: Text, want: i64): Text ! {scenar
   if got == want { "" } else { Text::join("", [ns, " ", ty, ": ", shown(got), ", expected ", shown(want), "; "]) }
 }
 
-fn placing_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn placing_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("placing.taut::^world(W) runs a system only in W, with ^primary_only only in W's primary", () => {
   handle {
     let t0 := step(result(boot("fixtures/placing")))
@@ -87,7 +87,7 @@ perform test("placing.taut::^world(W) runs a system only in W, with ^primary_onl
 })
 }
 
-fn placing_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn placing_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("placing.taut::^world(W) naming a world no tote registers is rejected at registration", () => {
   handle {
     match boot("fixtures/ghosts") {
@@ -98,7 +98,7 @@ perform test("placing.taut::^world(W) naming a world no tote registers is reject
 })
 }
 
-fn placing_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn placing_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("placing.taut::a free-running world steps simulation.free-steps-per-tick times per tick of main; a following one once", () => {
   handle {
     let t1 := step(step(result(boot("fixtures/clocks"))))
@@ -114,7 +114,7 @@ perform test("placing.taut::a free-running world steps simulation.free-steps-per
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn placing_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn placing_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   placing_test_1()
   placing_test_2()
   placing_test_3()

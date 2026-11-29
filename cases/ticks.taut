@@ -14,7 +14,7 @@ import std::text_ops { Text }
 // and permission to invoke the compiler. The games are listed in
 // cases/games.taut.
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import "../src/compiler.taut" { Compiled, compile_content_cached }
 import "../src/project.taut" { Project, parse_project, with_packages }
 import "../src/engine.taut" { Engine }
@@ -51,7 +51,7 @@ fn same(what: Text, game: Text, tick: i64, wanted: Text, got: Text): Unit ! {sce
 
 // The project of `root`, with `mods` in place of its own when given, and its compiled content.
 fn compiled(root: Text, mods: List(Text)): Project × Compiled ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let authored := result(parse_project(read(concat(root, "/Thirsty.eure"))))
@@ -103,7 +103,7 @@ fn walked(r: &Reference, g: &Game, next: &mut Engine, w: Walk): Walk ! {fs_read,
 }
 
 fn compare(g: Game): Text ! {
-  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, divzero, scenario_failed,
 } {
   let input := compiled(g.root, g.mods)
   let reference := result(read_reference(reference_path(g.name)))
@@ -123,7 +123,7 @@ fn compare(g: Game): Text ! {
     match out.stopped { None => "", Some(m) => Text::join("", ["; stops at the next tick as in the reference: ", m]) }])
 }
 
-fn game(g: Game): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn game(g: Game): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test(Text::join("", ["ticks.taut::", g.name, " runs ", Text::of_i64(g.ticks), " ticks as its reference says"]), () => {
   handle {
     let summary := compare(g)
@@ -134,11 +134,11 @@ perform test(Text::join("", ["ticks.taut::", g.name, " runs ", Text::of_i64(g.ti
   }
 })
 }
-fn each_game(gs: List(Game)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn each_game(gs: List(Game)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   match gs { Nil => #(), Cons(g, rest) => { game(g); each_game(rest) } }
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn ticks_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn ticks_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   each_game(games())
 }

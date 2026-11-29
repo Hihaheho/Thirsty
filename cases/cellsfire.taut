@@ -4,7 +4,7 @@
 import "../src/io.taut" { read }
 import std::text_ops { Text }
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
 import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, observe_world }
@@ -20,7 +20,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 fn scene_mods(): List(Text) { ["world", "stone", "water", "wood", "health", "fire", "scene"] }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := with_packages(result(parse_project(read("cells/Thirsty.eure"))), scene_mods())
@@ -128,7 +128,7 @@ fn watch(w: Watch, n: i64): Watch ! {scenario_failed, div, overflow} {
 
 fn run(e: Engine, n: i64): Engine ! {scenario_failed, div, overflow} { if n <= 0 { e } else { run(result(stepped(e)), n - 1) } }
 
-fn cellsfire_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn cellsfire_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("cellsfire.taut::a wood line catches cell by cell, each cell burns for its Health, and the fire ends", () => {
   let outcome := handle {
     let e := boot()
@@ -154,7 +154,7 @@ perform test("cellsfire.taut::a wood line catches cell by cell, each cell burns 
 })
 }
 
-fn cellsfire_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn cellsfire_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("cellsfire.taut::water beside a burning cell puts it out and is gone", () => {
   let outcome := handle {
     let one := result(stepped(boot()))
@@ -171,7 +171,7 @@ perform test("cellsfire.taut::water beside a burning cell puts it out and is gon
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn cellsfire_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn cellsfire_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   cellsfire_test_1()
   cellsfire_test_2()
 }

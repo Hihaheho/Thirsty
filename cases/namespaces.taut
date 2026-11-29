@@ -6,7 +6,7 @@ import std::text_ops { Text }
 // waits 3 ticks; `snooze` (both) waits 2; `control` (lanes::a) branches
 // lanes::b from the primary and activates it when its Ticks reads 5.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -21,7 +21,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/lanes/Thirsty.eure")))
@@ -33,7 +33,7 @@ fn boot(): Engine ! {
 // the marker entity the lanes systems are gated on (namespaces.md 「配置」),
 // which main's entity declarations put in the primary only.
 fn marked(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   result(branched(boot(), "main", "lanes::b", "lanes::a"))
 }
@@ -72,7 +72,7 @@ fn field(e: &Engine, ns: Text, ty: Text, name: Text): i64 ! {scenario_failed, di
 fn ticks(e: &Engine, ns: Text): i64 ! {scenario_failed, div, overflow} { field(e, ns, "Ticks", "count") }
 fn pair(e: &Engine, ns: Text, ty: Text): i64 × i64 ! {scenario_failed, div, overflow} { #(field(e, ns, ty, "started"), field(e, ns, ty, "woke")) }
 
-fn namespaces_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn namespaces_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("namespaces.taut::two active namespaces advance together and share the world's tick", () => {
   handle {
     let both := result(with_active(marked(), "main", "lanes::b", true))
@@ -86,7 +86,7 @@ perform test("namespaces.taut::two active namespaces advance together and share 
 })
 }
 
-fn namespaces_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn namespaces_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("namespaces.taut::an inactive namespace runs nothing while the tick goes on and is at the world's tick when made active", () => {
   handle {
     let three := steps(marked(), 3)
@@ -103,7 +103,7 @@ perform test("namespaces.taut::an inactive namespace runs nothing while the tick
 })
 }
 
-fn namespaces_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn namespaces_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("namespaces.taut::a branch carries a parked continuation; the original and the copy resume independently", () => {
   handle {
     // Tick 0 in lanes::a: tally makes Ticks 1, snooze keeps 1 and waits two ticks.
@@ -124,7 +124,7 @@ perform test("namespaces.taut::a branch carries a parked continuation; the origi
 })
 }
 
-fn namespaces_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn namespaces_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("namespaces.taut::re-assigning the primary moves a [primary]-placed continuation", () => {
   handle {
     // Tick 0: doze keeps Ticks 1 and waits three ticks in lanes::a.
@@ -144,7 +144,7 @@ perform test("namespaces.taut::re-assigning the primary moves a [primary]-placed
 })
 }
 
-fn namespaces_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn namespaces_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("namespaces.taut::content branches a namespace and makes it active, applied at the end of the world's step", () => {
   handle {
     let four := steps(boot(), 4)
@@ -164,7 +164,7 @@ perform test("namespaces.taut::content branches a namespace and makes it active,
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn namespaces_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn namespaces_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   namespaces_test_1()
   namespaces_test_2()
   namespaces_test_3()

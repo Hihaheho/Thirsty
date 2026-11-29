@@ -1,7 +1,7 @@
 import std::text_ops { Text }
 import std::base { List }
 import std::list { List }
-import std::builtin::host { eprint, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, print, proc_run, sleep, stderr, stdout, stop, wait }
+import std::builtin::host { eprint, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, print, proc_run, env, sleep, stderr, stdout, stop, wait }
 import nir::model { NData, NTy }
 import repr::build { Part, construct_labelled }
 import repr::pages { Heap, mark, rewind }
@@ -66,7 +66,7 @@ pub(open) struct Content { project: Project, compiled: Compiled }
 struct Started { engine: Engine, watch: Watch, duration: u64 }
 
 fn initial(root: Text, tries: Nat, view: Bool, profile: Bool, compiler: Option(Text), fresh: Bool): Started ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env,
   sleep, stop, div, divzero, overflow, monotonic_clock, stderr,
 } {
   let t0 := perform monotonic_clock()
@@ -116,7 +116,7 @@ fn report_reload(reason: Text): Unit ! {stderr, div} {
 // installs them in the running engine; a refused candidate leaves the engine
 // as it was.
 fn reload(root: Text, e: &mut Engine, w: Watch, view: Bool, compiler: Option(Text)): Watch ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env,
   stderr, div, divzero, overflow,
 } {
   match source_snapshot(root) {
@@ -316,7 +316,7 @@ pub fn run_project(
   args: List(Text), view: Bool, window: Bool,
   exchange: (&Heap, &Types, List(Text × Handle)) -> HostReply ! {sleep, div, divzero, overflow, mutex_claim, wait}
 ): Unit ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env,
   fs_write, fs_rename, sleep, stdout, stderr, stop, div, divzero, overflow, monotonic_clock, mutex_claim, wait,
 } {
   match options(args) {

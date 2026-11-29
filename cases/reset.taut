@@ -9,7 +9,7 @@ import std::text_ops { Text }
 // heap passes its check. Run from thirsty/, with read access to the games
 // and fixtures and permission to invoke the compiler.
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, env, stop }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/project.taut" { parse_project, render_settings, with_packages }
 import "../src/engine.taut" { Engine }
@@ -25,7 +25,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 // The content of the game at `root`, with its render MODs when `view`, as the
 // run loop keeps it.
 fn content(root: Text, view: Bool): Content ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let source := read(concat(root, "/Thirsty.eure"))
@@ -70,7 +70,7 @@ fn same_as(e: &mut Engine, wanted: List(Text), k: i64): Unit ! {div, overflow, s
   }
 }
 
-fn reset_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn reset_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("reset.taut::after a reset the run goes as a fresh start, without the reset key", () => {
   handle {
     let c := content("cells", true)
@@ -98,7 +98,7 @@ perform test("reset.taut::after a reset the run goes as a fresh start, without t
 })
 }
 
-fn reset_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn reset_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("reset.taut::a continuation parked before a reset does not resume after it", () => {
   handle {
     // fixtures/reloading: `sit` starts `rest` at tick 1, which writes 1 and parks in wait(2).
@@ -120,7 +120,7 @@ perform test("reset.taut::a continuation parked before a reset does not resume a
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn reset_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn reset_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   reset_test_1()
   reset_test_2()
 }

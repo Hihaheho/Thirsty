@@ -5,7 +5,7 @@ import std::text_ops { Text }
 // tote totes/random: `roll` draws twice with random() (State) and once with
 // random_in_world() (WorldState); `tick` moves RandomTick.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -20,7 +20,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/dice/Thirsty.eure")))
@@ -55,7 +55,7 @@ fn rolls(e: &Engine, name: Text): i64 ! {scenario_failed, div, overflow} {
 
 fn draws(e: &Engine): List(i64) ! {scenario_failed, div, overflow} { [rolls(e, "first"), rolls(e, "second"), rolls(e, "stream"), rolls(e, "n")] }
 
-fn dice_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn dice_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("dice.taut::a MOD member draws with the library tote random over state_get and world_state_get", () => {
   handle {
     let one := result(stepped(boot()))
@@ -77,6 +77,6 @@ perform test("dice.taut::a MOD member draws with the library tote random over st
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn dice_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn dice_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   dice_test_1()
 }

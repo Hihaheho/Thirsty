@@ -6,7 +6,7 @@ import std::text_ops { Text }
 // each tick does.
 import api::entity_spec { InitField, InitScalar }
 import std::base { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -21,7 +21,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/spawning/Thirsty.eure")))
@@ -73,7 +73,7 @@ fn nat_int(n: Nat): i64 ! {div} { match n { Zero => 0, Succ(m) => handle { nat_i
 
 fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
 
-fn spawning_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn spawning_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("spawning.taut::content spawns and despawns entities; Spawned, Despawned and independent triggers fire; another world's spawns stay there", () => {
   handle {
     let t0 := step(boot())
@@ -122,6 +122,6 @@ perform test("spawning.taut::content spawns and despawns entities; Spawned, Desp
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn spawning_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn spawning_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   spawning_test_1()
 }

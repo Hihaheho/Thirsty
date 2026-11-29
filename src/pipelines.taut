@@ -4,7 +4,7 @@
 // line in Tauto.eure and a line in `draw_with` below (its name then shows up
 // in `available`). Choosing plugins from the game's own
 // dependencies comes with the planned "MODs as dependencies" change.
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, wait }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, env, sleep, spawn, stderr, stdout, wait }
 import "host.taut" { host }
 import "window.taut" { Output }
 import rects::rects { rects_plugin }
@@ -12,8 +12,8 @@ import iso::iso { iso_plugin }
 
 // Runs the engine drawing with the plugin `name`; `None`: no such plugin.
 pub fn draw_with(name: Text, out: Output, args: List(Text)): Option(Result((), Text)) ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
-  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env, fs_write, fs_rename, stdout,
+  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, env, sleep, stderr, stdout, wait}), wait,
 } {
   match name {
     "rects" => Some(host(rects_plugin(), out, args))

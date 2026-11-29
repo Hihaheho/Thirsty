@@ -5,7 +5,7 @@ import std::text_ops { Text }
 import api::text { parse_dec }
 import std::base { List }
 import std::list { List }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, env }
 import "compiler.taut" { Compiled, SourceFile, compile_content_reused, same_source_snapshot, source_snapshot }
 import "project.taut" { Project, parse_project, render_settings, with_packages }
 
@@ -84,7 +84,7 @@ fn with_view(project: Project, source: Text, view: Bool): Result(Project, Text) 
 }
 
 fn build_candidate(root: Text, files: List(SourceFile), view: Bool, compiler: Option(Text), fresh: Bool): Result(Candidate, Text) ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow,
 } {
   let manifest := Text::join("", [root, "/Thirsty.eure"])
   match captured(manifest, files) {
@@ -100,7 +100,7 @@ fn build_candidate(root: Text, files: List(SourceFile), view: Bool, compiler: Op
 }
 
 pub fn verify_candidate(root: Text, before: List(SourceFile), view: Bool, compiler: Option(Text), fresh: Bool): CandidateRead ! {
-  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, div, overflow,
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, env, div, overflow,
 } {
   let candidate := build_candidate(root, before, view, compiler, fresh)
   match source_snapshot(root) {

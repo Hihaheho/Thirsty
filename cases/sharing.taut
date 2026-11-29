@@ -9,7 +9,7 @@ import std::text_ops { Text }
 // slot, `census` counts the movers of both namespaces, `sleepy` waits two
 // ticks, `bomb` overflows at Ticks 6, and `nudge`, in sharing::b only, grows
 // every Vel. fixtures/lanes is cases/namespaces.taut's.
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/stores/worlds.taut" { same_column_of }
 import "../src/compiler.taut" { compile_content_cached }
@@ -26,7 +26,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot_of(root: Text, share: Bool): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read(concat(root, "/Thirsty.eure"))))
@@ -37,7 +37,7 @@ fn boot_of(root: Text, share: Bool): Engine ! {
 }
 // sharing::b as a snapshot of sharing::a, active.
 fn both(share: Bool): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   let e := boot_of("fixtures/sharing", share)
   result(with_active(result(branched(e, "main", "sharing::b", "sharing::a")), "main", "sharing::b", true))
@@ -70,7 +70,7 @@ fn differing(on: Engine, off: Engine, n: i64): i64 ! {div, overflow, scenario_fa
   }
 }
 
-fn sharing_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn sharing_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("sharing.taut::two namespaces of the same version run a system once and hold what it wrote as the same blocks", () => {
   handle {
     let start := both(true)
@@ -87,7 +87,7 @@ perform test("sharing.taut::two namespaces of the same version run a system once
 })
 }
 
-fn sharing_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn sharing_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("sharing.taut::a system that reads a column one namespace changed runs in each; one that reads only the same versions still runs once", () => {
   handle {
     let one := steps(both(true), 1)
@@ -103,7 +103,7 @@ perform test("sharing.taut::a system that reads a column one namespace changed r
 })
 }
 
-fn sharing_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn sharing_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("sharing.taut::a system with query_across, one that reads entity.namespace and one that waits do not share", () => {
   handle {
     let e := both(true)
@@ -121,7 +121,7 @@ perform test("sharing.taut::a system with query_across, one that reads entity.na
 })
 }
 
-fn sharing_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn sharing_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("sharing.taut::a failing step with sharing ends and rolls back as it does without", () => {
   handle {
     var on := steps(both(true), 5)
@@ -142,7 +142,7 @@ perform test("sharing.taut::a failing step with sharing ends and rolls back as i
 })
 }
 
-fn sharing_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn sharing_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("sharing.taut::sharing off gives the same dump at every tick", () => {
   handle {
     expect(differing(both(true), both(false), 5) == 0, "fixtures/sharing differs")
@@ -155,7 +155,7 @@ perform test("sharing.taut::sharing off gives the same dump at every tick", () =
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn sharing_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn sharing_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   sharing_test_1()
   sharing_test_2()
   sharing_test_3()

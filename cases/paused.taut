@@ -6,7 +6,7 @@ import std::text_ops { Text }
 // paused only `listen` and the trigger `wake` (both `while_paused`) run, and
 // the Pings the copy world sends arrive for `listen`. The copy world takes
 // the nap world once it holds entities (docs/design/worlds.md 「paused な world」).
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import api::entity_spec { InitField, InitScalar }
 import api::text { split_text }
@@ -23,7 +23,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/sleeper/Thirsty.eure")))
@@ -79,7 +79,7 @@ fn nap(e: &Engine, ty: Text): i64 ! {scenario_failed, div, overflow} { int_of(e,
 fn nap_tick(e: &Engine): i64 ! {scenario_failed, div, overflow} { namespace(observe_world_of(e, "sleeper::nap"), "sleeper::doze").tick }
 fn holds(t: Text, part: Text): Bool ! {div, overflow} { match split_text(t, part) { Cons(_, Cons(_, _)) => true, _ => false } }
 
-fn paused_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn paused_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("paused.taut::a world declared paused does not advance; its while_paused system and trigger run and the inbox reaches them", () => {
   handle {
     let start := boot()
@@ -100,7 +100,7 @@ perform test("paused.taut::a world declared paused does not advance; its while_p
 })
 }
 
-fn paused_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn paused_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("paused.taut::resume_world continues from the same tick; pause_world stops it again; a declared active namespace runs from the start", () => {
   handle {
     let three := steps(boot(), 3)
@@ -121,7 +121,7 @@ perform test("paused.taut::resume_world continues from the same tick; pause_worl
 })
 }
 
-fn paused_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn paused_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("paused.taut::a save keeps whether a world is paused", () => {
   handle {
     var five := steps(boot(), 5)
@@ -140,7 +140,7 @@ perform test("paused.taut::a save keeps whether a world is paused", () => {
 })
 }
 
-fn paused_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn paused_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("paused.taut::an entity names its world: spawn, insert, query, place_here, query_in_world, save and load, and across sync", () => {
   handle {
     let three := steps(boot(), 3)
@@ -168,7 +168,7 @@ perform test("paused.taut::an entity names its world: spawn, insert, query, plac
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn paused_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn paused_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   paused_test_1()
   paused_test_2()
   paused_test_3()

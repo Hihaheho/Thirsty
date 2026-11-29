@@ -6,7 +6,7 @@ import std::text_ops { Text }
 // makes the other two active. Every system is gated on main's marker;
 // `nap` waits 3 ticks; `bump` adds 100 to Ticks in trio::two only.
 import api::entity_spec { InitField, InitScalar }
-import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env, stop }
 import std::list { List }
 import "../src/compiler.taut" { compile_content_cached }
 import "../src/engine.taut" { Engine }
@@ -21,7 +21,7 @@ fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
 }
 
 fn boot(): Engine ! {
-  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, env, div, overflow, scenario_failed,
 } {
   handle {
     let project := result(parse_project(read("fixtures/trio/Thirsty.eure")))
@@ -59,7 +59,7 @@ fn ahead_naps(e: &Engine, ns: Text): i64 × i64 ! {scenario_failed, div, overflo
 }
 fn active(e: &Engine, ns: Text): Bool ! {scenario_failed, div, overflow} { find(observe_world_of(e, "trio::ahead"), ns).active }
 
-fn sync_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+fn sync_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
 perform test("sync.taut::a sync into a world of three active namespaces gives each the source's primary; they then diverge and each resumes the continuation", () => {
   handle {
     // Advance 1: in main, tally makes Ticks 1 and nap keeps 1 and waits
@@ -99,6 +99,6 @@ perform test("sync.taut::a sync into a world of three active namespaces gives ea
 }
 
 // The tests of this file, which tests/all.taut performs.
-pub fn sync_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+pub fn sync_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, env})} {
   sync_test_1()
 }
