@@ -1,0 +1,196 @@
+// The standard rendering pipeline plugin `rects` (docs/users-guide/rendering.md):
+// the frame of the render MOD decoded into `HostFrame` (totes/frames), drawn
+// with the wgpu tote as instanced rectangles read from a storage buffer, on
+// whatever target the engine gives (window surface or offscreen RGBA8).
+// The drawing is shallow code: it runs on the process main thread.
+import std::base
+import std::list
+import wgpu::render
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle }
+import frames::frame { HostFrame, PixelRect, decode_frame, layout }
+import pipeline::pipeline { Plugin }
+
+// What the engine links under the name "rects" (src/pipelines.taut).
+pub fn rects_plugin(): Plugin(HostFrame, Painter) {
+  Plugin {
+    decode: (h: &Heap, ts: &Types, x: Handle) => decode_frame(&h, &ts, x),
+    size: (f: &HostFrame) => #(f.width, f.height),
+    init: (d: &mut Device, t: Target, w: i64, h: i64) => painter(&mut d, t, w, h),
+    resize: (p: Painter, w: i64, h: i64) => resized(p, w, h),
+    draw: (d: &mut Device, p: Painter, f: &HostFrame) => paint(&mut d, p, f),
+    close: (d: &mut Device, p: Painter) => close_painter(&mut d, p),
+  }
+}
+
+// Releases what `painter` made (not the target).
+pub fn close_painter(d: &mut Device, p: Painter): Unit {
+  let _p := Pipeline::close(&mut d, p.pipeline)
+  let _r := Buffer::close(&mut d, p.rects)
+  let _s := Buffer::close(&mut d, p.size)
+  #()
+}
+
+// Per instance: `box` = left, top, width, height in pixels (y downward);
+// `color.x` = 0xRRGGBBAA. `size.xy` = the target's pixel size.
+pub fn shader(): Text {
+  "struct R { box: vec4i, color: vec4u }
+@group(0) @binding(0) var<storage, read> rects: array<R>;
+@group(0) @binding(1) var<uniform> size: vec4u;
+struct V { @builtin(position) p: vec4f, @location(0) @interpolate(flat) c: vec4f }
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let corners = array<vec2f, 6>(vec2f(0,0), vec2f(1,0), vec2f(0,1), vec2f(0,1), vec2f(1,0), vec2f(1,1));
+  let r = rects[i];
+  let px = vec2f(r.box.xy) + corners[v] * vec2f(r.box.zw);
+  let s = vec2f(size.xy);
+  let c = r.color.x;
+  let col = vec4f(f32((c >> 24u) & 255u), f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
+  return V(vec4f(px.x / s.x * 2.0 - 1.0, 1.0 - px.y / s.y * 2.0, 0.0, 1.0), col);
+}
+@fragment fn fs_main(input: V) -> @location(0) vec4f { return input.c; }"
+}
+
+// What the painter keeps between frames: the target and its pixel size,
+// the pipeline, the instance buffer (room for `capacity` rectangles) and the
+// size uniform.
+pub(open) struct Painter { target: Target, pipeline: Pipeline, rects: Buffer, capacity: u64, size: Buffer, width: i64, height: i64 }
+
+fn instance_bytes(): u64 { 32 }
+
+pub fn painter(d: &mut Device, target: Target, width: i64, height: i64): Result(Painter, Text) {
+  match Pipeline::create(&mut d, target, shader(), SourceOver) {
+    Err(e) => Err(e)
+    Ok(pipeline) => match Buffer::create(&mut d, instance_bytes(), Storage) {
+      Err(e) => Err(e)
+      Ok(rects) => match Buffer::create(&mut d, 16, Uniform) {
+        Err(e) => Err(e)
+        Ok(size) => Ok(Painter { target: target, pipeline: pipeline, rects: rects, capacity: 1, size: size, width: width, height: height })
+      }
+    }
+  }
+}
+
+// The same painter for a target now `width` × `height` pixels.
+pub fn resized(p: Painter, width: i64, height: i64): Painter {
+  Painter { target: p.target, pipeline: p.pipeline, rects: p.rects, capacity: p.capacity, size: p.size, width: width, height: height }
+}
+
+// Two's complement, little-endian.
+fn push_word(bytes: &mut Vec(u8), v: i64): Unit ! {div, divzero, overflow} {
+  let u := if v < 0 { v + 4294967296 } else { v }
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(u, 256))))
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(div(u, 256), 256))))
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(div(u, 65536), 256))))
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(div(u, 16777216), 256))))
+}
+
+fn push_rects(bytes: &mut Vec(u8), xs: List(PixelRect), dx: i64, dy: i64): u64 ! {div, divzero, overflow} {
+  match xs {
+    Nil => 0
+    Cons(r, rest) => {
+      push_word(&mut bytes, r.left + dx)
+      push_word(&mut bytes, r.top + dy)
+      push_word(&mut bytes, r.w)
+      push_word(&mut bytes, r.h)
+      push_word(&mut bytes, r.rgba)
+      push_word(&mut bytes, 0)
+      push_word(&mut bytes, 0)
+      push_word(&mut bytes, 0)
+      1 + push_rects(&mut bytes, rest, dx, dy)
+    }
+  }
+}
+
+// Where the camera's picture goes on a `width` × `height` target: centred,
+// with the camera's aspect ratio, the rest left in the background colour
+// (letterbox). When at least one pixel per game unit fits, every unit gets
+// the same whole number of pixels, so cells stay crisp squares; otherwise
+// the largest picture of the same aspect that fits.
+pub(open) struct Fit { left: i64, top: i64, w: i64, h: i64 }
+
+pub fn fit(f: &HostFrame, width: i64, height: i64): Fit ! {div, divzero, overflow} {
+  let cw := f.camera.w
+  let ch := f.camera.h
+  let kx := div(width, cw)
+  let ky := div(height, ch)
+  let k := if kx < ky { kx } else { ky }
+  let size := if k >= 1 { #(cw * k, ch * k) } else if width * ch <= height * cw { #(width, div(width * ch, cw)) } else { #(div(height * cw, ch), height) }
+  Fit { left: div(width - size.fst, 2), top: div(height - size.snd, 2), w: size.fst, h: size.snd }
+}
+
+// The instance data of `f` for a `width` × `height` target, fitted (`fit`).
+pub fn frame_bytes(f: &HostFrame, width: i64, height: i64): Vec(u8) × u64 ! {div, divzero, overflow} {
+  var bytes: Vec(u8) := Vec::new()
+  let at := fit(f, width, height)
+  let n := push_rects(&mut bytes, clipped(layout(f, at.w, at.h), at.w, at.h), at.left, at.top)
+  #(bytes, n)
+}
+
+fn clamp(v: i64, hi: i64): i64 { if v < 0 { 0 } else if v > hi { hi } else { v } }
+
+// Cut to the picture `w` × `h`, so nothing outside the camera reaches the
+// letterbox; empty rectangles are dropped.
+fn clipped(xs: List(PixelRect), w: i64, h: i64): List(PixelRect) ! {overflow} {
+  match xs {
+    Nil => Nil
+    Cons(r, rest) => {
+      let left := clamp(r.left, w)
+      let top := clamp(r.top, h)
+      let right := clamp(r.left + r.w, w)
+      let bottom := clamp(r.top + r.h, h)
+      if right > left && bottom > top {
+        Cons(PixelRect { left: left, top: top, w: right - left, h: bottom - top, rgba: r.rgba }, clipped(rest, w, h))
+      } else { clipped(rest, w, h) }
+    }
+  }
+}
+
+fn size_bytes(width: i64, height: i64): Vec(u8) ! {div, divzero, overflow} {
+  var bytes: Vec(u8) := Vec::new()
+  push_word(&mut bytes, width)
+  push_word(&mut bytes, height)
+  push_word(&mut bytes, 0)
+  push_word(&mut bytes, 0)
+  bytes
+}
+
+fn with_room(d: &mut Device, p: Painter, n: u64): Result(Painter, Text) ! {overflow} {
+  if n <= p.capacity { Ok(p) } else {
+    match Buffer::close(&mut d, p.rects) {
+      Err(e) => Err(e)
+      Ok(_) => match Buffer::create(&mut d, n * instance_bytes(), Storage) {
+        Err(e) => Err(e)
+        Ok(rects) => Ok(Painter { target: p.target, pipeline: p.pipeline, rects: rects, capacity: n, size: p.size, width: p.width, height: p.height })
+      }
+    }
+  }
+}
+
+fn u32_of(v: i64): u32 ! {div, divzero, overflow} { U32::of_u64(U64::of_i64(mod(v, 4294967296))) }
+
+// Clears to the frame's background and draws its rectangles in order.
+// Offscreen the status is always `Submitted`; on a window see the wgpu
+// README (`Outdated`, `Lost`, `TimedOut`).
+pub fn paint(d: &mut Device, p: Painter, f: &HostFrame): Result(Painter × FrameStatus, Text) ! {div, divzero, overflow} {
+  let data := frame_bytes(f, p.width, p.height)
+  match with_room(&mut d, p, data.snd) {
+    Err(e) => Err(e)
+    Ok(q) => {
+      let uploaded := if data.snd == 0 { Ok(#()) } else { Buffer::write(&mut d, q.rects, 0, &data.fst) }
+      match uploaded {
+        Err(e) => Err(e)
+        Ok(_) => match Buffer::write(&mut d, q.size, 0, &size_bytes(q.width, q.height)) {
+          Err(e) => Err(e)
+          Ok(_) => match Pass::submit_frame(&mut d, Pass {
+            target: q.target, pipeline: q.pipeline, bindings: [BindBuffer(q.rects), BindBuffer(q.size)],
+            clear_rgba: Some(u32_of(f.clear)), vertices: 6, instances: U32::of_u64(data.snd)
+          }) {
+            Err(e) => Err(e)
+            Ok(status) => Ok(#(q, status))
+          }
+        }
+      }
+    }
+  }
+}

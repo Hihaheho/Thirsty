@@ -1,0 +1,17 @@
+// The action `rest`: appends 1 to the Log, waits two ticks, appends 2.
+import api::world { wait, world_state_get, world_state_set }
+import macros::effect { r#effect }
+
+pub(open) struct RestArg { who: i64 }
+pub(open) struct Log { digits: i64 }
+
+@effect!("rest") => replace fn rest, fn rest_body, module rest_sealed, enum rest_sealed::Execution, effect rest_sealed::rest, fn rest_sealed::rest_run, fn thirsty_action_rest
+pub fn rest(arg: RestArg): Unit ! {
+  wait, world_state_get(Log), world_state_set(Log), overflow,
+} {
+  let before := perform world_state_get(Log { digits: 0 })
+  perform world_state_set(Log { digits: before.digits * 10 + 1 })
+  perform wait(2)
+  let after := perform world_state_get(Log { digits: 0 })
+  perform world_state_set(Log { digits: after.digits * 10 + 2 })
+}

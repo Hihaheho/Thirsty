@@ -1,0 +1,127 @@
+import std::text_ops
+import std::base
+
+// A component or State value as the store receives and returns it: the row
+// words of its type, and the words of every box the row reaches, laid out
+// in one block (`blob`). A box word in `words`, or inside the blob, holds an
+// offset into the blob, so the value can be moved by copying: the store
+// never looks inside a blob. Turning a VM heap value into this form (and
+// back) is the caller's work; the store only keeps the blob beside the row.
+pub(open) struct Value { words: &rc Vec(u64), blob: &rc Vec(u64) }
+// Per type: row words, and whether a value of it can own boxes (a type that
+// cannot never carries a blob, and its chunks have no box segments).
+pub(open) struct Layout { words: u64, boxed: Bool }
+pub(open) struct TypeKey { id: Text, version: Nat }
+pub(open) struct TypeInfo { key: TypeKey, layout: Layout }
+pub(open) struct StateSlot { owner: Text, ty: u64 }
+// World type numbers and State slots, issued in registration order. Worlds
+// that sync must have issued the same numbers (`numbering_extends`).
+pub(open) struct Registry { types: Vec(TypeInfo), states: Vec(StateSlot) }
+
+pub fn word_at(v: &Vec(u64), i: u64): u64 { match Vec::get(&v, i) { Some(w) => U64::or(w, 0), None => 0 } }
+pub fn vec_of(xs: List(u64)): Vec(u64) ! {div} {
+  var v: Vec(u64) := Vec::new()
+  var rest := xs
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { Vec::push(&mut v, x); rest := tail } } }
+  v
+}
+pub fn value_of(words: List(u64), blob: List(u64)): Value ! {div} { Value { words: &rc vec_of(words), blob: &rc vec_of(blob) } }
+pub fn first_word(v: &Value): u64 { word_at(&v.words, 0) }
+pub fn words_list(v: &Vec(u64)): List(u64) ! {div, overflow} {
+  var n := Vec::len(&v)
+  var out: List(u64) := Nil
+  while n > 0 { n := n - 1; out := Cons(word_at(&v, n), out) }
+  out
+}
+pub fn same_value(a: &Value, b: &Value): Bool ! {div, overflow} {
+  words_list(&a.words) == words_list(&b.words) && words_list(&a.blob) == words_list(&b.blob)
+}
+
+pub fn registry(): Registry { Registry { types: Vec::new(), states: Vec::new() } }
+pub fn register_type(r: &mut Registry, key: TypeKey, layout: Layout): Result(u64, Text) ! {div, overflow} {
+  match resolve_key(&r, key) {
+    Some(n) => match Vec::get(&r.types, n) {
+      Some(t) => if t.layout == layout { Ok(n) } else { Err("a type key is bound to two layouts") }
+      None => Err("invalid registry")
+    }
+    None => { let n := Vec::len(&r.types); Vec::push(&mut r.types, TypeInfo { key: key, layout: layout }); Ok(n) }
+  }
+}
+pub fn layout_of(r: &Registry, ty: u64): Option(Layout) { match Vec::get(&r.types, ty) { Some(t) => Some(t.layout), None => None } }
+pub fn key_of(r: &Registry, ty: u64): Option(TypeKey) { match Vec::get(&r.types, ty) { Some(t) => Some(t.key), None => None } }
+pub fn resolve_key(r: &Registry, key: TypeKey): Option(u64) ! {div, overflow} {
+  var i: u64 := 0
+  var found: Option(u64) := None
+  while i < Vec::len(&r.types) && found == None {
+    match Vec::get(&r.types, i) { Some(t) => if t.key == key { found := Some(i) }, None => {} }
+    i := i + 1
+  }
+  found
+}
+// The State slot of (owner, world type), issued on first use.
+pub fn state_slot(r: &mut Registry, owner: Text, ty: u64): Option(u64) ! {div, overflow} {
+  if ty >= Vec::len(&r.types) { None } else {
+    var i: u64 := 0
+    var found: Option(u64) := None
+    while i < Vec::len(&r.states) && found == None {
+      match Vec::get(&r.states, i) { Some(s) => if s.owner == owner && s.ty == ty { found := Some(i) }, None => {} }
+      i := i + 1
+    }
+    match found {
+      Some(n) => Some(n)
+      None => { let n := Vec::len(&r.states); Vec::push(&mut r.states, StateSlot { owner: owner, ty: ty }); Some(n) }
+    }
+  }
+}
+pub fn state_type(r: &Registry, slot: u64): Option(u64) { match Vec::get(&r.states, slot) { Some(s) => Some(s.ty), None => None } }
+pub fn state_name(r: &Registry, slot: u64): Option(Text × TypeKey) {
+  match Vec::get(&r.states, slot) {
+    None => None
+    Some(s) => match Vec::get(&r.types, s.ty) { Some(t) => Some(#(s.owner, t.key)), None => None }
+  }
+}
+// `model` numbers every type and State slot `target` numbers the same way,
+// and perhaps more after them.
+pub fn numbering_extends(model: &Registry, target: &Registry): Bool ! {div, overflow} {
+  if Vec::len(&target.types) > Vec::len(&model.types) || Vec::len(&target.states) > Vec::len(&model.states) { false } else {
+    var ok := true
+    var i: u64 := 0
+    while ok && i < Vec::len(&target.types) {
+      ok := match #(Vec::get(&target.types, i), Vec::get(&model.types, i)) { #(Some(a), Some(b)) => a == b, _ => false }
+      i := i + 1
+    }
+    i := 0
+    while ok && i < Vec::len(&target.states) {
+      ok := match #(Vec::get(&target.states, i), Vec::get(&model.states, i)) { #(Some(a), Some(b)) => a == b, _ => false }
+      i := i + 1
+    }
+    ok
+  }
+}
+pub fn copy_registry(r: &Registry): Registry ! {div, overflow} {
+  var out := registry()
+  var i: u64 := 0
+  while i < Vec::len(&r.types) { match Vec::get(&r.types, i) { Some(t) => Vec::push(&mut out.types, t), None => {} }; i := i + 1 }
+  i := 0
+  while i < Vec::len(&r.states) { match Vec::get(&r.states, i) { Some(s) => Vec::push(&mut out.states, s), None => {} }; i := i + 1 }
+  out
+}
+// `target` takes the numbers `source` issued after the ones they share;
+// false (and no change) when `target` numbered one of its own since.
+pub fn extend_numbering(target: &mut Registry, source: &Registry): Bool ! {div, overflow} {
+  if not(numbering_extends(&source, &target)) { false } else {
+    var i := Vec::len(&target.types)
+    while i < Vec::len(&source.types) { match Vec::get(&source.types, i) { Some(t) => Vec::push(&mut target.types, t), None => {} }; i := i + 1 }
+    i := Vec::len(&target.states)
+    while i < Vec::len(&source.states) { match Vec::get(&source.states, i) { Some(s) => Vec::push(&mut target.states, s), None => {} }; i := i + 1 }
+    true
+  }
+}
+pub fn type_count(r: &Registry): u64 { Vec::len(&r.types) }
+pub fn state_count(r: &Registry): u64 { Vec::len(&r.states) }
+// Drop the types numbered at or after `n` (a registration that failed
+// part way: numbers nothing stored yet).
+pub fn forget_types_from(r: &mut Registry, n: u64): Unit ! {div, overflow} {
+  while Vec::len(&r.types) > n { let _gone := Vec::pop(&mut r.types) }
+}

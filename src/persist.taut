@@ -1,0 +1,860 @@
+import std::text_ops
+import std::base
+import std::list
+import std::builtin::host { fs_read, fs_rename, fs_write, io_message, read_file }
+import nir::model { NTy, NWidth }
+import api::codec { Tok, bool_tok, read_tokens, render }
+import repr::pages { Heap, mark, rewind }
+import repr::pool { Pool }
+import repr::memory { Memory, read_word }
+import repr::types { Types, at, find, hash_at }
+import repr::descriptor { Descriptor, Field, Variant }
+import repr::inspect { payload, tag }
+import repr::word { word_float, word_int }
+import repr::text { get_text }
+import repr::view { Handle }
+import repr::build { Part, construct, scalar }
+import repr::host { Ticket, copy_for_wait, generation_image, release_ticket, release_tickets_since, save_answer_handles, ticket_mark }
+import repr::parked { Parked, ParkedSet, entries, park_value_in, parked_empty, restored_set }
+import repr::save { Loaded, load_parked, save_parked }
+import repr::transfer { Object, release }
+import "stores/worlds.taut" { Numbering, WorldStore, TypeBinding, TypeName, store_primary, stored_type_number }
+import "stores/saved.taut" { Restored, SavedCell, SavedRow, discard_restore, export_namespace, install_restore, restore_primary }
+import "registration.taut" { WorldPool }
+import "engine.taut" { Engine, Realm, ensure_generation, release_declared, retain_generations, state_slot, world_index }
+import "trace.taut" { note_wake, tracing, value_text }
+import "program.taut" { tote_names }
+import "model.taut" { HeldReads, Letter, Request }
+
+// Save and load (persistence.md 「save と load」). A save is a token stream
+// (api::codec):
+//
+//   thirsty-save-2
+//   types   the (public ID, version, shape hash) of every stored type it uses
+//   world   id, tick, paused, next entity ID
+//     rows    the archetypes in store order, empty ones included, each with
+//             its live rows in iteration order (src/stores/saved.taut)
+//     states  the State and WorldState cells in the order they were first set
+//     parked  the continuations parked there, with the code of their
+//             generations (repr::save)
+//   end
+//
+// One `world` per saved world, for the namespace holding its primary marker.
+// What was sent to a world and has not arrived is not saved: a load drops
+// what is queued for a world it replaces (persistence.md 「save と load」).
+// A value is written in its logical form, read from the heap by its
+// descriptor: no address, count or stamp is saved, and types are named by
+// their public ID and version, not by a number of the saving process. A load
+// refuses a save whose types have another shape than the running program's.
+//
+// A save of the engine on `Cell` values (format 1) is not read.
+
+fn format(): Text { "thirsty-save-2" }
+
+// ---- values ---------------------------------------------------------------------
+
+// A stored value in its logical form: a number as its word (an integer, a
+// Bool, the bits of a Float), a Text, Unit, or a constructed value with its
+// constructor's name and its fields in declaration order.
+pub(open) enum Stored { SWord(u64), SText(Text), SUnit, SData(Text, List(Stored)) }
+
+fn word_at(m: &Memory, addr: u64): Result(u64, Text) {
+  match read_word(&m, addr) { Some(w) => Ok(w), None => Err("a stored value lies outside the heap") }
+}
+
+mutual {
+  fn stored(m: &Memory, ts: &Types, ty: NTy, addr: u64): Result(Stored, Text) ! {div, overflow} {
+    match ty {
+      NUnit => Ok(SUnit)
+      NInt(_) => match word_at(&m, addr) { Ok(w) => Ok(SWord(w)), Err(e) => Err(e) }
+      NBool => match word_at(&m, addr) { Ok(w) => Ok(SWord(w)), Err(e) => Err(e) }
+      NFloat => match word_at(&m, addr) { Ok(w) => Ok(SWord(w)), Err(e) => Err(e) }
+      NText => match word_at(&m, addr) {
+        Err(e) => Err(e)
+        Ok(p) => match get_text(&m, p) { Some(t) => Ok(SText(t)), None => Err("a stored Text is not a Text box") }
+      }
+      _ => match find(&ts, ty) {
+        None => Err("a stored value has a type the generation does not describe")
+        Some(d) => match d.variants {
+          Nil => Err("a stored value that has no logical form cannot be saved")
+          vs => match tag(&m, ty, addr) {
+            None => Err("a stored value lies outside the heap")
+            Some(n) => match List::nth(&vs, Nat::of_u64(n)) {
+              None => Err("a stored value has a constructor its type does not have")
+              Some(v) => match stored_fields(&m, &ts, v.fields, addr) { Ok(parts) => Ok(SData(v.name, parts)), Err(e) => Err(e) }
+            }
+          }
+        }
+      }
+    }
+  }
+  fn stored_fields(m: &Memory, ts: &Types, fs: List(Field), base: u64): Result(List(Stored), Text) ! {div, overflow} {
+    match fs {
+      Nil => Ok(Nil)
+      Cons(f, rest) => match payload(&m, base + f.offset, f.storage) {
+        None => Err("a stored value lies outside the heap")
+        Some(p) => match stored(&m, &ts, f.ty, p) {
+          Err(e) => Err(e)
+          Ok(one) => match stored_fields(&m, &ts, rest, base) { Ok(more) => Ok(Cons(one, more)), Err(e) => Err(e) }
+        }
+      }
+    }
+  }
+}
+
+// What an export hands a value to (src/stores/saved.taut `export_namespace`):
+// a value of its compiled type in the heap.
+fn encode(h: &Heap, ts: &Types, x: Handle): Result(Stored, Text) ! {div, overflow} { stored(&h.mem, &ts, x.ty, x.addr) }
+
+fn signed(w: NWidth): Bool { match w { NW8 => true, NW16 => true, NW32 => true, NW64 => true, _ => false } }
+fn variant_named(vs: List(Variant), name: Text): Option(Variant) {
+  match vs { Nil => None, Cons(v, rest) => if v.name == name { Some(v) } else { variant_named(rest, name) } }
+}
+
+// A saved value as what repr::build takes for a field of type `ty`: a
+// scalar is written in place; a constructed value is built first, in the run
+// area. A value that does not fit the type is refused.
+mutual {
+  fn part_of(h: &mut Heap, ts: &Types, ty: NTy, v: Stored): Result(Part, Text) ! {div, overflow, divzero} {
+    match v {
+      SUnit => Ok(PUnit)
+      SText(t) => Ok(PText(t))
+      SWord(w) => match ty {
+        NBool => Ok(PBool(w != 0))
+        NFloat => Ok(PFloat(word_float(w)))
+        NInt(width) => if signed(width) { Ok(PInt(word_int(w))) } else { Ok(PNat(w)) }
+        _ => Err("a saved number where the type has none")
+      }
+      SData(ctor, parts) => match built(&mut h, &ts, ty, ctor, parts) { Ok(x) => Ok(PValue(x)), Err(e) => Err(e) }
+    }
+  }
+  fn built(h: &mut Heap, ts: &Types, ty: NTy, ctor: Text, parts: List(Stored)): Result(Handle, Text) ! {div, overflow, divzero} {
+    match find(&ts, ty) {
+      None => Err("a saved value of a type the generation does not describe")
+      Some(d) => match variant_named(d.variants, ctor) {
+        None => Err(concat("a saved value names an unknown constructor: ", ctor))
+        Some(v) => match parts_of(&mut h, &ts, v.fields, parts) {
+          Err(e) => Err(e)
+          Ok(ps) => construct(&mut h, &ts, ty, ctor, ps)
+        }
+      }
+    }
+  }
+  fn parts_of(h: &mut Heap, ts: &Types, fs: List(Field), vs: List(Stored)): Result(List(Part), Text) ! {div, overflow, divzero} {
+    match #(fs, vs) {
+      #(Nil, Nil) => Ok(Nil)
+      #(Cons(f, frest), Cons(v, vrest)) => match part_of(&mut h, &ts, f.ty, v) {
+        Err(e) => Err(e)
+        Ok(part) => match parts_of(&mut h, &ts, frest, vrest) { Ok(more) => Ok(Cons(part, more)), Err(e) => Err(e) }
+      }
+      _ => Err("a saved value has another number of fields than its constructor")
+    }
+  }
+}
+
+// What a restore builds a value with (src/stores/saved.taut `restore_primary`):
+// the value of compiled type `ty`, built in the run area.
+fn decode(h: &mut Heap, ts: &Types, ty: NTy, v: Stored): Result(Handle, Text) ! {div, overflow} {
+  handle {
+    match v {
+      SData(ctor, parts) => built(&mut h, &ts, ty, ctor, parts)
+      other => match part_of(&mut h, &ts, ty, other) { Ok(part) => scalar(&mut h, &ts, ty, part), Err(e) => Err(e) }
+    }
+  } with { divzero() => Err("division by zero while reading a saved value") }
+}
+
+// ---- the tokens of a save ---------------------------------------------------------
+// Tokens are gathered newest first.
+
+fn num(n: u64): Tok { TN(Nat::of_u64(n)) }
+
+mutual {
+  fn value_toks(v: Stored, rev: List(Tok)): List(Tok) ! {div} {
+    match v {
+      SWord(w) => Cons(num(w), Cons(TK("w"), rev))
+      SText(t) => Cons(TT(t), Cons(TK("s"), rev))
+      SUnit => Cons(TK("u"), rev)
+      SData(name, parts) => values_toks(parts, Cons(TN(List::length(parts)), Cons(TT(name), Cons(TK("d"), rev))))
+    }
+  }
+  fn values_toks(vs: List(Stored), rev: List(Tok)): List(Tok) ! {div} {
+    match vs { Nil => rev, Cons(v, rest) => values_toks(rest, value_toks(v, rev)) }
+  }
+}
+
+fn key_toks(k: TypeName, rev: List(Tok)): List(Tok) { Cons(TN(k.version), Cons(TT(k.id), rev)) }
+fn keys_toks(ks: List(TypeName), rev: List(Tok)): List(Tok) { match ks { Nil => rev, Cons(k, rest) => keys_toks(rest, key_toks(k, rev)) } }
+
+fn rows_toks(xs: List(SavedRow(Stored)), rev: List(Tok)): List(Tok) ! {div} {
+  match xs {
+    Nil => rev
+    Cons(x, rest) => rows_toks(rest, match x {
+      RowArchetype(keys) => keys_toks(keys, Cons(TN(List::length(keys)), Cons(TK("a"), rev)))
+      RowEntity(id) => Cons(num(id), Cons(TK("e"), rev))
+      RowComponent(key, version, value) => value_toks(value, Cons(num(version), key_toks(key, Cons(TK("c"), rev))))
+    })
+  }
+}
+fn states_toks(xs: List(SavedCell(Stored)), rev: List(Tok)): List(Tok) ! {div} {
+  match xs {
+    Nil => rev
+    Cons(s, rest) => states_toks(rest, value_toks(s.value, Cons(num(s.version), key_toks(s.key, Cons(TT(s.owner), rev)))))
+  }
+}
+
+// ---- writing -----------------------------------------------------------------------
+
+struct WorldSave {
+  id: Text, tick: i64, paused: Bool, next_id: u64,
+  rows: List(SavedRow(Stored)), states: List(SavedCell(Stored)), parked: List(Parked)
+}
+
+fn in_namespace(xs: List(Parked), ns: u64): List(Parked) {
+  match xs { Nil => Nil, Cons(p, rest) => if p.namespace == ns { Cons(p, in_namespace(rest, ns)) } else { in_namespace(rest, ns) } }
+}
+
+// What a save holds of world `r`: its primary namespace as it is published now.
+fn world_save(h: &Heap, ts: &Types, im: &Numbering, r: &Realm, w: &WorldStore): Result(WorldSave, Text) ! {div, overflow} {
+  let ns := store_primary(&w)
+  match export_namespace(&h, &ts, &im, &w, ns, encode) {
+    None => Err(concat("no primary namespace in world ", r.id))
+    Some(Err(m)) => Err(Text::join("", ["world ", r.id, ": ", m]))
+    Some(Ok(x)) => Ok(WorldSave {
+      id: r.id, tick: x.tick, paused: r.paused, next_id: x.next_id, rows: x.rows, states: x.cells, parked: in_namespace(entries(&r.parked), ns)
+    })
+  }
+}
+
+fn pool_saved(ws: &List(WorldPool), id: Text): Bool {
+  match ws { Nil => false, Cons(w, rest) => if w.id == id { w.saved } else { pool_saved(rest, id) } }
+}
+// Whether a save holds world `i` (`main` always; persistence.md 「save と load」).
+fn is_saved(e: &Engine, i: u64): Bool {
+  i == 0 || match Vec::get(&e.worlds, i) { Some(r) => pool_saved(&e.program.registered.worlds, r.id), None => false }
+}
+
+// The continuation of `p`, parked in its `save`, as the save holds it: a
+// copy that resumes with `Loaded`.
+fn loaded_copy(e: &mut Engine, p: Parked): Result(Parked, Text) ! {div, overflow, divzero} {
+  match save_answer_handles(&mut e.heap, &e.host, p.ticket) {
+    Err(m) => Err(m)
+    Ok(answers) => match copy_for_wait(&mut e.heap, &mut e.pool, &mut e.host, p.ticket) {
+      Err(m) => Err(m)
+      Ok(temp) => {
+        var one := parked_empty()
+        let entry := Parked { system: p.system, namespace: p.namespace, due: p.due, primary: p.primary, ticket: temp }
+        match park_value_in(&mut e.heap, &mut e.pool, &mut e.host, &mut one, entry, answers.snd) {
+          Err(m) => { let freed := release_ticket(&mut e.heap, &mut e.pool, &mut e.host, temp); Err(m) }
+          Ok(_) => match entries(&one) { Cons(q, _) => Ok(q), Nil => Err("a continuation could not be copied for the save") }
+        }
+      }
+    }
+  }
+}
+
+// The continuations a save holds of a world: those of `mine`, the one of
+// `saver` replaced by its copy that resumes with `Loaded` (`temp`, to release).
+struct FileSet { items: List(Parked), temp: List(Ticket) }
+fn file_set(e: &mut Engine, mine: List(Parked), saver: &Option(Text)): Result(FileSet, Text) ! {div, overflow, divzero} {
+  match mine {
+    Nil => Ok(FileSet { items: Nil, temp: Nil })
+    Cons(p, rest) => {
+      let saving := match saver { Some(name) => name == p.system, None => false }
+      if saving {
+        match loaded_copy(&mut e, p) {
+          Err(m) => Err(m)
+          Ok(q) => Ok(FileSet { items: Cons(q, rest), temp: [q.ticket] })
+        }
+      } else {
+        match file_set(&mut e, rest, saver) { Err(m) => Err(m), Ok(more) => Ok(FileSet { items: Cons(p, more.items), temp: more.temp }) }
+      }
+    }
+  }
+}
+fn release_all(e: &mut Engine, xs: List(Ticket)): Unit ! {div, overflow} {
+  match xs { Nil => {}, Cons(t, rest) => { let freed := release_ticket(&mut e.heap, &mut e.pool, &mut e.host, t); release_all(&mut e, rest) } }
+}
+
+fn has_key(ks: &List(TypeName), k: TypeName): Bool {
+  match ks { Nil => false, Cons(x, rest) => (x.id == k.id && x.version == k.version) || has_key(rest, k) }
+}
+fn with_keys(ks: List(TypeName), seen: List(TypeName)): List(TypeName) {
+  match ks { Nil => seen, Cons(k, rest) => with_keys(rest, if has_key(&seen, k) { seen } else { Cons(k, seen) }) }
+}
+fn row_keys(xs: &List(SavedRow(Stored)), seen: List(TypeName)): List(TypeName) {
+  match xs { Nil => seen, Cons(x, rest) => row_keys(rest, match x { RowArchetype(keys) => with_keys(keys, seen), _ => seen }) }
+}
+fn state_keys(xs: &List(SavedCell(Stored)), seen: List(TypeName)): List(TypeName) {
+  match xs { Nil => seen, Cons(s, rest) => state_keys(rest, if has_key(&seen, s.key) { seen } else { Cons(s.key, seen) }) }
+}
+fn bound_descriptor(bs: &List(TypeBinding), k: TypeName): Option(u64) {
+  match bs { Nil => None, Cons(b, rest) => if b.key.id == k.id && b.key.version == k.version { Some(b.descriptor) } else { bound_descriptor(rest, k) } }
+}
+// The shape hash of the stored type `k` in the generation in use: a type its
+// content registers, or one it keeps for the values the worlds hold.
+fn shape_of(e: &Engine, k: TypeName): Option(Text) {
+  let bound := match bound_descriptor(&e.generation.bindings, k) { Some(d) => Some(d), None => bound_descriptor(&e.generation.carried, k) }
+  match #(generation_image(&e.host, e.generation.id), bound) {
+    #(Some(img), Some(d)) => hash_at(&img.types, d)
+    _ => None
+  }
+}
+fn types_toks(e: &Engine, ks: List(TypeName), rev: List(Tok)): Result(List(Tok), Text) ! {div} {
+  match ks {
+    Nil => Ok(rev)
+    Cons(k, rest) => match shape_of(&e, k) {
+      None => Err(concat("a stored type is not bound by the generation in use: ", k.id))
+      Some(hash) => types_toks(&e, rest, Cons(TT(hash), key_toks(k, rev)))
+    }
+  }
+}
+
+
+fn written(e: &mut Engine, saver: &Option(Text)): Result(Text, Text) ! {div, overflow, divzero} {
+  var i: u64 := 0
+  var rev: List(Tok) := Nil
+  var keys: List(TypeName) := Nil
+  var problem: Option(Text) := None
+  while i < Vec::len(&e.worlds) && problem == None {
+    if is_saved(&e, i) {
+      let read: Result(WorldSave, Text) := match #(generation_image(&e.host, e.generation.id), Vec::get(&e.worlds, i)) {
+        #(Some(img), Some(r)) => world_save(&e.heap, &img.types, &e.generation.map, r, &r.named)
+        _ => Err("the generation in use has no image")
+      }
+      match read {
+        Err(m) => { problem := Some(m) }
+        Ok(w) => match file_set(&mut e, w.parked, if i == 0 { saver } else { &None }) {
+          Err(m) => { problem := Some(m) }
+          Ok(set) => {
+            let held := restored_set(set.items)
+            let fibers := save_parked(&mut e.heap, &e.host, &held)
+            release_all(&mut e, set.temp)
+            match fibers {
+              Err(m) => { problem := Some(Text::join("", ["the parked continuations of world ", w.id, ": ", m])) }
+              Ok(blob) => {
+                keys := state_keys(&w.states, row_keys(&w.rows, keys))
+                let head := Cons(num(w.next_id), Cons(bool_tok(w.paused), Cons(TI(w.tick), Cons(TT(w.id), Cons(TK("world"), rev)))))
+                let rows := rows_toks(w.rows, Cons(TN(List::length(w.rows)), Cons(TK("rows"), head)))
+                let states := states_toks(w.states, Cons(TN(List::length(w.states)), Cons(TK("states"), rows)))
+                rev := Cons(TT(blob), Cons(TK("parked"), states))
+              }
+            }
+          }
+        }
+      }
+    }
+    i := i + 1
+  }
+  match problem {
+    Some(m) => Err(m)
+    None => match types_toks(&e, List::reverse(keys), [TN(List::length(keys)), TK("types"), TK(format())]) {
+      Err(m) => Err(m)
+      Ok(head) => Ok(render(&List::append(List::reverse(head), List::reverse(Cons(TK("end"), rev)))))
+    }
+  }
+}
+
+// The save of every saved world as it is now. `saver`, the system whose
+// `save` this is, resumes in the save with `Loaded`. The run area is as it
+// was on return.
+pub fn save_text(e: &mut Engine, saver: Option(Text)): Result(Text, Text) ! {div, overflow} {
+  let start := mark(&e.heap)
+  let out: Result(Text, Text) := handle { written(&mut e, &saver) } with { divzero() => Err("division by zero while saving") }
+  rewind(&mut e.heap, start)
+  out
+}
+
+// ---- reading ------------------------------------------------------------------------
+
+effect bad_save(message: Text): Never resume 0
+
+fn damaged(): Text { "the save is damaged" }
+
+struct NumAt { value: u64, rest: List(Tok) }
+struct TextAt { value: Text, rest: List(Tok) }
+struct ValueAt { value: Stored, rest: List(Tok) }
+struct ValuesAt { value: List(Stored), rest: List(Tok) }
+struct KeyAt { value: TypeName, rest: List(Tok) }
+struct KeysAt { value: List(TypeName), rest: List(Tok) }
+
+fn take_num(xs: List(Tok)): NumAt ! {bad_save, div} {
+  match xs {
+    Cons(TN(n), rest) => if n > 18446744073709551615 { perform bad_save(damaged()) } else { NumAt { value: U64::of_nat(n), rest: rest } }
+    _ => perform bad_save(damaged())
+  }
+}
+fn take_text(xs: List(Tok)): TextAt ! {bad_save} {
+  match xs { Cons(TT(t), rest) => TextAt { value: t, rest: rest }, _ => perform bad_save(damaged()) }
+}
+fn take_tag(xs: List(Tok)): TextAt ! {bad_save} {
+  match xs { Cons(TK(t), rest) => TextAt { value: t, rest: rest }, _ => perform bad_save(damaged()) }
+}
+fn after_tag(xs: List(Tok), tag: Text): List(Tok) ! {bad_save} {
+  let t := take_tag(xs)
+  if t.value == tag { t.rest } else { perform bad_save(damaged()) }
+}
+fn take_key(xs: List(Tok)): KeyAt ! {bad_save} {
+  match xs { Cons(TT(id), Cons(TN(version), rest)) => KeyAt { value: TypeName { id: id, version: version }, rest: rest }, _ => perform bad_save(damaged()) }
+}
+fn take_keys(xs: List(Tok), n: u64): KeysAt ! {bad_save, overflow} {
+  if n == 0 { KeysAt { value: Nil, rest: xs } } else {
+    let one := take_key(xs)
+    let more := take_keys(one.rest, n - 1)
+    KeysAt { value: Cons(one.value, more.value), rest: more.rest }
+  }
+}
+
+mutual {
+  fn take_value(xs: List(Tok)): ValueAt ! {bad_save, div, overflow} {
+    let t := take_tag(xs)
+    if t.value == "w" {
+      let n := take_num(t.rest)
+      ValueAt { value: SWord(n.value), rest: n.rest }
+    } else if t.value == "s" {
+      let s := take_text(t.rest)
+      ValueAt { value: SText(s.value), rest: s.rest }
+    } else if t.value == "u" { ValueAt { value: SUnit, rest: t.rest } } else if t.value == "d" {
+      let name := take_text(t.rest)
+      let n := take_num(name.rest)
+      let parts := take_values(n.rest, n.value)
+      ValueAt { value: SData(name.value, parts.value), rest: parts.rest }
+    } else { perform bad_save(damaged()) }
+  }
+  fn take_values(xs: List(Tok), n: u64): ValuesAt ! {bad_save, div, overflow} {
+    if n == 0 { ValuesAt { value: Nil, rest: xs } } else {
+      let one := take_value(xs)
+      let more := take_values(one.rest, n - 1)
+      ValuesAt { value: Cons(one.value, more.value), rest: more.rest }
+    }
+  }
+}
+
+struct RowsAt { value: List(SavedRow(Stored)), rest: List(Tok) }
+fn take_rows(xs: List(Tok), n: u64): RowsAt ! {bad_save, div, overflow} {
+  var left := n
+  var rest := xs
+  var out: List(SavedRow(Stored)) := Nil
+  while left > 0 {
+    let t := take_tag(rest)
+    if t.value == "a" {
+      let count := take_num(t.rest)
+      let keys := take_keys(count.rest, count.value)
+      out := Cons(RowArchetype(keys.value), out)
+      rest := keys.rest
+    } else if t.value == "e" {
+      let id := take_num(t.rest)
+      out := Cons(RowEntity(id.value), out)
+      rest := id.rest
+    } else if t.value == "c" {
+      let key := take_key(t.rest)
+      let version := take_num(key.rest)
+      let value := take_value(version.rest)
+      out := Cons(RowComponent(key.value, version.value, value.value), out)
+      rest := value.rest
+    } else { perform bad_save(damaged()) }
+    left := left - 1
+  }
+  RowsAt { value: List::reverse(out), rest: rest }
+}
+
+struct StatesAt { value: List(SavedCell(Stored)), rest: List(Tok) }
+fn take_states(xs: List(Tok), n: u64): StatesAt ! {bad_save, div, overflow} {
+  var left := n
+  var rest := xs
+  var out: List(SavedCell(Stored)) := Nil
+  while left > 0 {
+    let owner := take_text(rest)
+    let key := take_key(owner.rest)
+    let version := take_num(key.rest)
+    let value := take_value(version.rest)
+    out := Cons(SavedCell { owner: owner.value, key: key.value, version: version.value, value: value.value }, out)
+    rest := value.rest
+    left := left - 1
+  }
+  StatesAt { value: List::reverse(out), rest: rest }
+}
+
+struct SavedType { key: TypeName, hash: Text }
+struct ReadWorld {
+  id: Text, tick: i64, paused: Bool, next_id: u64,
+  rows: List(SavedRow(Stored)), states: List(SavedCell(Stored)), parked: Text
+}
+struct Document { types: List(SavedType), worlds: List(ReadWorld) }
+
+struct TypesAt { value: List(SavedType), rest: List(Tok) }
+fn take_types(xs: List(Tok), n: u64): TypesAt ! {bad_save, overflow} {
+  if n == 0 { TypesAt { value: Nil, rest: xs } } else {
+    let key := take_key(xs)
+    let hash := take_text(key.rest)
+    let more := take_types(hash.rest, n - 1)
+    TypesAt { value: Cons(SavedType { key: key.value, hash: hash.value }, more.value), rest: more.rest }
+  }
+}
+
+fn take_worlds(xs: List(Tok)): List(ReadWorld) ! {bad_save, div, overflow} {
+  let t := take_tag(xs)
+  if t.value == "end" { match t.rest { Nil => Nil, _ => perform bad_save(damaged()) } } else if t.value == "world" {
+    let id := take_text(t.rest)
+    let tick := match id.rest { Cons(TI(n), _) => n, _ => perform bad_save(damaged()) }
+    let after_tick := match id.rest { Cons(_, rest) => rest, Nil => perform bad_save(damaged()) }
+    let flag := take_tag(after_tick)
+    let paused := if flag.value == "T" { true } else if flag.value == "F" { false } else { perform bad_save(damaged()) }
+    let next_id := take_num(flag.rest)
+    let row_count := take_num(after_tag(next_id.rest, "rows"))
+    let rows := take_rows(row_count.rest, row_count.value)
+    let state_count := take_num(after_tag(rows.rest, "states"))
+    let states := take_states(state_count.rest, state_count.value)
+    let parked := take_text(after_tag(states.rest, "parked"))
+    Cons(ReadWorld { id: id.value, tick: tick, paused: paused, next_id: next_id.value, rows: rows.value, states: states.value, parked: parked.value }, take_worlds(parked.rest))
+  } else { perform bad_save(damaged()) }
+}
+
+fn document(text: Text): Result(Document, Text) ! {div, overflow} {
+  match read_tokens(text) {
+    None => Err("the save is not a save of this engine")
+    Some(Cons(TK(name), rest)) => if name != format() { Err("the save has an unknown format") } else {
+      handle {
+        let count := take_num(after_tag(rest, "types"))
+        let types := take_types(count.rest, count.value)
+        Ok(Document { types: types.value, worlds: take_worlds(types.rest) })
+      } with { bad_save(m) => Err(m) }
+    }
+    Some(_) => Err("the save is not a save of this engine")
+  }
+}
+
+// ---- the checks before anything is built ---------------------------------------------
+
+// A saved type fits when the running program registers its public ID and
+// version with the same shape.
+fn types_problem(e: &Engine, types: &List(SavedType)): Option(Text) ! {div} {
+  match types {
+    Nil => None
+    Cons(t, rest) => match shape_of(&e, t.key) {
+      None => Some(concat("the save has a stored type the running program does not register: ", t.key.id))
+      Some(hash) => if hash == t.hash { types_problem(&e, rest) } else { Some(concat("a saved value does not fit the current definition of ", t.key.id)) }
+    }
+  }
+}
+fn same_world(xs: &List(ReadWorld), id: Text): Bool { match xs { Nil => false, Cons(w, rest) => w.id == id || same_world(rest, id) } }
+fn worlds_problem(e: &Engine, worlds: &List(ReadWorld)): Option(Text) ! {div, overflow} {
+  match worlds {
+    Nil => None
+    Cons(w, rest) => match world_index(&e, w.id) {
+      None => Some(concat("the save has a world the running program does not register: ", w.id))
+      Some(i) => if not(is_saved(&e, i)) { Some(concat("the save has a world the running program does not save: ", w.id)) } else if same_world(rest, w.id) {
+        Some(concat("the save has a world twice: ", w.id))
+      } else { worlds_problem(&e, rest) }
+    }
+  }
+}
+
+// The State slots of the saved cells are issued by the engine, in every
+// world alike, before a world is restored.
+fn issue_slots(e: &mut Engine, states: &List(SavedCell(Stored))): Result(Unit, Text) ! {div, overflow} {
+  match states {
+    Nil => Ok(())
+    Cons(s, rest) => {
+      let number: Option(u64) := match Vec::get(&e.worlds, 0) { Some(r) => stored_type_number(&r.named, s.key), None => None }
+      match number {
+        None => Err(concat("the save has a State of a type the running program does not register: ", s.key.id))
+        Some(n) => match state_slot(&mut e, s.owner, n) { Err(m) => Err(m), Ok(_) => issue_slots(&mut e, rest) }
+      }
+    }
+  }
+}
+fn issue_all(e: &mut Engine, worlds: &List(ReadWorld)): Result(Unit, Text) ! {div, overflow} {
+  match worlds { Nil => Ok(()), Cons(w, rest) => match issue_slots(&mut e, &w.states) { Err(m) => Err(m), Ok(_) => issue_all(&mut e, rest) } }
+}
+
+// ---- candidates and the switch ----------------------------------------------------------
+
+// A saved world read and built beside the running one: the restored history
+// of its primary namespace, and its continuations, parked in the host.
+struct Candidate { at: u64, id: Text, ns: u64, paused: Bool, next_id: u64, history: Restored, parked: List(Parked), notes: List(Text) }
+
+fn close_candidate(e: &mut Engine, history: Restored): Unit ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => {}
+    Some(img) => discard_restore(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, history)
+  }
+}
+
+// The code of each loaded continuation is known to the engine, with its
+// stored types bound to the worlds'.
+fn generations_known(e: &mut Engine, xs: List(Parked)): Result(Unit, Text) ! {div, overflow} {
+  match xs {
+    Nil => Ok(())
+    Cons(p, rest) => if p.ticket.generation == e.generation.id { generations_known(&mut e, rest) } else {
+      match ensure_generation(&mut e, p.ticket.generation) { Err(m) => Err(m), Ok(_) => generations_known(&mut e, rest) }
+    }
+  }
+}
+
+fn candidate(e: &mut Engine, w: ReadWorld): Result(Candidate, Text) ! {div, overflow, divzero} {
+  match world_index(&e, w.id) {
+    None => Err(concat("the save has a world the running program does not register: ", w.id))
+    Some(i) => {
+      let restored: Result(u64 × Restored, Text) := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, i)) {
+        #(Some(img), Some(r)) => {
+          let ns := store_primary(&r.named)
+          match restore_primary(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &mut r.named, w.rows, w.next_id, w.states, w.tick, decode) {
+            Ok(history) => Ok(#(ns, history))
+            Err(m) => Err(Text::join("", ["cannot restore world ", w.id, ": ", m]))
+          }
+        }
+        _ => Err("the generation in use has no image")
+      }
+      match restored {
+        Err(m) => Err(m)
+        Ok(made) => match load_parked(&mut e.heap, &mut e.pool, &mut e.host, w.parked) {
+          Err(m) => { close_candidate(&mut e, made.snd); Err(Text::join("", ["the parked continuations of world ", w.id, ": ", m])) }
+          Ok(got) => match generations_known(&mut e, entries(&got.parked)) {
+            Err(m) => { close_candidate(&mut e, made.snd); Err(Text::join("", ["the parked continuations of world ", w.id, ": ", m])) }
+            Ok(_) => Ok(Candidate {
+              at: i, id: w.id, ns: made.fst, paused: w.paused, next_id: w.next_id, history: made.snd,
+              parked: entries(&got.parked), notes: got.diagnostics
+            })
+          }
+        }
+      }
+    }
+  }
+}
+
+fn discard(e: &mut Engine, made: List(Candidate)): Unit ! {div, overflow} {
+  match made { Nil => {}, Cons(c, rest) => { close_candidate(&mut e, c.history); discard(&mut e, rest) } }
+}
+
+fn outside(xs: List(Parked), ns: u64): List(Parked) {
+  match xs { Nil => Nil, Cons(p, rest) => if p.namespace == ns { outside(rest, ns) } else { Cons(p, outside(rest, ns)) } }
+}
+fn tickets_of(xs: List(Parked)): List(Ticket) { match xs { Nil => Nil, Cons(p, rest) => Cons(p.ticket, tickets_of(rest)) } }
+fn reads_outside(xs: List(HeldReads), world: Text, ns: u64): List(HeldReads) {
+  match xs { Nil => Nil, Cons(h, rest) => if h.world == world && h.ns == ns { reads_outside(rest, world, ns) } else { Cons(h, reads_outside(rest, world, ns)) } }
+}
+
+// What was sent to a replaced world belongs to the time the load replaces:
+// it is dropped.
+fn drop_letters(e: &mut Engine, world: Text): Unit ! {div, overflow} {
+  var rest := e.requests
+  var kept: List(Text × Request) := Nil
+  var gone: List(Letter) := Nil
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(p, tail) => {
+        rest := tail
+        if p.fst != world { kept := Cons(p, kept) } else {
+          match p.snd {
+            Sent(l) => { gone := Cons(l, gone) }
+            Arrived(l) => { gone := Cons(l, gone) }
+            _ => { kept := Cons(p, kept) }
+          }
+        }
+      }
+    }
+  }
+  e.requests := List::reverse(kept)
+  more := true
+  while more {
+    match gone {
+      Nil => { more := false }
+      Cons(l, tail) => {
+        gone := tail
+        match generation_image(&e.host, e.generation.id) {
+          None => {}
+          Some(img) => { let freed := release(&mut e.heap, &mut e.pool, &img.types, Box(l.ty), l.base) }
+        }
+      }
+    }
+  }
+}
+
+// `--trace` (src/trace.taut): a run a load read that was parked in its
+// `save` wakes with `Loaded`.
+fn note_loaded(e: &mut Engine, world: u64, xs: List(Parked)): Unit ! {div, overflow} {
+  if tracing(&e) {
+    match xs {
+      Nil => {}
+      Cons(p, rest) => {
+        let origin := mark(&e.heap)
+        let answers := handle { save_answer_handles(&mut e.heap, &e.host, p.ticket) } with { divzero() => Err("division by zero") }
+        match answers {
+          Ok(both) => { let text := value_text(&e, both.snd); note_wake(&mut e, world, p.namespace, p.system, text) }
+          Err(_) => {}
+        }
+        rewind(&mut e.heap, origin)
+        note_loaded(&mut e, world, rest)
+      }
+    }
+  }
+}
+
+// The saved world takes the place of the running one's primary namespace:
+// its entities, components, State, tick, entity numbering, paused mark and
+// parked continuations. The other namespaces stay as they are.
+fn place(e: &mut Engine, c: Candidate): List(Text) ! {div, overflow} {
+  note_loaded(&mut e, c.at, c.parked)
+  let done: Result(List(Parked), Text) := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, c.at)) {
+    #(Some(img), Some(r)) => match install_restore(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, &c.history, c.next_id) {
+      Err(m) => Err(m)
+      Ok(_) => {
+        let before := entries(&r.parked)
+        r.parked := restored_set(List::append(outside(before, c.ns), c.parked))
+        r.paused := c.paused
+        Ok(in_namespace(before, c.ns))
+      }
+    }
+    _ => Err("the generation in use has no image")
+  }
+  close_candidate(&mut e, c.history)
+  match done {
+    Err(m) => {
+      release_all(&mut e, tickets_of(c.parked))
+      [Text::join("", ["load failed: world ", c.id, " could not take the saved state: ", m])]
+    }
+    Ok(replaced) => {
+      release_all(&mut e, tickets_of(replaced))
+      drop_letters(&mut e, c.id)
+      // The versions a replaced continuation kept to read are of the time
+      // the load replaces: the loaded one reads those of when it resumes.
+      e.kept_reads := reads_outside(e.kept_reads, c.id, c.ns)
+      // The events of placing the declarations not delivered yet: the saved
+      // world already holds what its triggers made of them.
+      if c.at == 0 { let freed := release_declared(&mut e) }
+      c.notes
+    }
+  }
+}
+fn place_all(e: &mut Engine, made: List(Candidate)): List(Text) ! {div, overflow} {
+  match made { Nil => Nil, Cons(c, rest) => { let notes := place(&mut e, c); List::append(notes, place_all(&mut e, rest)) } }
+}
+
+fn candidates(e: &mut Engine, worlds: List(ReadWorld), made: List(Candidate)): Result(List(Candidate), Text) ! {div, overflow, divzero} {
+  match worlds {
+    Nil => Ok(List::reverse(made))
+    Cons(w, rest) => match candidate(&mut e, w) {
+      Ok(c) => candidates(&mut e, rest, Cons(c, made))
+      Err(m) => { discard(&mut e, made); Err(m) }
+    }
+  }
+}
+
+fn switched(e: &mut Engine, text: Text): Result(List(Text), Text) ! {div, overflow, divzero} {
+  match document(text) {
+    Err(m) => Err(m)
+    Ok(doc) => match #(types_problem(&e, &doc.types), worlds_problem(&e, &doc.worlds)) {
+      #(Some(m), _) => Err(m)
+      #(_, Some(m)) => Err(m)
+      #(None, None) => match issue_all(&mut e, &doc.worlds) {
+        Err(m) => Err(m)
+        Ok(_) => {
+          let first := ticket_mark(&e.host)
+          match candidates(&mut e, doc.worlds, Nil) {
+            Err(m) => {
+              let freed := release_tickets_since(&mut e.heap, &mut e.pool, &mut e.host, first)
+              retain_generations(&mut e)
+              Err(m)
+            }
+            Ok(made) => {
+              let notes := place_all(&mut e, made)
+              // New executions run the current code; `ToteLoaded` is delivered again.
+              e.loaded := List::append(e.loaded, tote_names(e.program.project.packages))
+              retain_generations(&mut e)
+              Ok(notes)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// `load`: the saved worlds of `text` replace the running ones, with their
+// parked continuations. Every saved world is read, checked and built beside
+// the running one before anything is switched; on a failure the running
+// engine stays as it was, and the reason is returned. Afterwards new
+// executions run the current code, and the continuations of the save resume
+// in the code they were saved with. `Ok`: what the load has to say (a
+// continuation that could not be read and starts from the top).
+pub fn load_text(e: &mut Engine, text: Text): Result(List(Text), Text) ! {div, overflow} {
+  let start := mark(&e.heap)
+  let out: Result(List(Text), Text) := handle { switched(&mut e, text) } with { divzero() => Err("division by zero while loading") }
+  rewind(&mut e.heap, start)
+  out
+}
+
+// ---- the engine process's side ---------------------------------------------------------
+// Content asks for a save or a load; the engine process carries them out
+// between two steps: `run_io` after each `advance`. A save is written to a
+// temporary file next to its path and renamed into place, so a failed write
+// leaves the earlier file. A load that fails leaves the running world as it
+// was; each failure is reported in the diagnostics.
+
+fn note(e: &mut Engine, m: Text): Unit ! {div} { e.diagnostics := List::append(e.diagnostics, [m]) }
+fn notes(e: &mut Engine, ms: List(Text)): Unit ! {div} { e.diagnostics := List::append(e.diagnostics, ms) }
+
+fn write_save(e: &mut Engine, path: Text, text: Text): Unit ! {fs_write, fs_rename, div} {
+  let tmp := concat(path, ".tmp")
+  match perform fs_write(tmp, text) {
+    Err(why) => note(&mut e, Text::join("", ["save failed: ", tmp, ": ", io_message(why)]))
+    Ok(_) => match perform fs_rename(tmp, path) {
+      Err(why) => note(&mut e, Text::join("", ["save failed: ", path, ": ", io_message(why)]))
+      Ok(_) => {}
+    }
+  }
+}
+
+fn read_save(e: &mut Engine, path: Text): Unit ! {fs_read, div, overflow} {
+  match read_file(path) {
+    Err(why) => note(&mut e, Text::join("", ["load failed: ", path, ": ", why]))
+    Ok(text) => match load_text(&mut e, text) {
+      Err(why) => note(&mut e, Text::join("", ["load failed: ", path, ": ", why]))
+      Ok(said) => notes(&mut e, said)
+    }
+  }
+}
+
+fn io_item(r: &Request): Bool { match r { Written(_, _) => true, LoadFrom(_) => true, _ => false } }
+fn io_items(xs: &List(Text × Request)): List(Request) {
+  match xs { Nil => Nil, Cons(p, rest) => if io_item(&p.snd) { Cons(p.snd, io_items(rest)) } else { io_items(rest) } }
+}
+fn without_io(xs: List(Text × Request)): List(Text × Request) {
+  match xs { Nil => Nil, Cons(p, rest) => if io_item(&p.snd) { without_io(rest) } else { Cons(p, without_io(rest)) } }
+}
+fn run_each(e: &mut Engine, xs: List(Request)): Unit ! {fs_write, fs_rename, fs_read, div, overflow} {
+  match xs {
+    Nil => {}
+    Cons(r, rest) => {
+      match r {
+        Written(path, text) => write_save(&mut e, path, text)
+        LoadFrom(path) => read_save(&mut e, path)
+        _ => {}
+      }
+      run_each(&mut e, rest)
+    }
+  }
+}
+
+// Carries out the saves and loads content asked for in the step before, in
+// request order.
+pub fn run_io(e: &mut Engine): Unit ! {fs_write, fs_rename, fs_read, div, overflow} {
+  let mine := io_items(&e.requests)
+  match mine {
+    Nil => {}
+    _ => { e.requests := without_io(e.requests); run_each(&mut e, mine) }
+  }
+}
+
+// A save of every saved world as it is now, by the engine process itself.
+pub fn save_now(e: &mut Engine, path: Text): Unit ! {fs_write, fs_rename, div, overflow} {
+  match save_text(&mut e, None) {
+    Ok(text) => write_save(&mut e, path, text)
+    Err(why) => note(&mut e, concat("save failed: ", why))
+  }
+}
+
+// A load of `path` by the engine process itself, between two steps.
+pub fn load_now(e: &mut Engine, path: Text): Unit ! {fs_read, div, overflow} { read_save(&mut e, path) }

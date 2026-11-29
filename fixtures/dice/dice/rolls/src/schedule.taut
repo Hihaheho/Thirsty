@@ -1,0 +1,12 @@
+// One phase, Tick: `roll`, then `tick`.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("dice.rolls::primary::Tick")],
+    systems: [
+      SystemPlacement { phase: phase("dice.rolls::primary::Tick"), body: system("dice.rolls::roll") },
+      SystemPlacement { phase: phase("dice.rolls::primary::Tick"), body: system("dice.rolls::tick") }
+    ],
+  }
+}

@@ -1,0 +1,173 @@
+import repr::layout { layout_refusal, type_name }
+import std::text_ops
+import std::base
+import std::list
+import api::entity_spec { ComponentType }
+import nir::blocks { b_children, b_stmt_children }
+import nir::model { NCtor, NData, NKind, NField, NFn, NOp, NPerform, NTy }
+import "stored.taut" { data_named }
+import api::text { split_text }
+
+// Content registration checks stored types against the documented word layouts.
+// Function values, references and shared variables cannot enter the store.
+//
+// The stored types are the registered component types and the type
+// arguments of every perform, in the program, of an operation that stores a
+// value: `insert`, `update` (components), `state_get`, `state_set`,
+// `world_state_get`, `world_state_set` (State and WorldState) and
+// `send_to_world`, `world_inbox` (the value a world's inbox keeps) and
+// `present_frame` (the value handed to the host).
+
+struct Use { kind: Text, ty: NTy }
+
+fn last_of(xs: List(Text), d: Text): Text { match xs { Nil => d, Cons(x, rest) => last_of(rest, x) } }
+
+fn leaf_name(name: Text): Text ! {div, overflow} { last_of(split_text(name, "::"), name) }
+
+fn named_op(name: Text, op: Text): Bool ! {div} {
+  let leaf := handle { leaf_name(name) } with { overflow() => name }
+  leaf == op || Text::starts_with(leaf, concat(op, "@"))
+}
+
+fn perform_use(ops: &List(NOp), p: NPerform): Option(Use) ! {div} {
+  match #(List::nth(ops,p.op),p.inst) {
+    #(Some(op),Some(inst)) => {
+      let kind := if named_op(op.name, "insert") || named_op(op.name, "update") {
+        Some("component")
+      } else if named_op(op.name, "state_get") || named_op(op.name, "state_set") {
+        Some("State")
+      } else if named_op(op.name, "world_state_get") || named_op(op.name, "world_state_set") {
+        Some("WorldState")
+      } else if named_op(op.name, "send_to_world") || named_op(op.name, "world_inbox") {
+        Some("inbox")
+      } else if named_op(op.name, "present_frame") {
+        Some("frame")
+      } else { None }
+      let at := if named_op(op.name, "send_to_world") { Succ(Zero) } else { Zero }
+      match #(kind,List::nth(&inst.type_args,at)) {
+        #(Some(k),Some(t)) => Some(Use { kind:k, ty:t })
+        _ => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn program_uses(ops: &List(NOp), fns: List(NFn), components: List(ComponentType)): List(Use) ! {div} {
+  var todo := List::map((f: NFn) => f.body,fns)
+  var uses := component_uses(components)
+  var done := false
+  while not(done) {
+    match todo {
+      Nil => { done := true }
+      Cons(e,rest) => {
+        match e.kind {
+          NPerformOf(p) => match perform_use(ops,p) {
+            Some(u) => { uses := Cons(u,uses) }
+            None => {}
+          }
+          _ => {}
+        }
+        let unwind := match e.kind {
+          NCallOf(c) => b_stmt_children(c.unwind)
+          NPerformOf(p) => b_stmt_children(p.unwind)
+          _ => Nil
+        }
+        todo := List::append(b_children(e, true), List::append(unwind, rest))
+      }
+    }
+  }
+  uses
+}
+
+// Why a type cannot be stored: the field (`Owner.field`, or the position of
+// an unnamed one) and what it holds. None when it can.
+fn field_label(owner: Text, f: &NField, at: Nat): Text {
+  match f.name { Some(n) => Text::join("", [owner, ".", n]), None => Text::join("", [owner, ".", Text::of_nat(at)]) }
+}
+
+mutual {
+  fn unstorable(datas: &List(NData), seen: List(Text), place: Text, ty: &NTy): Option(Text) ! {div} {
+    match ty {
+      NFn(_, _, _, _) => Some(concat(place, " holds a function"))
+      NRef(_) => Some(concat(place, " holds a reference"))
+      NRefMut(_) => Some(concat(place, " holds a reference"))
+      NSharedVar(_, _) => Some(concat(place, " holds a shared variable"))
+      NStd("$type", Nil) => Some(concat(place, " holds a type reference"))
+      NStd("$continuation", _) => Some(concat(place, " holds a continuation reference"))
+      // Definitions are generic here. Their concrete arguments are checked
+      // at the NData use, before walking the fields of the definition.
+      NParam(_) => None
+      other => match layout_refusal(other) {
+        Some(why) => Some(Text::join("", [place, ": ", why]))
+        None => match other {
+          NVec(t) => unstorable(datas, seen, place, &t)
+          NOption(t) => unstorable(datas, seen, place, &t)
+          NResult(a, b) => either(unstorable(datas, seen, place, &a), unstorable(datas, seen, place, &b))
+          NPair(a, b) => either(unstorable(datas, seen, place, &a), unstorable(datas, seen, place, &b))
+          NStd(_, args) => args_unstorable(datas, seen, place, &args)
+          NData(name, args) => either(args_unstorable(datas, seen, place, &args), data_unstorable(datas, seen, name))
+          _ => None
+        }
+      }
+    }
+  }
+
+  fn args_unstorable(datas: &List(NData), seen: List(Text), place: Text, xs: &List(NTy)): Option(Text) ! {div} {
+    match xs { Nil => None, Cons(t, rest) => either(unstorable(datas, seen, place, t), args_unstorable(datas, seen, place, rest)) }
+  }
+
+  fn data_unstorable(datas: &List(NData), seen: List(Text), name: Text): Option(Text) ! {div} {
+    if List::any((s: &Text) => s == name, &seen) { None } else {
+      match data_named(datas, name) {
+        None => None
+        Some(d) => ctors_unstorable(datas, Cons(name, seen), d.name, &d.ctors)
+      }
+    }
+  }
+
+  fn ctors_unstorable(datas: &List(NData), seen: List(Text), owner: Text, xs: &List(NCtor)): Option(Text) ! {div} {
+    match xs { Nil => None, Cons(c, rest) => either(fields_unstorable(datas, seen, owner, &c.fields, Zero), ctors_unstorable(datas, seen, owner, rest)) }
+  }
+
+  fn fields_unstorable(datas: &List(NData), seen: List(Text), owner: Text, xs: &List(NField), at: Nat): Option(Text) ! {div} {
+    match xs {
+      Nil => None
+      Cons(f, rest) => either(unstorable(datas, seen, field_label(owner, f, at), &f.ty), fields_unstorable(datas, seen, owner, rest, Succ(at)))
+    }
+  }
+}
+
+fn either(a: Option(Text), b: Option(Text)): Option(Text) { match a { Some(m) => Some(m), None => b } }
+
+fn type_text(ty: &NTy): Text ! {div} {
+  match ty { NData(name, _) => name, _ => type_name(ty) }
+}
+
+// The registration error for a stored type of `kind` (component, State,
+// WorldState, inbox), naming the type and the field; None when it is storable.
+pub fn stored_type_problem(datas: &List(NData), kind: Text, ty: &NTy): Option(Text) ! {div} {
+  match unstorable(datas, Nil, type_text(ty), ty) {
+    Some(why) => Some(Text::join("", [kind, " type ", type_text(ty), " cannot be stored: ", why]))
+    None => None
+  }
+}
+
+fn check_uses(datas: &List(NData), xs: List(Use)): Result(Unit, Text) ! {div} {
+  match xs {
+    Nil => Ok(#())
+    Cons(u, rest) => match stored_type_problem(datas, u.kind, &u.ty) {
+      Some(e) => Err(e)
+      None => check_uses(datas, rest)
+    }
+  }
+}
+
+fn component_uses(xs: List(ComponentType)): List(Use) {
+  List::map((c: ComponentType) => Use { kind: "component", ty: NData(c.type_name, Nil) }, xs)
+}
+
+// Registration: every stored type of the program is storable.
+pub fn check_storable(datas: &List(NData), ops: &List(NOp), fns: List(NFn), components: List(ComponentType)): Result(Unit, Text) ! {div} {
+  check_uses(datas, program_uses(ops, fns, components))
+}

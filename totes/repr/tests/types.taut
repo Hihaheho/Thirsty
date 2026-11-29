@@ -1,0 +1,222 @@
+import "../src/fiber_value.taut" { encode_value, decode_value }
+import "../src/pages.taut" { heap, allocate }
+import "../src/memory.taut" { read_word, write_word }
+import api::codec { Tok }
+import std::base
+import "../src/types.taut" { types, intern, at, HostFunction, register_host, described, adopt, lookup, hash_at, type_needs_clone, find_at, number_at, row_ref, find_ref }
+import nir::model { NTy, NWidth, NCtor, NData, NField, NIndirect, NKindWord }
+
+perform test("a missing element layout rolls back the enclosing descriptor", () => {
+  var ts := types()
+  let ok := handle {
+    match intern(Nil, &mut ts, NVec(NArray(NInt(NW64)))) {
+      Ok(_) => false
+      Err(_) => match intern(Nil, &mut ts, NText) { Ok(i) => i == 0, Err(_) => false }
+    }
+  } with { overflow() => false }
+  expect(ok, "next type starts at zero")
+})
+
+perform test("saved type references rebind by name and hash in a differently ordered image", () => {
+  let ok := handle {
+    var a := types()
+    var b := types()
+    let ref_ty := NStd("$type", Nil)
+    let old := intern(Nil, &mut a, NText)
+    let da := intern(Nil, &mut a, ref_ty)
+    let db := intern(Nil, &mut b, ref_ty)
+    let new := intern(Nil, &mut b, NText)
+    match #(old, da, db, new) {
+      #(Ok(x), Ok(i), Ok(j), Ok(y)) => match #(at(&a, i), at(&b, j)) {
+        #(Some(src), Some(dst)) => {
+          var h := heap(true)
+          let p := allocate(&mut h, 1)
+          let q := allocate(&mut h, 1)
+          var tokens: List(Tok) := Nil
+          x != y && write_word(&mut h.mem, p, x) && encode_value(&h, &a, src, p, &mut tokens) &&
+            decode_value(&mut h, &b, dst, q, List::reverse(tokens)) == Some(Nil) && read_word(&h.mem, q) == Some(y) &&
+            decode_value(&mut h, &b, dst, q, [TK("type"), TT("Text"), TT("changed")]) == None
+        }
+        _ => false
+      }
+      _ => false
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "old ordinal is never reused for a type reference")
+})
+
+perform test("a saved host closure finds its capture schema by name after registration order changes", () => {
+  let ok := handle {
+    var a := types()
+    var b := types()
+    let f := HostFunction { name: "iter", captures: [NBool], saveable: true }
+    let g := HostFunction { name: "other", captures: Nil, saveable: false }
+    let old := register_host(&mut a, f)
+    let other := register_host(&mut b, g)
+    let new := register_host(&mut b, f)
+    let ty := NFn(Nil, NUnit, "shared", "S")
+    let ba := intern(Nil, &mut a, NBool)
+    let bb := intern(Nil, &mut b, NBool)
+    match #(old, new, intern(Nil, &mut a, ty), intern(Nil, &mut b, ty)) {
+      #(Some(x), Some(y), Ok(i), Ok(j)) => match #(at(&a,i), at(&b,j)) {
+        #(Some(src), Some(dst)) => {
+          var h := heap(true)
+          let p := allocate(&mut h, 1)
+          let q := allocate(&mut h, 1)
+          let env := allocate(&mut h, 3)
+          var tokens: List(Tok) := Nil
+          x != y && write_word(&mut h.mem,p,env) && write_word(&mut h.mem,env+1,x) &&
+            write_word(&mut h.mem,env+2,1) && encode_value(&h,&a,src,p,&mut tokens) &&
+            decode_value(&mut h,&b,dst,q,List::reverse(tokens)) == Some(Nil) &&
+            match read_word(&h.mem,q) {
+              Some(restored) => read_word(&h.mem,restored+1) == Some(y) && read_word(&h.mem,restored+2) == Some(1)
+              None => false
+            } && decode_value(&mut h,&b,dst,q,[TK("host"),TT("other")]) == None &&
+            decode_value(&mut h,&b,dst,q,[TK("host"),TT("missing")]) == None
+        }
+        _ => false
+      }
+      _ => false
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "capture and function identity survive the round trip")
+})
+
+fn kept_data(n: Text, fs: List(NField)): NData {
+  NData {
+    name: n, generics: Nil, kind: NKShared, is_struct: true, is_clone: true, is_copy: false, is_linear: false,
+    is_view: false, is_host: false, shown: n, ctors: [NCtor { name: "Mk", fields: fs }]
+  }
+}
+fn part(name: Text, ty: NTy): NField { NField { name: Some(name), ty: ty, indirect: NDirect } }
+
+perform test("an image takes over a type it lacks with what the type is made of, and none made of a type it has in another shape", () => {
+  let ok := handle {
+    let outer := NData("Outer", Nil)
+    let inner := NData("Inner", Nil)
+    let outer_def := kept_data("Outer", [part("inner", inner), part("name", NText)])
+    // The source describes Outer { inner: Inner { n: i64 }, name: Text }.
+    var source := types()
+    // `lacking` has neither; `same` has Inner in the same shape; `changed` has Inner { n: Bool }.
+    var lacking := types()
+    var same := types()
+    var changed := types()
+    match #(
+      intern([outer_def, kept_data("Inner", [part("n", NInt(NW64))])], &mut source, outer),
+      intern(Nil, &mut lacking, NBool),
+      intern([kept_data("Inner", [part("n", NInt(NW64))])], &mut same, inner),
+      intern([kept_data("Inner", [part("n", NBool)])], &mut changed, inner)
+    ) {
+      #(Ok(i), Ok(_), Ok(_), Ok(_)) => match described(&source, outer) {
+        Err(_) => false
+        Ok(items) => {
+          let taken := adopt(&mut lacking, items)
+          let again := adopt(&mut lacking, items)
+          let joins := adopt(&mut same, items)
+          let refused := adopt(&mut changed, items)
+          let whole := match #(lookup(&lacking, outer), lookup(&lacking, inner), lookup(&lacking, NText), lookup(&lacking, NInt(NW64))) {
+            #(Some(j), Some(k), Some(_), Some(_)) => hash_at(&lacking, j) == hash_at(&source, i) && match #(at(&lacking, j), at(&source, i), at(&lacking, k)) {
+              // What is taken over is laid out as in the source, and classified anew.
+              #(Some(got), Some(was), Some(row)) => got.words == was.words && row.plain_row && not(got.plain_row)
+              _ => false
+            }
+            _ => false
+          }
+          let joined := match #(lookup(&same, outer), lookup(&same, inner)) {
+            #(Some(j), Some(k)) => hash_at(&same, j) == hash_at(&source, i) && k < j
+            _ => false
+          }
+          taken && again && joins && whole && joined && not(refused) && lookup(&changed, outer) == None && lookup(&changed, NText) == None
+        }
+      }
+      _ => false
+    }
+  } with { overflow() => false }
+  expect(ok, "a kept type is whole or absent")
+})
+
+perform test("a lookup finds every interned type at its own number, and none a rolled back intern left", () => {
+  let ok := handle {
+    var ts := types()
+    let wanted := [NText, NVec(NText), NPair(NInt(NW64), NBool), NOption(NVec(NText)), NPair(NBool, NInt(NW64)), NVec(NInt(NU8)),
+      NFn(Nil, NUnit, "shared", "S"), NFn(Nil, NUnit, "shared", "T"), NFn([NBool], NUnit, "shared", "S"), NFn(Nil, NBool, "shared", "S"),
+      NResult(NText, NBool), NResult(NBool, NText), NOption(NOption(NText)), NStd("$type", Nil), NPair(NPair(NBool, NBool), NBool), NPair(NBool, NPair(NBool, NBool))]
+    var rest := wanted
+    var good := true
+    while good && rest != Nil {
+      match rest {
+        Nil => {}
+        Cons(t, more) => {
+          rest := more
+          good := match intern(Nil, &mut ts, t) {
+            Ok(i) => lookup(&ts, t) == Some(i) && (match at(&ts, i) { Some(d) => d.ty == t, None => false })
+            Err(_) => false
+          }
+        }
+      }
+    }
+    // Each is still found where it was put, after the types interned later.
+    var again := wanted
+    while good && again != Nil {
+      match again {
+        Nil => {}
+        Cons(t, more) => {
+          again := more
+          good := match lookup(&ts, t) { Some(i) => (match at(&ts, i) { Some(d) => d.ty == t, None => false }), None => false }
+        }
+      }
+    }
+    let failed := NVec(NArray(NInt(NW64)))
+    let refused := match intern(Nil, &mut ts, failed) { Ok(_) => false, Err(_) => true }
+    // The first type keeps its number, and a type that is only a part of others has one of its own.
+    good && refused && lookup(&ts, failed) == None && lookup(&ts, NArray(NInt(NW64))) == None && lookup(&ts, NVec(NBool)) == None &&
+      lookup(&ts, NText) == Some(0) && lookup(&ts, NInt(NU8)) != None && lookup(&ts, NInt(NU8)) != lookup(&ts, NInt(NW64))
+  } with { overflow() => false }
+  expect(ok, "the index follows the rows")
+})
+
+perform test("whether a type needs a clone is known from its row, as the walk over its fields finds it", () => {
+  let ok := handle {
+    var ts := types()
+    // (type, needs a clone): a Vec does, and so does what stores one in itself; words and texts do not.
+    let wanted: List(NTy × Bool) := [#(NText, false), #(NInt(NW64), false), #(NVec(NText), true), #(NPair(NInt(NW64), NBool), false),
+      #(NPair(NBool, NVec(NBool)), true), #(NOption(NVec(NText)), true), #(NOption(NText), false), #(NResult(NPair(NBool, NVec(NBool)), NText), true)]
+    var rest := wanted
+    var good := true
+    while good && rest != Nil {
+      match rest {
+        Nil => {}
+        Cons(x, more) => { rest := more; good := match intern(Nil, &mut ts, x.fst) { Ok(_) => type_needs_clone(&ts, x.fst) == x.snd, Err(_) => false } }
+      }
+    }
+    // After a refused intern and the types interned later, the answers are the same; a type with no row needs none.
+    let refused := match intern(Nil, &mut ts, NPair(NVec(NBool), NArray(NBool))) { Ok(_) => false, Err(_) => true }
+    let later := match intern(Nil, &mut ts, NPair(NText, NText)) { Ok(_) => not(type_needs_clone(&ts, NPair(NText, NText))), Err(_) => false }
+    var again := wanted
+    while good && again != Nil {
+      match again { Nil => {}, Cons(x, more) => { again := more; good := type_needs_clone(&ts, x.fst) == x.snd } }
+    }
+    good && refused && later && not(type_needs_clone(&ts, NPair(NText, NBool))) && type_needs_clone(&ts, NVec(NFloat))
+  } with { overflow() => false }
+  expect(ok, "the clone flag of each row")
+})
+
+perform test("the lent lookups answer what the copying ones do: a trusted number, a wrong or unknown one searched, a missing type none", () => {
+  let ok := handle {
+    var ts := types()
+    let a := NPair(NInt(NW64), NBool)
+    let b := NOption(NVec(NText))
+    match #(intern(Nil, &mut ts, a), intern(Nil, &mut ts, b)) {
+      #(Ok(i), Ok(j)) => {
+        let missing := NVec(NBool)
+        let same := (number_at(&ts, i, &a) == i) && (number_at(&ts, j, &a) == i) && (number_at(&ts, 18446744073709551615, &b) == j) &&
+          (number_at(&ts, i, &missing) == 18446744073709551615)
+        let lent := match #(row_ref(&ts, i), find_at(&ts, j, &a)) { #(Some(d), Some(e)) => d.ty == a && e.ty == a && d.words == e.words && d.id == e.id, _ => false }
+        let found := match find_ref(&ts, b) { Some(d) => d.id == j && d.ty == b, None => false }
+        same && lent && found && find_ref(&ts, missing) == None && row_ref(&ts, 18446744073709551615) == None
+      }
+      _ => false
+    }
+  } with { overflow() => false }
+  expect(ok, "the same descriptor at the same number")
+})

@@ -1,0 +1,35 @@
+import std::base
+import std::list
+
+// The inner nodes of every persistent structure of the store (a page's
+// chunks, a chunk's box segments, a leaf's pages, the leaves, the
+// archetype table, the State cells, the ID index nodes) are `&rc Vec(T)`
+// (parallel.md §1): shared by reference, O(1) reads, built once by pushes
+// and never written after. Every node read goes through `at`/`size`.
+pub fn at<A: Shared + NoBorrow>(a: &Vec(A), i: u64): Option(A) { Vec::get(&a, i) }
+pub fn size<A: Shared + NoBorrow>(a: &Vec(A)): u64 ! {overflow} { Vec::len(&a) }
+// The node of `xs` taken last first (as a loop builds a list).
+pub fn array_rev<A: Shared + NoBorrow>(xs: List(A)): &rc Vec(A) ! {div, overflow} {
+  var v: Vec(A) := Vec::new()
+  var rest := List::reverse(xs)
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { Vec::push(&mut v, x); rest := tail } } }
+  &rc v
+}
+pub fn no_nodes<A: Shared + NoBorrow>(): &rc Vec(A) { &rc Vec::new() }
+// `a` with element `i` replaced by `x` (a new node; `a` is unchanged).
+pub fn set_node<A: Shared + NoBorrow>(a: &Vec(A), i: u64, x: A): &rc Vec(A) ! {div, overflow} {
+  var v: Vec(A) := Vec::new()
+  var k: u64 := 0
+  let n := Vec::len(&a)
+  while k < n { match Vec::get(&a, k) { Some(y) => Vec::push(&mut v, if k == i { x } else { y }), None => {} }; k := k + 1 }
+  &rc v
+}
+// The node of `xs` in order.
+pub fn node_of<A: Shared + NoBorrow>(xs: List(A)): &rc Vec(A) ! {div, overflow} {
+  var v: Vec(A) := Vec::new()
+  var rest := xs
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { Vec::push(&mut v, x); rest := tail } } }
+  &rc v
+}

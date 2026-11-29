@@ -1,0 +1,121 @@
+import std::base
+import nir::model { NTy }
+import "stores/write.taut" { Fact }
+import "stores/rows.taut" { QueryPlan }
+import "stores/worlds.taut" { Point }
+import repr::parked { ParkedSet }
+import "compiler.taut" { CompiledAction }
+
+// What the files of the engine share and the engine keeps per generation:
+// the same-world triggers, the material their conditions are judged on, and
+// the operations of the effect sites.
+
+// ---- same-world triggers (declarations.md 「trigger」) --------------------------
+
+// A condition over the mutations of an execution, with components as world
+// type numbers.
+pub(open) enum Listen {
+  OnSpawned, OnDespawned, OnAdded(u64), OnRemoved(u64), OnUpdated(u64),
+  OnAddedTogether(u64, u64), OnBoth(Listen, Listen), OnEither(Listen, Listen)
+}
+
+// How the event value of a trigger is built, with the compiled types it is
+// made of. `entities` is the type of the field `entities` (a List of Entity).
+// - `EventList(event, entities)`: `Spawned`, `Despawned`, `Added(C)`, `Added(A × B)`.
+// - `EventChanged(event, entities, befores, before)`: `Updated(C)` and
+//   `Removed(C)`; `befores` is the type of the field `before` and `before`
+//   the `Before(C)` it lists.
+// - `EventAnd(event, left, right)`, `EventOr(event, left type, right type, left, right)`:
+//   the two types of `Or` are those of its fields, `Option(L)` and `Option(R)`.
+pub(open) enum EventShape {
+  EventList(NTy, NTy),
+  EventChanged(NTy, NTy, NTy, NTy),
+  EventAnd(NTy, EventShape, EventShape),
+  EventOr(NTy, NTy, NTy, EventShape, EventShape)
+}
+
+pub(open) struct Listener { name: Text, id: i64, listen: Listen, shape: EventShape, independent: Bool }
+
+// The mutations a listener has seen and not used yet, in execution order.
+pub(open) struct Pending { id: i64, facts: List(Fact) }
+
+// ---- effect sites ---------------------------------------------------------------
+
+// What an effect site asks, resolved the first time it is reached. Types
+// are world type numbers; `row` is the descriptor number of a query's row.
+pub(open) enum SiteOp {
+  OpQuery(Bool, u64, NTy),
+  OpInsert(u64), OpUpdate(u64), OpRemove(u64),
+  // `get(T)`: the descriptor number of the row type `T`.
+  OpGet(u64),
+  OpSpawn, OpDespawn,
+  // (world type number, WorldState?)
+  OpStateGet(u64, Bool), OpStateSet(u64, Bool),
+  OpPlaceHere, OpRunContext, OpNamespaceCount, OpWait, OpCommit,
+  OpInbox(NTy),
+  // `query_in_world(W, T)`: the descriptor number and the type of the row, and
+  // the compiled name of the world struct `W`.
+  OpQueryWorld(u64, NTy, Text),
+  // `sync_world(W)` and `send_to_world(W, T)`, with the compiled name of `W`.
+  OpSync(Text), OpSend(Text),
+  OpPause, OpPauseOf, OpResume, OpBranch, OpActive, OpPrimary,
+  // `present_frame(T)`: the value is kept for the host (src/render.taut).
+  OpPresent,
+  // An ECS error the content performs itself.
+  OpRaise(Text),
+  OpAction(CompiledAction),
+  // `save(path)` and `load(path)` (src/persist.taut).
+  OpSave, OpLoad,
+  // An operation the engine does not implement yet.
+  OpUnsupported(Text),
+  OpUnknown(Text)
+}
+
+// Where the words of an `Entity` are, read once per generation.
+pub(open) struct EntityAt { ty: NTy, space: NTy, words: u64, id: u64, world: u64, slot: u64 }
+
+// The prepared plan of a query row type, by the descriptor number of the row.
+pub(open) struct RowPlan { row: u64, plan: QueryPlan }
+
+// ---- worlds and namespaces (worlds.md, namespaces.md) ---------------------------
+
+// The material of the same-world triggers of one namespace: what they have
+// seen and not used within its tick.
+pub(open) struct NsMaterial { ns: u64, pending: List(Pending) }
+
+// The committed version of world `world` that a run reads with
+// `query_in_world`: its primary's revision and entity counter, fixed when the
+// run starts (a schedule run) or fires (a `PhaseDone` trigger).
+pub(open) struct Version { world: Text, point: Point }
+
+// The versions a parked `PhaseDone` trigger keeps until it ends: those from
+// when it fired. `world` and `ns` are where it is parked.
+pub(open) struct HeldReads { world: Text, ns: u64, owner: Text, reads: List(Version) }
+
+// A value sent to a world: a box of the store the engine owns, of type `ty`.
+pub(open) struct Letter { sender: Text, ty: NTy, base: u64 }
+
+// What content of a world asked for during its step, applied at a boundary
+// of that world.
+// - `SyncFrom(source)`: at the end of the requesting world's step.
+// - `SyncAt(source, point, parked)`: requested by a `PhaseDone` trigger of the
+//   source: the source's version that fired it and copies of the source's
+//   parked continuations at the request, taken at the requesting world's
+//   next boundary, before its step.
+// - `BranchFrom(target, source)`, `SetActive(ns, on)`, `MakePrimary(ns)`:
+//   namespaces of the requesting world, at the end of its step.
+// - `Sent(letter)`: keyed by the world it is sent to; `Arrived(letter)` once
+//   that world's step has begun, until its next one begins.
+// - `PauseHere`, `PauseOf(world)`, `ResumeOf(world)`: at the end of the
+//   requesting world's step.
+// - `SaveTo(path, owner)`: `save(path)` by system `owner`; the save is made
+//   when main's step ends. `Written(path, text)`: a save made, for the engine
+//   process to write to `path`. `LoadFrom(path)`: a load for it to read and
+//   apply. Both are carried out between two steps (src/persist.taut `run_io`).
+pub(open) enum Request {
+  SyncFrom(Text), SyncAt(Text, Point, ParkedSet),
+  BranchFrom(u64, u64), SetActive(u64, Bool), MakePrimary(u64),
+  Sent(Letter), Arrived(Letter),
+  PauseHere, PauseOf(Text), ResumeOf(Text),
+  SaveTo(Text, Text), Written(Text, Text), LoadFrom(Text)
+}

@@ -1,0 +1,43 @@
+// Health contributed onto the beam.
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import macros::entity { entity }
+import health::health { Health }
+
+@entity!("wood::beam-lit") => fn health_beam_lit::registration
+pub fn health_beam_lit(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Health { current: 4, maximum: 4 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("wood::beam-mid") => fn health_beam_mid::registration
+pub fn health_beam_mid(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Health { current: 4, maximum: 4 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("wood::beam-end") => fn health_beam_end::registration
+pub fn health_beam_end(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Health { current: 4, maximum: 4 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}

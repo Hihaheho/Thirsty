@@ -1,0 +1,90 @@
+import std::base
+import std::map
+import std::text_ops
+import api::world { Entity, WorldNamespace, state_get, state_set, world_state_get, world_state_set }
+import "../src/random.taut" { RandomSeed, RandomTick, RandomCalls, RandomStream, modulus, step, draw, below, random, random_for_entity, random_in_world }
+
+fn ent(id: i64): Entity { Entity { id: id, world: "main", namespace: WorldNamespace { slot: 0 } } }
+
+fn in_range(r: i64): Bool { r >= 0 && r < modulus() }
+
+// Runs `f` with the seed and tick given and a fresh State/WorldState, the way
+// the engine would answer the effects in one tick.
+fn with_world(seed: i64, tick: i64, f: () -> List(i64) ! {world_state_get(RandomSeed), world_state_get(RandomTick), state_get(RandomCalls), state_set(RandomCalls), world_state_get(RandomStream), world_state_set(RandomStream), overflow, div, divzero}): List(i64) ! {overflow, div, divzero} {
+  var calls: RandomCalls := RandomCalls { tick: -1, n: 0 }
+  var stream: Option(RandomStream) := None
+  handle { f() } with {
+    world_state_get<RandomSeed>(_d), k => k(RandomSeed { value: seed })
+    world_state_get<RandomTick>(_d), k => k(RandomTick { tick: tick })
+    state_get<RandomCalls>(d), k => k(if calls.tick == -1 { d } else { calls })
+    state_set<RandomCalls>(v), k => { calls := v; k(#()) }
+    world_state_get<RandomStream>(d), k => k(match stream { Some(s) => s, None => d })
+    world_state_set<RandomStream>(v), k => { stream := Some(v); k(#()) }
+    return v => v
+  }
+}
+
+perform test("the pure draw is a function of its inputs and stays in range", () => {
+  expect(draw(1, 2, 3, 4) == draw(1, 2, 3, 4), "1")
+  expect(draw(1, 2, 3, 4) != draw(1, 2, 3, 5), "2")
+  expect(draw(1, 2, 3, 4) != draw(2, 2, 3, 4), "3")
+  expect(draw(1, 2, 3, 4) != draw(1, 3, 3, 4), "4")
+  expect(in_range(draw(0, 0, 0, 0)), "5")
+  expect(in_range(step(modulus())), "step range")
+  expect(below(draw(9, 9, 9, 9), 6) < 6, "6")
+})
+
+perform test("random() gives a new value per call and repeats per tick and seed", () => {
+  let a := with_world(5, 10, () => [random(), random(), random()])
+  let b := with_world(5, 10, () => [random(), random(), random()])
+  expect(a == b, "7")
+  match a { Cons(x, Cons(y, _)) => expect(x != y, "8"), _ => expect(false, "9") }
+  expect(a != with_world(5, 11, () => [random(), random(), random()]), "10")
+  expect(a != with_world(6, 10, () => [random(), random(), random()]), "11")
+})
+
+perform test("random_for_entity does not depend on the other entities or the call order", () => {
+  let alone := with_world(5, 10, () => [random_for_entity(ent(7))])
+  let crowded := with_world(5, 10, () => [random_for_entity(ent(3)), random_for_entity(ent(4)), random_for_entity(ent(7))])
+  match #(alone, crowded) {
+    #(Cons(a, _), Cons(_, Cons(_, Cons(c, _)))) => expect(a == c, "12")
+    _ => expect(false, "13")
+  }
+})
+
+perform test("random_in_world is one stream that moves with every call", () => {
+  let xs := with_world(5, 10, () => [random_in_world(), random_in_world()])
+  match xs { Cons(x, Cons(y, _)) => expect(x != y && step(x) == y, "14"), _ => expect(false, "15") }
+})
+
+// How many different values `xs` holds.
+fn distinct(xs: List(i64), seen: Ordmap(i64, Unit), n: i64): i64 ! {overflow} {
+  match xs {
+    Nil => n
+    Cons(x, rest) => match Ordmap::get(seen, x, cmp) { Some(_) => distinct(rest, seen, n), None => distinct(rest, Ordmap::insert(seen, x, #(), cmp), n + 1) }
+  }
+}
+
+fn cmp(a: i64, b: i64): Ordering { if a < b { Less } else if a > b { Greater } else { Equal } }
+
+fn upto(i: i64, n: i64, f: (i64) -> i64 ! {overflow, div, divzero}): List(i64) ! {overflow, div, divzero} {
+  if i >= n { Nil } else { Cons(f(i), upto(i + 1, n, f)) }
+}
+
+perform test("draws of neighbouring inputs are not on a few diagonals", () => {
+  handle {
+    // x with call 1 and y with call 2 for 1000 entities, on a 200 × 200 grid:
+    // a linear mix puts (x - y) mod 200 on very few values.
+    let diagonals := upto(0, 1000, (who: i64) => below(below(draw(20261122, 5, who, 1), 200) - below(draw(20261122, 5, who, 2), 200) + 200, 200))
+    let d := distinct(diagonals, Ordmap::empty(), 0)
+    expect(d >= 100, concat("distinct diagonals: ", Text::of_i64(d)))
+    // One input up by one: the change of the output is not a constant.
+    let steps := upto(0, 200, (who: i64) => below(draw(7, 3, who + 1, 1) - draw(7, 3, who, 1) + modulus(), modulus()))
+    let s := distinct(steps, Ordmap::empty(), 0)
+    expect(s >= 190, concat("distinct differences: ", Text::of_i64(s)))
+    let calls := upto(0, 200, (c: i64) => below(draw(7, 3, 11, c + 1) - draw(7, 3, 11, c) + modulus(), modulus()))
+    expect(distinct(calls, Ordmap::empty(), 0) >= 190, "call numbers")
+    let ticks := upto(0, 200, (t: i64) => below(draw(7, t + 1, 11, 1) - draw(7, t, 11, 1) + modulus(), modulus()))
+    expect(distinct(ticks, Ordmap::empty(), 0) >= 190, "ticks")
+  } with { overflow() => expect(false, "overflow"), divzero() => expect(false, "divzero") }
+})

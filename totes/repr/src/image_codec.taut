@@ -1,0 +1,555 @@
+// Image-local offsets and type numbers belong to ISA 3. The surrounding
+// fiber record identifies its locations independently through logical sites.
+import std::base
+import nir::model { NTy, NWidth, NQuant, NIndirect, NArmKind }
+import api::codec { Tok, read_tokens, render }
+import "types.taut" { Types, at, hash_at, lookup, classify_rows, load_descriptor, capture_types, add_capture_types }
+import "descriptor.taut" { Descriptor, Field, Variant, no_row }
+import "isa.taut" { Image, image, Operation, Body, Site, Slot, Local, Argument, CallSite, EffectSite, HandlerArm, HandlerTable, ResumeSite }
+
+effect invalid_image(): Never resume 0
+
+struct Writer { rev: List(Tok) }
+struct Reader { rest: List(Tok) }
+fn emit(w: &mut Writer, t: Tok): Unit { w.rev := Cons(t, w.rev) }
+fn number(w: &mut Writer, n: u64): Unit { emit(&mut w, TN(Nat::of_u64(n))) }
+fn string(w: &mut Writer, t: Text): Unit { emit(&mut w, TT(t)) }
+fn flag(w: &mut Writer, b: Bool): Unit { number(&mut w, if b { 1 } else { 0 }) }
+fn next(r: &mut Reader): Tok ! {invalid_image} {
+  match r.rest { Nil => perform invalid_image(), Cons(t, more) => { r.rest := more; t } }
+}
+fn read_number(r: &mut Reader): u64 ! {invalid_image} {
+  match next(&mut r) { TN(n) => U64::of_nat(n), _ => perform invalid_image() }
+}
+fn read_string(r: &mut Reader): Text ! {invalid_image} {
+  match next(&mut r) { TT(s) => s, _ => perform invalid_image() }
+}
+fn read_flag(r: &mut Reader): Bool ! {invalid_image} {
+  match read_number(&mut r) { 0 => false, 1 => true, other => perform invalid_image() }
+}
+fn width(w: NWidth): u64 {
+  match w { NW8 => 0, NW16 => 1, NW32 => 2, NW64 => 3, NU8 => 4, NU16 => 5, NU32 => 6, NU64 => 7, NHost => 8, NNat => 9 }
+}
+fn read_width(r: &mut Reader): NWidth ! {invalid_image} {
+  match read_number(&mut r) { 0 => NW8, 1 => NW16, 2 => NW32, 3 => NW64, 4 => NU8, 5 => NU16, 6 => NU32, 7 => NU64, 8 => NHost, 9 => NNat, other => perform invalid_image() }
+}
+mutual {
+  fn write_type(w: &mut Writer, t: NTy): Unit ! {div, invalid_image} {
+    match t {
+      NInt(i) => { number(&mut w, 0); number(&mut w, width(i)) }
+      NUnit => number(&mut w, 1)
+      NNever => number(&mut w, 2)
+      NText => number(&mut w, 3)
+      NBool => number(&mut w, 4)
+      NFloat => number(&mut w, 5)
+      NVec(x) => { number(&mut w, 6); write_type(&mut w, x) }
+      NPair(a, b) => { number(&mut w, 7); write_type(&mut w, a); write_type(&mut w, b) }
+      NOption(x) => { number(&mut w, 8); write_type(&mut w, x) }
+      NResult(a, b) => { number(&mut w, 9); write_type(&mut w, a); write_type(&mut w, b) }
+      NRef(x) => { number(&mut w, 10); write_type(&mut w, x) }
+      NRefMut(x) => { number(&mut w, 11); write_type(&mut w, x) }
+      NData(n, args) => { number(&mut w, 12); string(&mut w, n); write_types(&mut w, args) }
+      NStd(n, args) => { number(&mut w, 13); string(&mut w, n); write_types(&mut w, args) }
+      NFn(ps, ret, kind, tier) => {
+        number(&mut w, 14); write_types(&mut w, ps); write_type(&mut w, ret); string(&mut w, kind); string(&mut w, tier)
+      }
+      NFloat32 => number(&mut w, 15)
+      NBuf => number(&mut w, 16)
+      NShown => number(&mut w, 17)
+      NArray(t) => { number(&mut w, 18); write_type(&mut w, t) }
+      NSlice(t) => { number(&mut w, 19); write_type(&mut w, t) }
+      NInfo(t) => { number(&mut w, 20); write_type(&mut w, t) }
+      NBudgetAnswer(t) => { number(&mut w, 21); write_type(&mut w, t) }
+      NSharedVar(b, t) => { number(&mut w, 22); flag(&mut w, b); write_type(&mut w, t) }
+      NUnion(i) => { number(&mut w, 23); emit(&mut w, TN(i)) }
+      NParam(s) => { number(&mut w, 24); string(&mut w, s) }
+    }
+  }
+  fn write_types(w: &mut Writer, xs: List(NTy)): Unit ! {div, invalid_image} {
+    match xs { Nil => flag(&mut w, false), Cons(x, rest) => { flag(&mut w, true); write_type(&mut w, x); write_types(&mut w, rest) } }
+  }
+}
+mutual {
+  fn read_type(r: &mut Reader): NTy ! {div, invalid_image} {
+    match read_number(&mut r) {
+      0 => NInt(read_width(&mut r))
+      1 => NUnit
+      2 => NNever
+      3 => NText
+      4 => NBool
+      5 => NFloat
+      6 => NVec(read_type(&mut r))
+      7 => { let a := read_type(&mut r); NPair(a, read_type(&mut r)) }
+      8 => NOption(read_type(&mut r))
+      9 => { let a := read_type(&mut r); NResult(a, read_type(&mut r)) }
+      10 => NRef(read_type(&mut r))
+      11 => NRefMut(read_type(&mut r))
+      12 => { let name := read_string(&mut r); NData(name, read_types(&mut r)) }
+      13 => { let name := read_string(&mut r); NStd(name, read_types(&mut r)) }
+      14 => {
+        let ps := read_types(&mut r)
+        let ret := read_type(&mut r)
+        let kind := read_string(&mut r)
+        NFn(ps, ret, kind, read_string(&mut r))
+      }
+      15 => NFloat32
+      16 => NBuf
+      17 => NShown
+      18 => NArray(read_type(&mut r))
+      19 => NSlice(read_type(&mut r))
+      20 => NInfo(read_type(&mut r))
+      21 => NBudgetAnswer(read_type(&mut r))
+      22 => { let b := read_flag(&mut r); NSharedVar(b, read_type(&mut r)) }
+      23 => match next(&mut r) { TN(i) => NUnion(i), _ => perform invalid_image() }
+      24 => NParam(read_string(&mut r))
+      other => perform invalid_image()
+    }
+  }
+  fn read_types(r: &mut Reader): List(NTy) ! {div, invalid_image} {
+    if read_flag(&mut r) { let t := read_type(&mut r); Cons(t, read_types(&mut r)) } else { Nil }
+  }
+}
+
+fn write_fields(w: &mut Writer, fs: List(Field)): Unit ! {div, invalid_image} {
+  match fs {
+    Nil => flag(&mut w, false)
+    Cons(f, rest) => {
+      flag(&mut w, true)
+      match f.label { None => flag(&mut w, false), Some(s) => { flag(&mut w, true); string(&mut w, s) } }
+      number(&mut w, f.offset)
+      number(&mut w, match f.storage { NDirect => 0, NShared => 1, NUnique => 2 })
+      write_type(&mut w, f.ty)
+      write_fields(&mut w, rest)
+    }
+  }
+}
+fn read_fields(r: &mut Reader): List(Field) ! {div, invalid_image} {
+  if read_flag(&mut r) {
+    let label := if read_flag(&mut r) { Some(read_string(&mut r)) } else { None }
+    let offset := read_number(&mut r)
+    let storage := match read_number(&mut r) { 0 => NDirect, 1 => NShared, 2 => NUnique, other => perform invalid_image() }
+    let f := Field { label: label, offset: offset, storage: storage, ty: read_type(&mut r), row: no_row() }
+    Cons(f, read_fields(&mut r))
+  } else { Nil }
+}
+fn write_variants(w: &mut Writer, vs: List(Variant)): Unit ! {div, invalid_image} {
+  match vs { Nil => flag(&mut w, false), Cons(v, rest) => {
+    flag(&mut w, true); string(&mut w, v.name); write_fields(&mut w, v.fields); write_variants(&mut w, rest)
+  } }
+}
+fn read_variants(r: &mut Reader): List(Variant) ! {div, invalid_image} {
+  if read_flag(&mut r) {
+    let name := read_string(&mut r)
+    let v := Variant { name: name, fields: read_fields(&mut r) }
+    Cons(v, read_variants(&mut r))
+  } else { Nil }
+}
+
+fn write_descriptors(w: &mut Writer, ts: &Types): Unit ! {div, overflow, invalid_image} {
+  var i: u64 := 0
+  var more := true
+  while more {
+    match #(at(&ts, i), hash_at(&ts, i)) {
+      #(Some(d), Some(hash)) => {
+        flag(&mut w, true); write_type(&mut w, d.ty); number(&mut w, d.words); string(&mut w, hash)
+        write_variants(&mut w, d.variants)
+        i := i + 1
+      }
+      _ => { flag(&mut w, false); more := false }
+    }
+  }
+  i := 0
+  more := true
+  while more {
+    match capture_types(&ts, i) {
+      Some(xs) => { flag(&mut w, true); write_types(&mut w, xs); i := i + 1 }
+      None => { flag(&mut w, false); more := false }
+    }
+  }
+}
+fn read_descriptors(r: &mut Reader, ts: &mut Types): Unit ! {div, overflow, invalid_image} {
+  while read_flag(&mut r) {
+    let ty := read_type(&mut r)
+    let words := read_number(&mut r)
+    let hash := read_string(&mut r)
+    let d := Descriptor { ty: ty, plain_row: false, words: words, variants: read_variants(&mut r), id: no_row() }
+    if not(load_descriptor(&mut ts, d, hash)) { perform invalid_image() }
+  }
+  classify_rows(&mut ts, 0)
+  while read_flag(&mut r) { add_capture_types(&mut ts, read_types(&mut r)) }
+}
+
+fn write_slot(w: &mut Writer, ts: &Types, s: Slot): Unit ! {div, overflow, invalid_image} {
+  number(&mut w, s.offset)
+  match lookup(&ts, s.ty) { Some(id) => number(&mut w, id), None => perform invalid_image() }
+}
+fn read_slot(r: &mut Reader, ts: &Types): Slot ! {invalid_image} {
+  let offset := read_number(&mut r)
+  match at(&ts, read_number(&mut r)) {
+    Some(d) => Slot { offset: offset, width: d.words, ty: d.ty }
+    None => perform invalid_image()
+  }
+}
+
+fn quantity(q: NQuant): u64 {
+  match q { NQZero => 0, NQOne => 1, NQMany => 2, NQAtMostOne => 3, NQDirect => 4 }
+}
+fn read_quantity(r: &mut Reader): NQuant ! {invalid_image} {
+  match read_number(&mut r) { 0 => NQZero, 1 => NQOne, 2 => NQMany, 3 => NQAtMostOne, 4 => NQDirect, other => perform invalid_image() }
+}
+fn write_local(w: &mut Writer, ts: &Types, l: Local): Unit ! {div, overflow, invalid_image} {
+  match l.name { Some(n) => { emit(&mut w, TK("local-name")); number(&mut w, n) }, None => {} }
+  emit(&mut w, TN(l.id)); write_slot(&mut w, &ts, l.slot)
+}
+fn read_local(r: &mut Reader, ts: &Types): Local ! {invalid_image} {
+  let name := match r.rest { Cons(TK("local-name"), tail) => { r.rest := tail; Some(read_number(&mut r)) }, _ => None }
+  let id := Nat::of_u64(read_number(&mut r))
+  Local { name: name, id: id, slot: read_slot(&mut r, &ts) }
+}
+fn write_site(w: &mut Writer, ts: &Types, site: Site): Unit ! {div, overflow, invalid_image} {
+  number(&mut w, site.pc); write_locals(&mut w, &ts, site.bound)
+}
+fn read_site(r: &mut Reader, ts: &Types): Site ! {div, overflow, invalid_image} {
+  let pc := read_number(&mut r)
+  Site { pc: pc, bound: read_locals(&mut r, &ts) }
+}
+fn write_argument(w: &mut Writer, a: Argument): Unit { number(&mut w, a.src); number(&mut w, a.words) }
+fn read_argument(r: &mut Reader): Argument ! {invalid_image} {
+  let src := read_number(&mut r)
+  Argument { src: src, words: read_number(&mut r) }
+}
+fn write_arm(w: &mut Writer, ts: &Types, a: HandlerArm): Unit ! {div, overflow, invalid_image} {
+  number(&mut w, a.name)
+  number(&mut w, match a.kind { NArmDirect => 0, NArmAbort => 1, NArmSuspend => 2 })
+  number(&mut w, a.entry)
+  write_slots(&mut w, &ts, a.params)
+  match a.k { None => flag(&mut w, false), Some(id) => { flag(&mut w, true); emit(&mut w, TN(id)) } }
+}
+fn read_arm(r: &mut Reader, ts: &Types): HandlerArm ! {div, overflow, invalid_image} {
+  let name := read_number(&mut r)
+  let mode := match read_number(&mut r) { 0 => NArmDirect, 1 => NArmAbort, 2 => NArmSuspend, other => perform invalid_image() }
+  let entry := read_number(&mut r)
+  let params := read_slots(&mut r, &ts)
+  let k := if read_flag(&mut r) { Some(Nat::of_u64(read_number(&mut r))) } else { None }
+  HandlerArm { name: name, kind: mode, entry: entry, params: params, k: k }
+}
+
+fn write_slots(w: &mut Writer, ts: &Types, xs: List(Slot)): Unit ! {div, overflow, invalid_image} {
+  match xs {
+    Nil => flag(&mut w, false)
+    Cons(x, rest) => {
+      flag(&mut w, true)
+      write_slot(&mut w, &ts, x)
+      write_slots(&mut w, &ts, rest)
+    }
+  }
+}
+fn read_slots(r: &mut Reader, ts: &Types): List(Slot) ! {div, overflow, invalid_image} {
+  if read_flag(&mut r) {
+    let x := read_slot(&mut r, &ts)
+    Cons(x, read_slots(&mut r, &ts))
+  } else { Nil }
+}
+
+fn write_locals(w: &mut Writer, ts: &Types, xs: List(Local)): Unit ! {div, overflow, invalid_image} {
+  match xs {
+    Nil => flag(&mut w, false)
+    Cons(x, rest) => {
+      flag(&mut w, true)
+      write_local(&mut w, &ts, x)
+      write_locals(&mut w, &ts, rest)
+    }
+  }
+}
+fn read_locals(r: &mut Reader, ts: &Types): List(Local) ! {div, overflow, invalid_image} {
+  if read_flag(&mut r) {
+    let x := read_local(&mut r, &ts)
+    Cons(x, read_locals(&mut r, &ts))
+  } else { Nil }
+}
+
+fn write_sites(w: &mut Writer, ts: &Types, xs: List(Site)): Unit ! {div, overflow, invalid_image} {
+  match xs {
+    Nil => flag(&mut w, false)
+    Cons(x, rest) => {
+      flag(&mut w, true)
+      write_site(&mut w, &ts, x)
+      write_sites(&mut w, &ts, rest)
+    }
+  }
+}
+fn read_sites(r: &mut Reader, ts: &Types): List(Site) ! {div, overflow, invalid_image} {
+  if read_flag(&mut r) {
+    let x := read_site(&mut r, &ts)
+    Cons(x, read_sites(&mut r, &ts))
+  } else { Nil }
+}
+
+fn write_arguments(w: &mut Writer, xs: List(Argument)): Unit ! {div, overflow, invalid_image} {
+  match xs {
+    Nil => flag(&mut w, false)
+    Cons(x, rest) => {
+      flag(&mut w, true)
+      write_argument(&mut w, x)
+      write_arguments(&mut w, rest)
+    }
+  }
+}
+fn read_arguments(r: &mut Reader): List(Argument) ! {div, overflow, invalid_image} {
+  if read_flag(&mut r) {
+    let x := read_argument(&mut r)
+    Cons(x, read_arguments(&mut r))
+  } else { Nil }
+}
+
+fn write_arms(w: &mut Writer, ts: &Types, xs: List(HandlerArm)): Unit ! {div, overflow, invalid_image} {
+  match xs {
+    Nil => flag(&mut w, false)
+    Cons(x, rest) => {
+      flag(&mut w, true)
+      write_arm(&mut w, &ts, x)
+      write_arms(&mut w, &ts, rest)
+    }
+  }
+}
+fn read_arms(r: &mut Reader, ts: &Types): List(HandlerArm) ! {div, overflow, invalid_image} {
+  if read_flag(&mut r) {
+    let x := read_arm(&mut r, &ts)
+    Cons(x, read_arms(&mut r, &ts))
+  } else { Nil }
+}
+
+fn write_body(w: &mut Writer, ts: &Types, b: Body): Unit ! {div, overflow, invalid_image} {
+  number(&mut w, b.entry); number(&mut w, b.slots)
+  write_slots(&mut w, &ts, b.params); write_slot(&mut w, &ts, b.result)
+  write_sites(&mut w, &ts, b.sites)
+}
+fn read_body(r: &mut Reader, ts: &Types): Body ! {div, overflow, invalid_image} {
+  let entry := read_number(&mut r)
+  let words := read_number(&mut r)
+  let params := read_slots(&mut r, &ts)
+  let result := read_slot(&mut r, &ts)
+  Body { entry: entry, slots: words, params: params, result: result, sites: read_sites(&mut r, &ts) }
+}
+fn write_effect(w: &mut Writer, ts: &Types, e: EffectSite): Unit ! {div, overflow, invalid_image} {
+  match e.type_args { Nil => {}, _ => { emit(&mut w, TK("type-args")); write_types(&mut w, e.type_args) } }
+  number(&mut w, e.name); write_slots(&mut w, &ts, e.args)
+  write_slot(&mut w, &ts, e.result); number(&mut w, quantity(e.quantity))
+}
+fn read_effect(r: &mut Reader, ts: &Types): EffectSite ! {div, overflow, invalid_image} {
+  let type_args := match r.rest { Cons(TK("type-args"), tail) => { r.rest := tail; read_types(&mut r) }, _ => Nil }
+  let name := read_number(&mut r)
+  let args := read_slots(&mut r, &ts)
+  let result := read_slot(&mut r, &ts)
+  EffectSite { type_args: type_args, name: name, args: args, result: result, quantity: read_quantity(&mut r) }
+}
+fn write_handler(w: &mut Writer, ts: &Types, table: HandlerTable): Unit ! {div, overflow, invalid_image} {
+  write_arms(&mut w, &ts, table.arms); write_slot(&mut w, &ts, table.result); number(&mut w, table.join)
+}
+fn read_handler(r: &mut Reader, ts: &Types): HandlerTable ! {div, overflow, invalid_image} {
+  let arms := read_arms(&mut r, &ts)
+  let result := read_slot(&mut r, &ts)
+  HandlerTable { arms: arms, result: result, join: read_number(&mut r) }
+}
+fn write_resume(w: &mut Writer, ts: &Types, s: ResumeSite): Unit ! {div, overflow, invalid_image} {
+  emit(&mut w, TN(s.k)); write_slot(&mut w, &ts, s.argument); write_slot(&mut w, &ts, s.result)
+}
+fn read_resume(r: &mut Reader, ts: &Types): ResumeSite ! {div, overflow, invalid_image} {
+  let k := Nat::of_u64(read_number(&mut r))
+  let a := read_slot(&mut r, &ts)
+  ResumeSite { k: k, argument: a, result: read_slot(&mut r, &ts) }
+}
+fn write_call(w: &mut Writer, c: CallSite): Unit ! {div, overflow, invalid_image} {
+  match c.host { Some(id) => { emit(&mut w, TK("host")); number(&mut w, id) }, None => {} }
+  flag(&mut w, c.independent); write_arguments(&mut w, c.args)
+}
+fn read_call(r: &mut Reader): CallSite ! {div, overflow, invalid_image} {
+  let host := match r.rest { Cons(TK("host"), tail) => { r.rest := tail; Some(read_number(&mut r)) }, _ => None }
+  let independent := read_flag(&mut r)
+  CallSite { independent: independent, args: read_arguments(&mut r), host: host }
+}
+
+pub fn encode_image(img: &Image): Result(Text, Text) ! {div, overflow} {
+  handle {
+    var w := Writer { rev: [TN(Nat::of_u64(img.version)), TK("thirsty-isa")] }
+    write_descriptors(&mut w, &img.types)
+    number(&mut w, Vec::len(&img.code))
+    var i: u64 := 0
+    while i < Vec::len(&img.code) {
+      match Vec::get(&img.code, i) { Some(x) => number(&mut w, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.texts))
+    i := 0
+    while i < Vec::len(&img.texts) {
+      match Vec::get(&img.texts, i) { Some(x) => string(&mut w, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.literals))
+    i := 0
+    while i < Vec::len(&img.literals) {
+      match Vec::get(&img.literals, i) { Some(x) => string(&mut w, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    emit(&mut w, TK("declarations"))
+    number(&mut w, Vec::len(&img.declarations))
+    i := 0
+    while i < Vec::len(&img.declarations) {
+      match Vec::get(&img.declarations, i) {
+        None => perform invalid_image()
+        Some(o) => {
+          emit(&mut w, TN(o.id)); number(&mut w, o.name); number(&mut w, quantity(o.quantity))
+          write_types(&mut w, o.args); write_type(&mut w, o.result)
+        }
+      }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.raises))
+    i := 0
+    while i < Vec::len(&img.raises) {
+      match Vec::get(&img.raises, i) { Some(id) => number(&mut w, id), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.names))
+    i := 0
+    while i < Vec::len(&img.names) {
+      match Vec::get(&img.names, i) {
+        Some(Some(n)) => { flag(&mut w, true); number(&mut w, n) }
+        Some(None) => flag(&mut w, false)
+        None => perform invalid_image()
+      }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.bodies))
+    i := 0
+    while i < Vec::len(&img.bodies) {
+      match Vec::get(&img.bodies, i) { Some(x) => write_body(&mut w, &img.types, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.effects))
+    i := 0
+    while i < Vec::len(&img.effects) {
+      match Vec::get(&img.effects, i) { Some(x) => write_effect(&mut w, &img.types, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.handlers))
+    i := 0
+    while i < Vec::len(&img.handlers) {
+      match Vec::get(&img.handlers, i) { Some(x) => write_handler(&mut w, &img.types, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.resumes))
+    i := 0
+    while i < Vec::len(&img.resumes) {
+      match Vec::get(&img.resumes, i) { Some(x) => write_resume(&mut w, &img.types, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.calls))
+    i := 0
+    while i < Vec::len(&img.calls) {
+      match Vec::get(&img.calls, i) { Some(x) => write_call(&mut w, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    number(&mut w, Vec::len(&img.captures))
+    i := 0
+    while i < Vec::len(&img.captures) {
+      match Vec::get(&img.captures, i) { Some(x) => write_arguments(&mut w, x), None => perform invalid_image() }
+      i := i + 1
+    }
+    Ok(render(&List::reverse(w.rev)))
+  } with { invalid_image() => Err("invalid ISA 3 image") }
+}
+
+pub fn decode_image(text: Text): Result(Image, Text) ! {div, overflow} {
+  handle {
+    var r := Reader { rest: match read_tokens(text) { Some(ts) => ts, None => perform invalid_image() } }
+    match next(&mut r) { TK("thirsty-isa") => {}, _ => perform invalid_image() }
+    if read_number(&mut r) != 3 { perform invalid_image() }
+    var img := image()
+    read_descriptors(&mut r, &mut img.types)
+    var left := read_number(&mut r)
+    while left > 0 {
+      let value := read_number(&mut r)
+      Vec::push(&mut img.code, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_string(&mut r)
+      Vec::push(&mut img.texts, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_string(&mut r)
+      Vec::push(&mut img.literals, value)
+      left := left - 1
+    }
+    match next(&mut r) { TK("declarations") => {}, _ => perform invalid_image() }
+    left := read_number(&mut r)
+    while left > 0 {
+      let id := match next(&mut r) { TN(n) => n, _ => perform invalid_image() }
+      let name := read_number(&mut r)
+      if name >= Vec::len(&img.texts) { perform invalid_image() }
+      let q := read_quantity(&mut r)
+      let args := read_types(&mut r)
+      let ret := read_type(&mut r)
+      Vec::push(&mut img.declarations, Operation { id: id, name: name, quantity: q, args: args, result: ret })
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let id := read_number(&mut r)
+      Vec::push(&mut img.raises, id)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let name := if read_flag(&mut r) {
+        let n := read_number(&mut r)
+        if n >= Vec::len(&img.texts) { perform invalid_image() }
+        Some(n)
+      } else { None }
+      Vec::push(&mut img.names, name)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    if left != Vec::len(&img.names) { perform invalid_image() }
+    while left > 0 {
+      let value := read_body(&mut r, &img.types)
+      Vec::push(&mut img.bodies, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_effect(&mut r, &img.types)
+      Vec::push(&mut img.effects, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_handler(&mut r, &img.types)
+      Vec::push(&mut img.handlers, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_resume(&mut r, &img.types)
+      Vec::push(&mut img.resumes, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_call(&mut r)
+      Vec::push(&mut img.calls, value)
+      left := left - 1
+    }
+    left := read_number(&mut r)
+    while left > 0 {
+      let value := read_arguments(&mut r)
+      Vec::push(&mut img.captures, value)
+      left := left - 1
+    }
+    match r.rest { Nil => Ok(img), _ => Err("trailing ISA 3 data") }
+  } with { invalid_image() => Err("invalid ISA 3 image") }
+}

@@ -1,0 +1,292 @@
+import "../src/types.taut" { HostFunction, lookup, hash_at }
+import nir::model { NTy }
+import "nested_each_nir.taut" { nested_each_nir }
+import "../src/pages.taut" { Heap, heap }
+import "../src/pool.taut" { Pool, store_pool }
+import "../src/host.taut" { activate_generation, install_generation_keeping, generation_image, host_with_functions, save_generation, load_generation, Host, copy_ticket, release_ticket, save_ticket, load_ticket, Entry, host_new, install_generation, host_retain, host_generations }
+import "drive.taut" { Stop, Val, drive_registered, drive_resume, ticket_with_wake, wake_ticket }
+
+perform test("registered calls use new code while parked calls pin the preceding generation", () => {
+  let old := "op 0 wait(i64): i64 resume ω\nfn magic@0(n#0: i64): i64 S = { let x#1 := perform wait(n#0) resume ω: i64; add<i64>(x#1, 2i64) }"
+  let next := "fn magic@1(n#0: i64): i64 S = add<i64>(n#0, 10i64)"
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match install_generation(&mut host, old, [Entry { registration: "fire::magic", function: 0 }]) {
+      Err(_) => false
+      Ok(g) => match drive_registered(&mut h, &mut p, &mut host, "fire::magic", [VInt(3)], 8) {
+        Waiting(3, k) => {
+          let published := install_generation(&mut host, next, [Entry { registration: "fire::magic", function: 1 }])
+          let invalid := install_generation(&mut host, next, [Entry { registration: "fire::magic", function: 9 }])
+          host_retain(&mut h, &mut p, &mut host, [k.generation])
+          let kept := host_generations(&host) == 2
+          let active := drive_registered(&mut h, &mut p, &mut host, "fire::magic", [VInt(3)], 8)
+          let previous := drive_resume(&mut h, &mut p, &mut host, k, VInt(3))
+          host_retain(&mut h, &mut p, &mut host, Nil)
+          let gone := drive_resume(&mut h, &mut p, &mut host, k, VInt(3))
+          kept && host_generations(&host) == 1 && h.used == 0 && match #(published, invalid, active, previous, gone) {
+            #(Ok(_), Err(_), Finished(VInt(13)), Finished(VInt(5)), Failed("missing continuation code")) => true
+            _ => false
+          }
+        }
+        _ => false
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "invalid registration is atomic and retirement releases old code")
+})
+
+perform test("typed host operations retain order and reject nonpositive wait durations", () => {
+  let src := "op 0 emit(Text, i64): i64 resume 1\nop 1 wait(i64): i64 resume ω\nfn sample@2(): i64 M = { let answer#0 := perform emit(\"first\", 7i64) resume 1: i64; perform wait(answer#0) resume ω: i64 }"
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match install_generation(&mut host, src, [Entry { registration: "sample", function: 2 }]) {
+      Err(_) => false
+      Ok(_) => match drive_registered(&mut h, &mut p, &mut host, "sample", Nil, 2) {
+        NeedHost("emit", Cons(VText("first"), Cons(VInt(7), Nil)), ticket) => {
+          let stop := drive_resume(&mut h, &mut p, &mut host, ticket, VInt(0))
+          let twice := drive_resume(&mut h, &mut p, &mut host, ticket, VInt(1))
+          match #(stop, twice) { #(Failed("wait requires a positive duration"), HostTrap("resume")) => true, _ => false }
+        }
+        _ => false
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "operation name, arguments, duration and one-shot diagnostics")
+})
+
+fn host_pair(src: Text, id: Text, n: i64, second: i64): Bool ! {div, overflow, divzero} {
+  var h := heap(true)
+  var p := store_pool()
+  var host := host_new()
+  match install_generation(&mut host, src, [Entry { registration: id, function: 0 }]) {
+    Err(_) => false
+    Ok(_) => {
+      let stopped := drive_registered(&mut h, &mut p, &mut host, id, [VInt(n)], 4)
+      match stopped {
+        Waiting(_, ticket) => {
+          let a := drive_resume(&mut h, &mut p, &mut host, ticket, VInt(7))
+          let b := drive_resume(&mut h, &mut p, &mut host, ticket, VInt(second))
+          match #(a, b) { #(Finished(VInt(7)), Finished(VInt(v))) => v == second, _ => false }
+        }
+        NeedHost("once", Cons(VInt(1), Nil), ticket) => {
+          let a := drive_resume(&mut h, &mut p, &mut host, ticket, VInt(9))
+          let b := drive_resume(&mut h, &mut p, &mut host, ticket, VInt(second))
+          match #(a, b) { #(Finished(VInt(9)), HostTrap("resume")) => true, _ => false }
+        }
+        _ => false
+      }
+    }
+  }
+}
+perform test("a many-shot wait is resumed twice", () => {
+  let src := "op 0 wait(i64): i64 resume ω\nfn park@0(n#0: i64): i64 S = perform wait(n#0) resume ω: i64"
+  let ok := handle { host_pair(src, "park", 1, 8) } with { overflow() => false, divzero() => false }
+  expect(ok, "yields 7 and then 8")
+})
+perform test("the second at-most-once resume traps", () => {
+  let src := "op 0 once(i64): i64 resume <=1\nfn f@0(n#0: i64): i64 S = perform once(n#0) resume <=1: i64"
+  let ok := handle { host_pair(src, "once", 1, 9) } with { overflow() => false, divzero() => false }
+  expect(ok, "yields 9 and then traps with resume")
+})
+perform test("a wait in a callee resumes into its caller", () => {
+  let src := "op 0 wait(i64): i64 resume ω\nfn main@0(a#0: i64): i64 S = inc@1(a#0) tier S: i64\nfn inc@1(a#0: i64): i64 S = perform wait(a#0) resume ω: i64"
+  let ok := handle { host_pair(src, "main", 4, 8) } with { overflow() => false, divzero() => false }
+  expect(ok, "yields 7")
+})
+
+perform test("an unhandled zero-shot operation has no host continuation", () => {
+  let src := "op 0 ping(i64): i64 resume 0\nfn f@0(n#0: i64): i64 S = perform ping(n#0) resume 0: i64"
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match install_generation(&mut host, src, [Entry { registration: "ping", function: 0 }]) {
+      Err(_) => false
+      Ok(_) => match drive_registered(&mut h, &mut p, &mut host, "ping", [VInt(1)], 4) {
+        Failed("no continuation") => true
+        _ => false
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "the host reports no continuation")
+})
+
+perform test("wait rejects a borrow into a List box before publishing a ticket", () => {
+  let source := "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\n\nop 2 probe::list::wait(i64): Unit resume ω\nfn entry@1(): i64 M = {\n  let xs#1 := {\n    let anf#7 := List::Nil: List(i64);\n    let anf#8 := List::Cons(2i64, move anf#7): List(i64);\n    List::Cons(1i64, move anf#8): List(i64)\n  };\n  {\n    let dropped_after#4294967295 := read@2(&xs#1) tier M unwind {\n      builtin drop(move xs#1): Unit;\n    }: i64;\n    builtin drop(move xs#1): Unit;\n    move dropped_after#4294967295\n  }\n}\n\nfn read@2(ref xs#2: &List(i64)): i64 M = match by_ref &xs#2 {\n  List::Nil => 0i64,\n  List::Cons(ref first#3: &i64, ref rest#4: &List(i64)) => {\n    let anf#9 := match by_ref &rest#4 {\n      List::Nil => (first#3: &i64),\n      List::Cons(ref second#5: &i64, ref tail#6: &List(i64)) => {\n        perform probe::list::wait(3i64) resume ω instance(i64) -> Unit legacy: Unit;\n        (second#5: &i64)\n      },\n    };\n    copy deref(move anf#9): i64\n  },\n}\n\n"
+  let result := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match install_generation(&mut host, source, [Entry { registration: "game::count", function: 1 }]) {
+      Err(e) => e
+      Ok(_) => match drive_registered(&mut h, &mut p, &mut host, "game::count", Nil, 8) {
+        Failed(e) => e, _ => "published an invalid continuation"
+      }
+    }
+  } with { overflow() => "overflow", divzero() => "division by zero" }
+  expect(result == "game::count: tail: box の中や Vec の要素を指す借用は、止まる fiber に持てない", result)
+})
+
+perform test("fork and reload a borrowed closure reached through a fnref argument", () => {
+  let source := "op 2 ask(): i64 resume ω\nfn entry@1(): i64 M = {\n  let n#1 := 5i64;\n  {\n    let temporary#4294967295 := closure borrowed(x#2: i64) -> i64 as fn(i64) -> i64 copy A => add<i64>(copy n#1, copy x#2);\n    {\n      let dropped_after#4294967294 := apply@2(&temporary#4294967295) tier M unwind {\n        builtin drop(move temporary#4294967295): Unit;\n      }: i64;\n      builtin drop(move temporary#4294967295): Unit;\n      move dropped_after#4294967294\n    }\n  }\n}\n\nfn apply@2(fnref f#3: &fn(i64) -> i64 shared A): i64 M = {\n  let reply#4 := perform ask() resume ω instance() -> i64 legacy: i64;\n  f#3(copy reply#4) tier A: i64\n}\n\n"
+  let result := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match install_generation(&mut host, source, [Entry { registration: "apply", function: 1 }]) {
+      Err(e) => Err(e)
+      Ok(gen) => match drive_registered(&mut h, &mut p, &mut host, "apply", Nil, 8) {
+        Failed(e) => Err(e)
+        NeedHost(_, _, ticket) => match copy_ticket(&mut h, &mut p, &mut host, ticket) {
+          Err(e) => Err(e)
+          Ok(branch) => {
+            let released := release_ticket(&mut h, &mut p, &mut host, ticket)
+            match ticket_with_wake(&mut h, &mut p, &mut host, branch, VInt(7)) {
+              Err(e) => Err(e)
+              Ok(ready) => match save_ticket(&mut h, &mut host, ready) {
+                Err(e) => Err(e)
+                Ok(file) => {
+                  let dropped := release_ticket(&mut h, &mut p, &mut host, ready)
+                  match load_ticket(&mut h, &mut p, &mut host, gen, file) {
+                    Err(e) => Err(e)
+                    Ok(restored) => {
+                      let first := wake_ticket(&mut h, &mut p, &mut host, restored)
+                      let second := wake_ticket(&mut h, &mut p, &mut host, restored)
+                      match #(first, second) {
+                        #(Finished(VInt(12)), Finished(VInt(12))) => Ok(())
+                        #(Failed(e), _) => Err(e)
+                        _ => Err("incorrect resumed closure")
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        _ => Err("expected suspended apply")
+      }
+    }
+  } with { overflow() => Err("overflow"), divzero() => Err("division by zero") }
+  match result { Ok(_) => expect(true, "relocated twice"), Err(e) => expect(false, e) }
+})
+
+fn nested_visits(h: &mut Heap, p: &mut Pool, host: &mut Host, state: Stop, order: List(i64)): Result(Unit, Text) ! {div, overflow, divzero} {
+  match #(state, order) {
+    #(Finished(VUnit), Nil) => Ok(())
+    #(Failed(e), _) => Err(e)
+    #(NeedHost(op, Cons(VInt(actual), Nil), visit), Cons(expected, rest)) => {
+      if op != "visit" || actual != expected { Err(concat("unexpected visit: ", op)) } else {
+        match drive_resume(&mut h, &mut p, &mut host, visit, VUnit) {
+          Waiting(3, wait) => match ticket_with_wake(&mut h, &mut p, &mut host, wait, VUnit) {
+            Err(e) => Err(e)
+            Ok(ready) => match save_ticket(&mut h, &mut host, ready) {
+              Err(e) => Err(e)
+              Ok(file) => if release_ticket(&mut h, &mut p, &mut host, ready) {
+                match load_ticket(&mut h, &mut p, &mut host, ready.generation, file) {
+                  Err(e) => Err(e)
+                  Ok(k) => {
+                    let next := wake_ticket(&mut h, &mut p, &mut host, k)
+                    nested_visits(&mut h, &mut p, &mut host, next, rest)
+                  }
+                }
+              } else { Err("release before reload") }
+            }
+          }
+          Failed(e) => Err(e)
+          _ => Err("expected wait(3)")
+        }
+      }
+    }
+    _ => Err("unexpected end or extra visit")
+  }
+}
+
+perform test("nested each keeps iteration order across four wait saves", () => {
+  let source := nested_each_nir()
+  let result := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match install_generation(&mut host, source, [Entry { registration: "each", function: 1 }]) {
+      Err(e) => Err(e)
+      Ok(_) => {
+        let first := drive_registered(&mut h, &mut p, &mut host, "each", Nil, 40)
+        nested_visits(&mut h, &mut p, &mut host, first, [13, 14, 23, 24])
+      }
+    }
+  } with { overflow() => Err("overflow"), divzero() => Err("division by zero") }
+  match result { Ok(_) => expect(true, "completed both loops"), Err(e) => expect(false, e) }
+})
+
+perform test("both installed and restored generations validate the receiving host registry", () => {
+  let ok := handle {
+    let f := HostFunction { name: "rows", captures: [NText,NStd("$type",Nil)], saveable: true }
+    let src := "fn one@0(): i64 S = 1i64"
+    var good := host_with_functions([f])
+    var bad := host_with_functions([f,f])
+    match install_generation(&mut good, src, Nil) {
+      Err(_) => false
+      Ok(id) => match save_generation(&good,id) {
+        Err(_) => false
+        Ok(saved) => match #(install_generation(&mut bad,src,Nil),load_generation(&mut bad,saved),load_generation(&mut good,saved)) {
+          #(Err(a),Err(b),Ok(_)) => a == b && host_generations(&bad) == 0 && host_generations(&good) == 2
+          _ => false
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok,"the registry is checked before publishing either generation")
+})
+
+perform test("a refused generation gives its place back, and a replacing one keeps the types the worlds store", () => {
+  let first := "fn one@0(): i64 S = 1i64\nfn name@1(n#0: i64): Text S = builtin Text::of_i64(n#0): Text"
+  let next := "fn one@1(): i64 S = 2i64"
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    let gone := NText
+    match install_generation(&mut host, first, [Entry { registration: "one", function: 0 }]) {
+      Err(_) => false
+      Ok(old) => {
+        let described_first := match generation_image(&host, old) { Some(img) => lookup(&img.types, gone) != None, None => false }
+        // Installed without keeping: the new image does not describe the type.
+        match install_generation(&mut host, next, [Entry { registration: "one", function: 1 }]) {
+          Err(_) => false
+          Ok(plain) => {
+            let lacking := match generation_image(&host, plain) { Some(img) => lookup(&img.types, gone) == None, None => false }
+            let active := drive_registered(&mut h, &mut p, &mut host, "one", Nil, 8)
+            // The host refuses it: the generation before is in use again and the refused one is given up.
+            let back := activate_generation(&mut host, old)
+            host_retain(&mut h, &mut p, &mut host, Nil)
+            let again := drive_registered(&mut h, &mut p, &mut host, "one", Nil, 8)
+            let missing := activate_generation(&mut host, plain)
+            match install_generation_keeping(&mut host, next, [Entry { registration: "one", function: 1 }], old, [gone, NData("Never", Nil)]) {
+              Err(_) => false
+              Ok(kept) => {
+                let same := match #(generation_image(&host, old), generation_image(&host, kept)) {
+                  #(Some(a), Some(b)) => match #(lookup(&a.types, gone), lookup(&b.types, gone)) {
+                    #(Some(i), Some(j)) => hash_at(&a.types, i) == hash_at(&b.types, j) && lookup(&b.types, NData("Never", Nil)) == None
+                    _ => false
+                  }
+                  _ => false
+                }
+                let newest := drive_registered(&mut h, &mut p, &mut host, "one", Nil, 8)
+                described_first && lacking && back && not(missing) && same && host_generations(&host) == 2 && h.used == 0 && match #(active, again, newest) {
+                  #(Finished(VInt(2)), Finished(VInt(1)), Finished(VInt(2))) => true
+                  _ => false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "activation follows the host's decision and kept types keep their shape")
+})

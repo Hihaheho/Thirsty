@@ -1,0 +1,76 @@
+// The root suite: one file, so that `tauto test tests` elaborates the engine
+// once (per run of a file, twice: to list the tests and to run them) instead
+// of once per file of tests, and the Rust backend builds one crate. Each file
+// of `cases/` keeps its tests and gives them as `<file>_tests()`; a test is
+// named `all.taut::<file>.taut::<name>`. Run from thirsty/ (see
+// docs/users-guide/running.md 「テスト」).
+import "../cases/cache.taut" { cache_tests }
+import "../cases/before.taut" { before_tests }
+import "../cases/cellsfire.taut" { cellsfire_tests }
+import "../cases/dice.taut" { dice_tests }
+import "../cases/events.taut" { events_tests }
+import "../cases/frames.taut" { frames_tests }
+import "../cases/get.taut" { get_tests }
+import "../cases/rowforms.taut" { rowforms_tests }
+import "../cases/install.taut" { install_tests }
+import "../cases/lookup.taut" { lookup_tests }
+import "../cases/macros.taut" { macros_tests }
+import "../cases/namespaces.taut" { namespaces_tests }
+import "../cases/paused.taut" { paused_tests }
+import "../cases/persist.taut" { persist_tests }
+import "../cases/placing.taut" { placing_tests }
+import "../cases/play.taut" { play_tests }
+import "../cases/potions.taut" { potions_tests }
+import "../cases/project.taut" { project_tests }
+import "../cases/registration.taut" { registration_tests }
+import "../cases/reload.taut" { reload_tests }
+import "../cases/reloading.taut" { reloading_tests }
+import "../cases/reset.taut" { reset_tests }
+import "../cases/roundtrip.taut" { roundtrip_tests }
+import "../cases/rowspec.taut" { rowspec_tests }
+import "../cases/runs.taut" { runs_tests }
+import "../cases/sharing.taut" { sharing_tests }
+import "../cases/spawning.taut" { spawning_tests }
+import "../cases/storable.taut" { storable_tests }
+import "../cases/sync.taut" { sync_tests }
+import "../cases/ticks.taut" { ticks_tests }
+import "../cases/trace.taut" { trace_tests }
+import "../cases/values.taut" { values_tests }
+import "../cases/worlds.taut" { worlds_tests }
+
+cache_tests()
+before_tests()
+cellsfire_tests()
+dice_tests()
+events_tests()
+frames_tests()
+get_tests()
+rowforms_tests()
+install_tests()
+lookup_tests()
+macros_tests()
+namespaces_tests()
+paused_tests()
+persist_tests()
+placing_tests()
+play_tests()
+potions_tests()
+project_tests()
+registration_tests()
+reload_tests()
+reloading_tests()
+reset_tests()
+roundtrip_tests()
+rowspec_tests()
+runs_tests()
+sharing_tests()
+spawning_tests()
+storable_tests()
+sync_tests()
+ticks_tests()
+trace_tests()
+values_tests()
+worlds_tests()
+
+// `tauto test` runs a file only when its own text performs `test`.
+perform test("the cases of cases/ are performed above", () => { expect(true, "") })

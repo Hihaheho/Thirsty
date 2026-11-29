@@ -1,0 +1,162 @@
+// Paused worlds, entities that name their world, and a namespace active from
+// the start (cases/paused.taut).
+//
+// - main: `count` counts its ticks (Ticks) and, at its third tick, resumes
+//   the nap world with `resume_world`.
+// - nap (`sleeper::nap`): declared `paused`. Its namespaces are doze (the
+//   primary), dream (declared `active`) and idle (inactive). `stir` counts
+//   the nap world's own steps per namespace (Stirs); on its first step in a
+//   namespace it spawns an entity holding itself (Holder) and records where
+//   the entity and the system are (Born); at the second stir of doze it
+//   pauses its world again. `listen` (`while_paused`) counts its runs (Awake)
+//   and the Pings that arrived (Heard). The trigger `wake` (`while_paused`)
+//   counts main's Ticks phases (Woken).
+// - copy (`sleeper::copy`): `ping` sends the nap world a Ping each step;
+//   `take` makes it a copy of the nap world while it has no Holder yet;
+//   `check` looks at the copies (Checked) and at the nap world (Across).
+import std::base
+import std::list
+import macros::system { system }
+import macros::trigger { trigger }
+import macros::world { world, namespace }
+import macros::component { component }
+import api::world {
+  Entity, Place, NamespaceTarget, Placement, Rows, WorldSync, WorldSend, WorldRows, named, world, query, query_in_world, sync_world, send_to_world, world_inbox,
+  pause_world, resume_world, place_here, spawn, insert, world_state_get, world_state_set, System,
+}
+import api::worlds { Main, PhaseDone, NamespaceDeclaration, WorldDeclaration, WorldRead }
+
+// ---- main ------------------------------------------------------------------------
+
+pub(open) struct Ticks { count: i64 }
+
+// The phase marker of `PhaseDone(Main, Tick)`.
+pub struct Tick {}
+
+@system!("count, always") => fn count::system
+pub fn count(): Unit ! {^world(Main), world_state_get(Ticks), world_state_set(Ticks), resume_world, overflow} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: t.count + 1 })
+  if t.count + 1 == 3 { perform resume_world(Nap::world()) }
+}
+
+// ---- the nap world -----------------------------------------------------------------
+
+@world!(#("sleeper::nap", paused)) => fn Nap::world
+pub struct Nap {}
+
+@namespace!(#(Nap::world, "sleeper::doze", primary)) => fn Doze::namespace
+pub struct Doze {}
+@namespace!(#(Nap::world, "sleeper::dream", active)) => fn Dream::namespace
+pub struct Dream {}
+@namespace!(#(Nap::world, "sleeper::idle")) => fn Idle::namespace
+pub struct Idle {}
+
+fn everywhere_in_nap(): Placement ! {} { Placement { namespaces: [named(Doze::namespace()), named(Dream::namespace()), named(Idle::namespace())] } }
+fn doze_only(): Placement ! {} { Placement { namespaces: [named(Doze::namespace())] } }
+
+@component!("sleeper::holder") => instance Component
+pub(open) struct Holder { who: Entity }
+
+pub(open) struct Holders { entity: Entity, holder: &Holder }
+
+pub(open) struct Stirs { count: i64 }
+// Where the first stir's entity lives, and where the system ran.
+pub(open) struct Born { world: Text, slot: i64, here_world: Text, here_slot: i64 }
+
+@system!(#("stir, always", everywhere_in_nap())) => fn stir::system
+pub fn stir(): Unit ! {
+  world_state_get(Stirs), world_state_set(Stirs), world_state_set(Born), place_here, spawn, insert(Holder), pause_world, System,
+} {
+  let s := perform world_state_get(Stirs { count: 0 })
+  perform world_state_set(Stirs { count: s.count + 1 })
+  let here := perform place_here()
+  if s.count == 0 {
+    let e := perform spawn()
+    perform insert(e, Holder { who: e })
+    perform world_state_set(Born { world: e.world, slot: e.namespace.slot, here_world: here.world, here_slot: here.namespace.slot })
+  }
+  if s.count + 1 == 2 && here.namespace.slot == 0 { perform pause_world() }
+}
+
+pub(open) struct Ping { n: i64 }
+fn pings(xs: List(Ping)): i64 ! {overflow} { match xs { Nil => 0, Cons(_, rest) => 1 + pings(rest) } }
+pub(open) struct Awake { count: i64 }
+pub(open) struct Heard { count: i64 }
+
+@system!(#("listen, while_paused, always", doze_only())) => fn listen::system
+pub fn listen(): Unit ! {world_inbox(Ping), world_state_get(Awake), world_state_set(Awake), world_state_get(Heard), world_state_set(Heard), overflow} {
+  let a := perform world_state_get(Awake { count: 0 })
+  perform world_state_set(Awake { count: a.count + 1 })
+  let h := perform world_state_get(Heard { count: 0 })
+  perform world_state_set(Heard { count: h.count + pings(perform world_inbox(<T: Ping>)) })
+}
+
+pub(open) struct Woken { count: i64 }
+
+@trigger!(#("wake, while_paused", doze_only())) => fn wake::trigger
+pub fn wake(event: PhaseDone(Main, Tick)): Unit ! {world_state_get(Woken), world_state_set(Woken), overflow} {
+  let w := perform world_state_get(Woken { count: 0 })
+  perform world_state_set(Woken { count: w.count + 1 })
+}
+
+// ---- the copy world ----------------------------------------------------------------
+
+@world!(#("sleeper::copy", unsaved)) => fn Copy::world
+pub struct Copy {}
+
+@namespace!(#(Copy::world, "sleeper::copy_ns", primary)) => fn CopyNs::namespace
+pub struct CopyNs {}
+
+fn in_copy(): Placement ! {} { Placement { namespaces: [named(CopyNs::namespace())] } }
+
+@system!(#("ping, always", in_copy())) => fn ping::system
+pub fn ping(): Unit ! {send_to_world(Nap, Ping)} {
+  let _sent := perform send_to_world(<W: Nap, T: Ping>, Ping { n: 1 })
+}
+
+@system!(#("take, always", in_copy())) => fn take::system
+pub fn take(): Unit ! {query(Holders), sync_world(Nap)} {
+  match perform query(<T: Holders>).iter() {
+    Nil => { let _synced := perform sync_world(<W: Nap>) }
+    Cons(_, _) => #()
+  }
+}
+
+// `rows`: Holder rows of the copy; `copied`: whose stored `who` names the nap
+// world; `same`: whose `who`, taken to the row's place with `Entity::at`, is
+// the row's entity; `here`: 1 when place_here() names the copy world.
+pub(open) struct Checked { rows: i64, copied: i64, same: i64, here: i64 }
+// Holder rows of the nap world read with query_in_world, and how many name it.
+pub(open) struct Across { rows: i64, named: i64 }
+
+fn same_entity(a: &Entity, b: &Entity): Bool { a.id == b.id && a.world == b.world && a.namespace.slot == b.namespace.slot }
+
+fn tally(xs: List(Holders), at: &Place, c: Checked): Checked ! {overflow} {
+  match xs {
+    Nil => c
+    Cons(h, rest) => {
+      let copied := if h.holder.who.world == "sleeper::nap" && h.entity.world == "sleeper::copy" { 1 } else { 0 }
+      let same := if same_entity(&Entity::at(&h.holder.who, &Entity::place(&h.entity)), &h.entity) && Entity::same(&h.holder.who, &h.entity) { 1 } else { 0 }
+      tally(rest, at, Checked { rows: c.rows + 1, copied: c.copied + copied, same: c.same + same, here: c.here })
+    }
+  }
+}
+
+fn across(xs: List(Holders), a: Across): Across ! {overflow} {
+  match xs {
+    Nil => a
+    Cons(h, rest) => {
+      let named := if h.entity.world == "sleeper::nap" { 1 } else { 0 }
+      across(rest, Across { rows: a.rows + 1, named: a.named + named })
+    }
+  }
+}
+
+@system!(#("check", in_copy())) => fn check::system
+pub fn check(): Unit ! {query(Holders), query_in_world(Nap, Holders), place_here, world_state_set(Checked), world_state_set(Across), overflow} {
+  let here := perform place_here()
+  let start := Checked { rows: 0, copied: 0, same: 0, here: if here.world == "sleeper::copy" { 1 } else { 0 } }
+  perform world_state_set(tally(perform query(<T: Holders>).iter(), &here, start))
+  perform world_state_set(across(perform query_in_world(<W: Nap, T: Holders>).iter(), Across { rows: 0, named: 0 }))
+}

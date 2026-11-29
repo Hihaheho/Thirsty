@@ -1,0 +1,22 @@
+import "../src/memory.taut" { memory, reserve_words }
+import "../src/fuel.taut" { Entry, Fuel, current, enter, enter_pure, install }
+
+perform test("a pure child spends its own steps and back", () => {
+  var m := memory()
+  let ok := handle {
+    let base := reserve_words(&mut m, 2)
+    let ready := install(&mut m, Fuel { steps: 1, back: 1 })
+    match enter_pure(&mut m) {
+      None => false
+      Some(parent) => {
+        let first := enter(&mut m, true)
+        let second := enter(&mut m, true)
+        let restored := install(&mut m, parent)
+        let last := enter(&mut m, false)
+        let done := enter(&mut m, false)
+        match #(first, second, last, done) { #(Entered, Exceeded, Entered, StepLimit) => true, _ => false }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "nested fuel")
+})

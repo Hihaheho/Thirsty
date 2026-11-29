@@ -1,0 +1,10 @@
+package { name = "store2-benchmarks" version = "0.1.0" }
+dependencies {
+  store2 { path = ".." }
+  repr { path = "../../repr" }
+  nir {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/nir"
+  }
+}

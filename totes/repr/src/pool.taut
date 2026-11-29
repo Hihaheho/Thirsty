@@ -1,0 +1,126 @@
+import std::map
+import "memory.taut" { read_word, write_word }
+import "pages.taut" { Heap, Owner, Span, take_pages, release_pages }
+
+struct Class { free: u64, next: u64, end: u64 }
+// One class per size in words. `small`: the class of `n` words at `n`, for
+// the sizes below `small_sizes()`, which is nearly every take and give: one
+// element read and written. `classes`: the classes of the other sizes.
+pub struct Pool { who: Owner, small: Vec(Class), classes: Ordmap(u64, Class), spans: Vec(Span), live: u64 }
+
+pub fn store_pool(): Pool {
+  Pool { who: StorePage, small: Vec::new(), classes: Ordmap::empty(), spans: Vec::new(), live: 0 }
+}
+pub fn fiber_pool(id: u64): Pool {
+  Pool { who: FiberPage(id), small: Vec::new(), classes: Ordmap::empty(), spans: Vec::new(), live: 0 }
+}
+fn small_sizes(): u64 { 256 }
+// The class of `n` words, when the pool has taken that size before.
+fn class_of(p: &Pool, n: u64): Option(Class) {
+  if n < small_sizes() {
+    match Vec::get(&p.small, n) { Some(c) => if c.end == 0 && c.free == 0 { None } else { Some(Class { free: c.free, next: c.next, end: c.end }) }, None => None }
+  } else { Ordmap::get(p.classes, n, cmp) }
+}
+fn set_class(p: &mut Pool, n: u64, c: Class): Unit ! {div} {
+  if n < small_sizes() {
+    while Vec::len(&p.small) <= n { Vec::push(&mut p.small, Class { free: 0, next: 0, end: 0 }) }
+    match Vec::get_mut(&mut p.small, n) { Some(slot) => { *slot := c }, None => {} }
+  } else { p.classes := Ordmap::insert(p.classes, n, c, cmp) }
+}
+pub fn live(p: &Pool): u64 { p.live }
+
+fn cmp(a: u64, b: u64): Ordering { if a < b { Less } else if a == b { Equal } else { Greater } }
+
+pub fn take(h: &mut Heap, p: &mut Pool, words: u64): u64 ! {div, overflow} {
+  let at := if words > h.page_words {
+    let span := take_pages(&mut h, 1 + U64::shr(words - 1, h.page_shift), p.who)
+    Vec::push(&mut p.spans, span)
+    (span.first + 1) * h.page_words
+  } else { take_small(&mut h, &mut p, words) }
+  p.live := p.live + 1
+  var i: u64 := 0
+  while i < words { let cleared := write_word(&mut h.mem, at + i, 0); i := i + 1 }
+  at
+}
+
+fn take_small(h: &mut Heap, p: &mut Pool, words: u64): u64 ! {div, overflow} {
+  let n := if words == 0 { 1 } else { words }
+  var c := match class_of(&p, n) {
+    Some(old) => old
+    None => Class { free: 0, next: 0, end: 0 }
+  }
+  var at: u64 := 0
+  if c.free != 0 {
+    at := c.free
+    c.free := match read_word(&h.mem, at) { Some(w) => w, None => 0 }
+  } else {
+    if n > c.end - c.next {
+      let span := take_pages(&mut h, 1 + U64::shr(n - 1, h.page_shift), p.who)
+      Vec::push(&mut p.spans, span)
+      c.next := (1 + span.first) * h.page_words
+      c.end := c.next + span.pages * h.page_words
+    }
+    at := c.next
+    c.next := at + n
+  }
+  set_class(&mut p, n, c)
+  at
+}
+
+pub fn give(h: &mut Heap, p: &mut Pool, at: u64, words: u64): Bool ! {div, overflow} {
+  let n := if words == 0 { 1 } else { words }
+  if n > h.page_words { give_large(&mut h, &mut p, at, n) } else { match class_of(&p, n) {
+      Some(c) => if p.live > 0 && write_word(&mut h.mem, at, c.free) {
+        set_class(&mut p, n, Class { free: at, next: c.next, end: c.end })
+        p.live := p.live - 1
+        true
+      } else { false }
+      None => false
+    } }
+}
+
+pub fn release_pool(h: &mut Heap, p: &mut Pool): Unit ! {div, overflow} {
+  while Vec::len(&p.spans) > 0 {
+    match Vec::pop(&mut p.spans) { Some(s) => release_pages(&mut h, s), None => {} }
+  }
+  p.classes := Ordmap::empty()
+  p.small := Vec::new()
+  p.live := 0
+}
+
+fn give_large(h: &mut Heap, p: &mut Pool, addr: u64, n: u64): Bool ! {div, overflow} {
+  var i: u64 := 0
+  var found := false
+  while not(found) && i < Vec::len(&p.spans) {
+    let span: Option(Span) := match Vec::get(&p.spans, i) { Some(s) => Some(s), None => None }
+    match span {
+      Some(s) => if (s.first + 1) * h.page_words == addr && s.pages == 1 + U64::shr(
+        n - 1,
+        h.page_shift
+      ) {
+        let last := Vec::len(&p.spans) - 1
+        let swapped := Vec::swap_within(&mut p.spans, i, last)
+        let removed := Vec::pop(&mut p.spans)
+        release_pages(&mut h, s)
+        p.live := p.live - 1
+        found := true
+      }
+      None => {}
+    }
+    i := i + 1
+  }
+  found
+}
+
+// Transfer page lifetime to the caller's current mark. Addresses and page
+// owners stay intact, so a raw result can still refer to these words.
+pub fn keep_until_rewind(h: &mut Heap, p: &mut Pool): Unit ! {div} {
+  var more := true
+  while more { match Vec::pop(&mut p.spans) {
+    Some(s) => Vec::push(&mut h.spans, s)
+    None => { more := false }
+  } }
+  p.classes := Ordmap::empty()
+  p.small := Vec::new()
+  p.live := 0
+}

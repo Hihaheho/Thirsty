@@ -1,0 +1,37 @@
+@0.dump 152
+namespace main::main slot=0 tick=0 primary active
+  starts::plot id=0
+    starts::seed v1 {n=0}
+namespace starts::spare_ns slot=0 tick=0 primary active
+
+@0.schedule 341
+node 6 starts.systems::tend order=6
+node 10 starts.systems::grow order=10
+node 14 starts.systems::linger order=14
+node 18 starts.systems::clock order=18
+node 22 starts.systems::idle order=22
+phase 0 starts.systems::primary::Grow par[6:-/- 10:-/- 14:-/- 18:-/- 22:-/- ]-/-
+members 0: 6,10,14,18,22
+batch 6
+batch 10
+batch 14
+batch 18
+batch 22
+
+@0.rules 302
+rule starts.systems::tend query local=1 across=0 cells=
+rule starts.systems::grow query local=1 across=0 cells=
+rule starts.systems::linger query local=1 across=0 cells=
+rule starts.systems::clock cells local=0 across=0 cells=Lingered,Ticks
+rule starts.systems::idle everywhere local=0 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

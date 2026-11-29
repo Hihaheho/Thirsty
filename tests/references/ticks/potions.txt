@@ -1,0 +1,71 @@
+@0.dump 253
+namespace main::main slot=0 tick=0 primary active
+  arena::wounded id=0
+    arena::health v1 {current=6, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v1 {current=10, maximum=10}
+    arena::hero v1 {name="whole"}
+
+@1.dump 288
+namespace main::main slot=0 tick=1 primary active
+  arena::wounded id=0
+    arena::health v3 {current=5, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v2 {current=5, maximum=10}
+    arena::hero v1 {name="whole"}
+  world_state Trace v4 {digits=122}
+
+@1.diagnostics 0
+
+@2.dump 292
+namespace main::main slot=0 tick=2 primary active
+  arena::wounded id=0
+    arena::health v5 {current=4, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v4 {current=4, maximum=10}
+    arena::hero v1 {name="whole"}
+  world_state Trace v8 {digits=1221122}
+
+@2.diagnostics 0
+
+@3.dump 297
+namespace main::main slot=0 tick=3 primary active
+  arena::wounded id=0
+    arena::health v7 {current=3, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v6 {current=3, maximum=10}
+    arena::hero v1 {name="whole"}
+  world_state Trace v12 {digits=12211221122}
+
+@3.diagnostics 0
+
+@4.dump 301
+namespace main::main slot=0 tick=4 primary active
+  arena::wounded id=0
+    arena::health v9 {current=2, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v8 {current=2, maximum=10}
+    arena::hero v1 {name="whole"}
+  world_state Trace v16 {digits=122112211221122}
+
+@4.diagnostics 0
+
+@5.dump 307
+namespace main::main slot=0 tick=5 primary active
+  arena::wounded id=0
+    arena::health v11 {current=1, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v10 {current=1, maximum=10}
+    arena::hero v1 {name="whole"}
+  world_state Trace v20 {digits=1221122112211221122}
+
+@5.diagnostics 0
+
+@6.stopped 8
+overflow

@@ -1,0 +1,144 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// The engine against the reference files of tests/references/ticks/, tick by
+// tick: a project and its compiled content give the dump text and the
+// diagnostics of the reference after every tick (or stop at the same tick
+// with the same reason, the engine as it was before that tick), and the
+// engine's heap passes its check between ticks: the store's audit with the
+// parked fibers' references, and the run area given back whole. Between two
+// ticks the engine carries out the saves and loads its content asked for; the
+// dump and the diagnostics compared are those after that.
+//
+// The references hold what the engine on `Cell` values gave
+// (cases/references.taut). Run from thirsty/, with read access to the games
+// and permission to invoke the compiler. The games are listed in
+// cases/games.taut.
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/project.taut" { Project, parse_project, with_packages }
+import "../src/engine.taut" { Engine }
+import "harness.taut" { dump_of, heap_check, io, started, step }
+import "games.taut" { Game, games, reference_path }
+import "references.taut" { Reference, part, read_reference }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn lines_from(a: List(Text), b: List(Text), n: i64): Option(Text) ! {div, overflow} {
+  match #(a, b) {
+    #(Nil, Nil) => None
+    #(Cons(x, xs), Cons(y, ys)) => if x == y { lines_from(xs, ys, n + 1) } else { Some(Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine `", y, "`"])) }
+    #(Cons(x, _), Nil) => Some(Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine has no such line"]))
+    #(Nil, Cons(y, _)) => Some(Text::join("", ["line ", Text::of_i64(n), ": reference has no such line, engine `", y, "`"]))
+  }
+}
+// Nothing when the two texts are the same bytes; else the first line that differs.
+fn first_difference(wanted: Text, got: Text): Option(Text) ! {div, overflow} {
+  if wanted == got { None } else {
+    match lines_from(Text::split_on(wanted, 10), Text::split_on(got, 10), 1) { Some(d) => Some(d), None => Some("the texts differ only in their line breaks") }
+  }
+}
+fn same(what: Text, game: Text, tick: i64, wanted: Text, got: Text): Unit ! {scenario_failed, div, overflow} {
+  match first_difference(wanted, got) {
+    None => #()
+    Some(d) => perform scenario_failed(Text::join("", [game, " tick ", Text::of_i64(tick), ": ", what, " differs at ", d]))
+  }
+}
+
+// The project of `root`, with `mods` in place of its own when given, and its compiled content.
+fn compiled(root: Text, mods: List(Text)): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let authored := result(parse_project(read(concat(root, "/Thirsty.eure"))))
+    let project := match mods { Nil => authored, _ => with_packages(authored, mods) }
+    #(project, result(compile_content_cached(root, project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+struct Walk { ticks: i64, lines: Nat, chunks: u64, stopped: Option(Text) }
+
+fn expected(r: &Reference, tick: i64, what: Text): Option(Text) ! {div} { part(r, tick, what) }
+fn unwritten(r: &Reference, g: &Game, tick: i64): Text ! {div} {
+  Text::join("", [g.name, " tick ", Text::of_i64(tick), ": ", r.path, " has neither its dump and diagnostics nor the reason it stopped"])
+}
+
+// The engine stepped tick by tick against the reference. Where the reference
+// stops because a system fails, the engine stops too: with the same reason,
+// at the same tick.
+fn walked(r: &Reference, g: &Game, next: &mut Engine, w: Walk): Walk ! {fs_read, fs_write, fs_rename, div, overflow, divzero, scenario_failed} {
+  if w.ticks >= g.ticks { w } else {
+    let tick := w.ticks + 1
+    let ran := step(&mut next)
+    // What the engine process does between two steps: the saves and loads
+    // content asked for. The reference was written after the same.
+    match ran { Ok(_) => io(&mut next), Err(_) => #() }
+    match expected(r, tick, "stopped") {
+      Some(reason) => match ran {
+        Ok(_) => perform scenario_failed(Text::join("", [g.name, " tick ", Text::of_i64(tick), ": the reference stops and the engine goes on: ", reason]))
+        Err(m) => {
+          same("the reason the engine stops", g.name, tick, reason, m)
+          // The failing step is taken back: the dump is that of the tick before,
+          // and the heap adds up.
+          match expected(r, w.ticks, "dump") { Some(before) => same("the dump after the failing step", g.name, tick, before, result(dump_of(&next))), None => #() }
+          match heap_check(&next) { Ok(_) => #(), Err(problem) => perform scenario_failed(Text::join("", [g.name, " after the failing step of tick ", Text::of_i64(tick), ": ", problem])) }
+          Walk { ticks: w.ticks, lines: w.lines, chunks: w.chunks, stopped: Some(reason) }
+        }
+      }
+      None => {
+        let dump := match expected(r, tick, "dump") { Some(t) => t, None => perform scenario_failed(unwritten(r, g, tick)) }
+        let diagnostics := match expected(r, tick, "diagnostics") { Some(t) => t, None => perform scenario_failed(unwritten(r, g, tick)) }
+        match ran { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [g.name, " tick ", Text::of_i64(tick), ": the engine stops and the reference goes on: ", m])) }
+        same("the dump", g.name, tick, dump, result(dump_of(&next)))
+        same("the diagnostics", g.name, tick, diagnostics, Text::join("\n", next.diagnostics))
+        let now := match heap_check(&next) { Ok(n) => n, Err(m) => perform scenario_failed(Text::join("", [g.name, " tick ", Text::of_i64(tick), ": ", m])) }
+        walked(r, g, &mut next, Walk { ticks: tick, lines: List::length(Text::split_on(dump, 10)), chunks: now, stopped: None })
+      }
+    }
+  }
+}
+
+fn compare(g: Game): Text ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  let input := compiled(g.root, g.mods)
+  let reference := result(read_reference(reference_path(g.name)))
+  match expected(&reference, 0, "rejected") {
+    None => #()
+    Some(reason) => match started(input.fst, input.snd) {
+      Ok(_) => perform scenario_failed(Text::join("", [g.name, ": the reference rejects the content and the engine installs it: ", reason]))
+      Err(m) => { same("the reason the install is rejected", g.name, 0, reason, m); return Text::join("", [g.name, ": rejected as in the reference: ", reason]) }
+    }
+  }
+  var next := result(started(input.fst, input.snd))
+  let first := match expected(&reference, 0, "dump") { Some(t) => t, None => perform scenario_failed(unwritten(&reference, &g, 0)) }
+  same("the dump", g.name, 0, first, result(dump_of(&next)))
+  match heap_check(&next) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [g.name, " after install: ", m])) }
+  let out := walked(&reference, &g, &mut next, Walk { ticks: 0, lines: Zero, chunks: 0, stopped: None })
+  Text::join("", [g.name, ": ", Text::of_i64(out.ticks), " ticks alike, ", Text::of_nat(out.lines), " dump lines and ", Text::of_u64(out.chunks), " store chunks at the end",
+    match out.stopped { None => "", Some(m) => Text::join("", ["; stops at the next tick as in the reference: ", m]) }])
+}
+
+fn game(g: Game): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test(Text::join("", ["ticks.taut::", g.name, " runs ", Text::of_i64(g.ticks), " ticks as its reference says"]), () => {
+  handle {
+    let summary := compare(g)
+    expect(true, summary)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+fn each_game(gs: List(Game)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  match gs { Nil => #(), Cons(g, rest) => { game(g); each_game(rest) } }
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn ticks_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  each_game(games())
+}

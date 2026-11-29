@@ -1,0 +1,242 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// `present_frame` (src/render.taut) against the reference files of
+// tests/references/frames/, tick by tick: after every tick the host takes
+// the frames the reference has, from the same worlds, decoded as the
+// pipeline decodes them where they lie in the heap (totes/frames
+// `decode_frame`, plugins/iso `decode_scene`); a frame is taken once; and the
+// heap passes its check while a frame is kept and after it was freed.
+//
+// The references hold what the engine on `Cell` values gave
+// (cases/references.taut). Run from thirsty/, with read access to the games
+// and permission to invoke the compiler.
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import repr::host { generation_image }
+import frames::frame { decode_frame }
+import iso::scene { decode_scene }
+import "../src/compiler.taut" { Compiled, compile_content, compile_content_cached }
+import "../src/project.taut" { Project, parse_project, render_settings, with_packages }
+import "../src/engine.taut" { Engine, check_store, new_engine_on }
+import "../src/play.taut" { advance }
+import "../src/render.taut" { frame_values, release_frames }
+import "frames_games.taut" { FrameGame, frame_games, frame_text, frames_reference_path, scene_text }
+import "references.taut" { Reference, part, read_reference }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+// `cached`: the compiled content is taken from the content cache when it is
+// on (src/compiler.taut `compile_content_cached`). A game with a MOD that is
+// a link to a directory outside the game is compiled every time.
+fn compiled(root: Text, view: Bool, cached: Bool): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let source := read(concat(root, "/Thirsty.eure"))
+    let authored := result(parse_project(source))
+    let project := if view { with_packages(authored, List::append(authored.packages, result(render_settings(source)).mods)) } else { authored }
+    #(project, result(if cached { compile_content_cached(root, project.packages) } else { compile_content(root, project.packages) }))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn lines_from(a: List(Text), b: List(Text), n: i64): Text ! {div, overflow} {
+  match #(a, b) {
+    #(Cons(x, xs), Cons(y, ys)) => if x == y { lines_from(xs, ys, n + 1) } else { Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine `", y, "`"]) }
+    #(Cons(x, _), Nil) => Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine has no such line"])
+    #(Nil, Cons(y, _)) => Text::join("", ["line ", Text::of_i64(n), ": reference has no such line, engine `", y, "`"])
+    #(Nil, Nil) => "the texts differ only in their line breaks"
+  }
+}
+// The first line at which two frame texts differ.
+fn first_difference(wanted: Text, got: Text): Text ! {div, overflow} { lines_from(Text::split_on(wanted, 10), Text::split_on(got, 10), 1) }
+
+fn expected(r: &Reference, tick: i64, what: Text): Option(Text) ! {div} { part(r, tick, what) }
+
+// The heap check between ticks (cases/harness.taut `heap_check`).
+fn checked(e: &Engine, g: &FrameGame, tick: i64, when: Text): u64 ! {scenario_failed, div, overflow} {
+  let at := Text::join("", [g.name, " tick ", Text::of_i64(tick), ", ", when, ": "])
+  match check_store(&e) {
+    Err(m) => perform scenario_failed(concat(at, m))
+    Ok(chunks) => if e.heap.used != 0 { perform scenario_failed(Text::join("", [at, "the run area holds ", Text::of_u64(e.heap.used), " words between ticks"])) } else { chunks }
+  }
+}
+
+// What the host takes after a tick, as the reference writes it: the engine
+// keeps nothing of it afterwards.
+fn taken(e: &mut Engine, scene: Bool): Text ! {scenario_failed, div, overflow} {
+  let kept := e.frames
+  e.frames := Nil
+  let out: Text × Bool := match generation_image(&e.host, e.generation.id) {
+    None => perform scenario_failed("the generation in use has no image")
+    Some(img) => {
+      var text := ""
+      var rest := frame_values(&kept)
+      var more := true
+      while more {
+        match rest {
+          Nil => { more := false }
+          Cons(f, tail) => { let one := if scene { scene_text(f.fst, &decode_scene(&e.heap, &img.types, f.snd)) } else { frame_text(f.fst, &decode_frame(&e.heap, &img.types, f.snd)) }
+            text := concat(text, one)
+            rest := tail }
+        }
+      }
+      #(text, release_frames(&mut e.heap, &mut e.pool, &img.types, kept))
+    }
+  }
+  if not(out.snd) { perform scenario_failed("a presented frame could not be freed") }
+  out.fst
+}
+
+struct Walk { ticks: i64, frames: i64, kept: u64, stopped: Option(Text) }
+
+fn walked(r: &Reference, g: &FrameGame, e: &mut Engine, w: Walk): Walk ! {fs_read, div, overflow, divzero, scenario_failed} {
+  if w.ticks >= g.ticks { w } else {
+    let tick := w.ticks + 1
+    let at := Text::join("", [g.name, " tick ", Text::of_i64(tick), ": "])
+    let ran := advance(&mut e)
+    match expected(r, tick, "stopped") {
+      Some(reason) => match ran {
+        Ok(_) => perform scenario_failed(Text::join("", [at, "the reference stops and the engine goes on: ", reason]))
+        Err(m) => if m == reason { Walk { ticks: w.ticks, frames: w.frames, kept: w.kept, stopped: Some(reason) } } else {
+          perform scenario_failed(Text::join("", [at, "the reference stops with `", reason, "`, the engine with `", m, "`"]))
+        }
+      }
+      None => {
+        let wanted := match expected(r, tick, "frames") {
+          Some(t) => t
+          None => perform scenario_failed(Text::join("", [at, r.path, " has neither the frames of this tick nor the reason the game stopped"]))
+        }
+        match ran { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [at, "the engine stops and the reference goes on: ", m])) }
+        let holding := checked(&e, g, tick, "a frame kept")
+        let got := taken(&mut e, g.pipeline == "iso")
+        if got != wanted { perform scenario_failed(Text::join("", [at, "the host takes other frames: ", first_difference(wanted, got)])) }
+        let after := checked(&e, g, tick, "the frames taken")
+        let again := taken(&mut e, g.pipeline == "iso")
+        if again != "" { perform scenario_failed(concat(at, "a frame is taken twice")) }
+        walked(r, g, &mut e, Walk { ticks: tick, frames: w.frames + (if got == "" { 0 } else { 1 }), kept: w.kept + (if holding > after { holding - after } else { 0 }), stopped: None })
+      }
+    }
+  }
+}
+
+fn compare(g: FrameGame): Text ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  // A game that is not in this checkout is left out.
+  match perform fs_read(concat(g.root, "/Thirsty.eure")) { Ok(_) => #(), Err(_) => { return Text::join("", [g.name, ": no ", g.root, "/Thirsty.eure here, left out"]) } }
+  let input := compiled(g.root, g.view, g.tracked)
+  var e := result(new_engine_on(input.fst, input.snd, true))
+  let reference := match read_reference(frames_reference_path(&g)) {
+    Ok(r) => r
+    Err(m) => if g.tracked { perform scenario_failed(m) } else { return Text::join("", [g.name, ": ", m, ", left out"]) }
+  }
+  let out := walked(&reference, &g, &mut e, Walk { ticks: 0, frames: 0, kept: 0, stopped: None })
+  Text::join("", [g.name, ": ", Text::of_i64(out.ticks), " ticks alike, a frame taken after ", Text::of_i64(out.frames), " of them, ",
+    Text::of_u64(out.kept), " store chunks held by kept frames in all",
+    match out.stopped { None => "", Some(m) => Text::join("", ["; stops at the next tick as in the reference: ", m]) }])
+}
+
+fn game(g: FrameGame): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test(Text::join("", ["frames.taut::", g.name, " hands the host the frames of ", Text::of_i64(g.ticks), " ticks as its reference says"]), () => {
+  handle {
+    let summary := compare(g)
+    expect(true, summary)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+fn each_game(gs: List(FrameGame)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  match gs { Nil => #(), Cons(g, rest) => { game(g); each_game(rest) } }
+}
+
+// ---- a frame presented by an execution that fails ----------------------------------
+// fixtures/spoiling: main presents its frame; then, at the end of main's
+// phase, the side world's trigger `steady` presents the side world's frame and
+// its trigger `spoil` presents another one for the side world and fails.
+
+fn spoiling(): FrameGame { FrameGame { name: "spoiling", root: "fixtures/spoiling", view: false, pipeline: "rects", ticks: 4, tracked: true } }
+
+fn number(n: i64): Text { Text::of_i64(n) }
+fn row_text(n: i64, i: i64): Text ! {div, overflow} {
+  if i > n { "" } else { Text::join("", ["rect ", number(i), " 0 1 1 ", number(1000 + n * 10 + i), "\n", row_text(n, i + 1)]) }
+}
+// What the host takes after step `n` (from 0): main's frame of the step (its
+// row and the declared dot), then
+// the side world's frame from `steady`. Nothing of what `spoil` presented
+// (cleared with 666, no rectangle).
+fn spoiling_frames(n: i64): Text ! {div, overflow} {
+  Text::join("", [
+    "world main\ncamera 0 0 16 4\nsize 64 16 ", number(100 + n), "\n", row_text(n, 0), "rect 5 2 1 1 16711935\n",
+    "world spoiling::side\ncamera 0 0 16 4\nsize 32 8 ", number(300 + n), "\nrect ", number(n), " 1 1 1 ", number(2000 + n), "\n"
+  ])
+}
+
+fn spoiled(e: &mut Engine, g: &FrameGame, tick: i64): Unit ! {div, overflow, divzero, scenario_failed} {
+  let at := Text::join("", ["spoiling tick ", number(tick), ": "])
+  match advance(&mut e) { Ok(_) => #(), Err(m) => perform scenario_failed(concat(at, m)) }
+  if e.diagnostics != ["trigger spoiling.systems::spoil failed: overflow"] {
+    perform scenario_failed(Text::join("", [at, "the diagnostics are `", Text::join(" | ", e.diagnostics), "`"]))
+  }
+}
+
+fn frames_test_spoiled_taken(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("frames.taut::a frame presented by a trigger that then fails is dropped, and the world's frame from before is its latest again", () => {
+  handle {
+    let g := spoiling()
+    let input := compiled(g.root, g.view, g.tracked)
+    var e := result(new_engine_on(input.fst, input.snd, true))
+    var tick := 1
+    while tick <= g.ticks {
+      spoiled(&mut e, &g, tick)
+      let holding := checked(&e, &g, tick, "the frames kept")
+      let got := taken(&mut e, false)
+      let wanted := spoiling_frames(tick - 1)
+      if got != wanted { perform scenario_failed(Text::join("", ["spoiling tick ", number(tick), ": the host takes other frames: ", first_difference(wanted, got)])) }
+      let after := checked(&e, &g, tick, "the frames taken")
+      if taken(&mut e, false) != "" { perform scenario_failed("a frame is taken twice") }
+      tick := tick + 1
+    }
+    expect(true, "four ticks: main's frame and the side world's from `steady`, never the one `spoil` presented")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+
+fn frames_test_spoiled_kept(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("frames.taut::frames the host does not take are replaced by the next ones of their world, also across a failing trigger", () => {
+  handle {
+    let g := spoiling()
+    let input := compiled(g.root, g.view, g.tracked)
+    var e := result(new_engine_on(input.fst, input.snd, true))
+    var tick := 1
+    while tick <= 3 {
+      spoiled(&mut e, &g, tick)
+      let holding := checked(&e, &g, tick, "the frames kept and not taken")
+      tick := tick + 1
+    }
+    let got := taken(&mut e, false)
+    let wanted := spoiling_frames(2)
+    if got != wanted { perform scenario_failed(concat("after three ticks the host takes other frames: ", first_difference(wanted, got))) }
+    let after := checked(&e, &g, 3, "the frames taken")
+    expect(true, "the latest frame of each world after three ticks without taking")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn frames_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  each_game(frame_games())
+  frames_test_spoiled_taken()
+  frames_test_spoiled_kept()
+}

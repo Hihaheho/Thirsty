@@ -1,0 +1,260 @@
+@1.trace 7907
+start flock.systems::sense
+need query@Boids $host.signature#0 result=type data Rows data Boids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boids false
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=0 y=20 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=0 y=-20 _=List.Nil#0
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=0 y=20 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=0 y=-20 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=600 sum_y=-200 sum_vx=20 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=0 y=20 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=0 y=-20 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-200 sum_y=-1000 sum_vx=40 sum_vy=-20 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=0 y=20 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=0 y=-20 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-600 sum_y=200 sum_vx=20 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=0 y=20 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=20 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=0 y=-20 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=200 sum_y=1000 sum_vx=40 sum_vy=20 apart_x=0 apart_y=0
+resume ()
+finished ()
+start flock.systems::steer
+need query@Flocks $host.signature#0 result=type data Rows data Flocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Flocks false
+need thirsty::rows_iter type data Flocks false
+resume List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=20 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=600 sum_y=-200 sum_vx=20 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=0 y=20 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-200 sum_y=-1000 sum_vx=40 sum_vy=-20 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=20 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-600 sum_y=200 sum_vx=20 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=0 y=-20 neighborhood=Neighborhood.Mk#0 count=3 sum_x=200 sum_y=1000 sum_vx=40 sum_vy=20 apart_x=0 apart_y=0 _=List.Nil#0
+need update@Velocity Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=19 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=3 y=14
+resume ()
+need update@Velocity Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=18 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=3 y=-14
+resume ()
+finished ()
+start flock.systems::move
+need query@MoveBoids $host.signature#0 result=type data Rows data MoveBoids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data MoveBoids false
+need thirsty::rows_iter type data MoveBoids false
+resume List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=0 y=0 velocity=Velocity.Mk#0 x=19 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=200 y=200 velocity=Velocity.Mk#0 x=3 y=14 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=300 y=-100 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=100 y=-300 velocity=Velocity.Mk#0 x=3 y=-14 _=List.Nil#0
+need update@Position Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=19 y=0
+resume ()
+need update@Position Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=203 y=214
+resume ()
+need update@Position Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=318 y=-100
+resume ()
+need update@Position Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=103 y=-314
+resume ()
+finished ()
+
+@2.trace 7914
+start flock.systems::sense
+need query@Boids $host.signature#0 result=type data Rows data Boids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boids false
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=19 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=3 y=14 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=3 y=-14 _=List.Nil#0
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=19 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=3 y=14 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=3 y=-14 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=567 sum_y=-200 sum_vx=24 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=19 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=3 y=14 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=3 y=-14 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-169 sum_y=-1056 sum_vx=40 sum_vy=-14 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=19 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=3 y=14 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=3 y=-14 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-629 sum_y=200 sum_vx=25 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=19 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=3 y=14 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=3 y=-14 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=231 sum_y=1056 sum_vx=40 sum_vy=14 apart_x=0 apart_y=0
+resume ()
+finished ()
+start flock.systems::steer
+need query@Flocks $host.signature#0 result=type data Rows data Flocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Flocks false
+need thirsty::rows_iter type data Flocks false
+resume List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=19 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=567 sum_y=-200 sum_vx=24 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=3 y=14 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-169 sum_y=-1056 sum_vx=40 sum_vy=-14 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=18 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-629 sum_y=200 sum_vx=25 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=3 y=-14 neighborhood=Neighborhood.Mk#0 count=3 sum_x=231 sum_y=1056 sum_vx=40 sum_vy=14 apart_x=0 apart_y=0 _=List.Nil#0
+need update@Velocity Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=18 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=6 y=10
+resume ()
+need update@Velocity Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=17 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=6 y=-10
+resume ()
+finished ()
+start flock.systems::move
+need query@MoveBoids $host.signature#0 result=type data Rows data MoveBoids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data MoveBoids false
+need thirsty::rows_iter type data MoveBoids false
+resume List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=19 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=203 y=214 velocity=Velocity.Mk#0 x=6 y=10 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=318 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=103 y=-314 velocity=Velocity.Mk#0 x=6 y=-10 _=List.Nil#0
+need update@Position Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=37 y=0
+resume ()
+need update@Position Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=209 y=224
+resume ()
+need update@Position Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=335 y=-100
+resume ()
+need update@Position Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=109 y=-324
+resume ()
+finished ()
+
+@3.trace 7910
+start flock.systems::sense
+need query@Boids $host.signature#0 result=type data Rows data Boids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boids false
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=6 y=10 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=6 y=-10 _=List.Nil#0
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=6 y=10 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=6 y=-10 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=542 sum_y=-200 sum_vx=29 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=6 y=10 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=6 y=-10 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-146 sum_y=-1096 sum_vx=41 sum_vy=-10 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=6 y=10 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=6 y=-10 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-650 sum_y=200 sum_vx=30 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=6 y=10 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=6 y=-10 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=254 sum_y=1096 sum_vx=41 sum_vy=10 apart_x=0 apart_y=0
+resume ()
+finished ()
+start flock.systems::steer
+need query@Flocks $host.signature#0 result=type data Rows data Flocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Flocks false
+need thirsty::rows_iter type data Flocks false
+resume List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=542 sum_y=-200 sum_vx=29 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=6 y=10 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-146 sum_y=-1096 sum_vx=41 sum_vy=-10 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-650 sum_y=200 sum_vx=30 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=6 y=-10 neighborhood=Neighborhood.Mk#0 count=3 sum_x=254 sum_y=1096 sum_vx=41 sum_vy=10 apart_x=0 apart_y=0 _=List.Nil#0
+need update@Velocity Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=18 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=8 y=7
+resume ()
+need update@Velocity Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=17 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=8 y=-7
+resume ()
+finished ()
+start flock.systems::move
+need query@MoveBoids $host.signature#0 result=type data Rows data MoveBoids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data MoveBoids false
+need thirsty::rows_iter type data MoveBoids false
+resume List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=37 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=209 y=224 velocity=Velocity.Mk#0 x=8 y=7 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=335 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=109 y=-324 velocity=Velocity.Mk#0 x=8 y=-7 _=List.Nil#0
+need update@Position Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=55 y=0
+resume ()
+need update@Position Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=217 y=231
+resume ()
+need update@Position Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=352 y=-100
+resume ()
+need update@Position Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=117 y=-331
+resume ()
+finished ()
+
+@4.trace 7898
+start flock.systems::sense
+need query@Boids $host.signature#0 result=type data Rows data Boids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boids false
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=8 y=7 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=8 y=-7 _=List.Nil#0
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=8 y=7 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=8 y=-7 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=521 sum_y=-200 sum_vx=33 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=8 y=7 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=8 y=-7 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-127 sum_y=-1124 sum_vx=43 sum_vy=-7 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=8 y=7 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=8 y=-7 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-667 sum_y=200 sum_vx=34 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=8 y=7 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=8 y=-7 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=273 sum_y=1124 sum_vx=43 sum_vy=7 apart_x=0 apart_y=0
+resume ()
+finished ()
+start flock.systems::steer
+need query@Flocks $host.signature#0 result=type data Rows data Flocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Flocks false
+need thirsty::rows_iter type data Flocks false
+resume List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=521 sum_y=-200 sum_vx=33 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=8 y=7 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-127 sum_y=-1124 sum_vx=43 sum_vy=-7 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-667 sum_y=200 sum_vx=34 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=8 y=-7 neighborhood=Neighborhood.Mk#0 count=3 sum_x=273 sum_y=1124 sum_vx=43 sum_vy=7 apart_x=0 apart_y=0 _=List.Nil#0
+need update@Velocity Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=18 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=11 y=5
+resume ()
+need update@Velocity Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=17 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=11 y=-5
+resume ()
+finished ()
+start flock.systems::move
+need query@MoveBoids $host.signature#0 result=type data Rows data MoveBoids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data MoveBoids false
+need thirsty::rows_iter type data MoveBoids false
+resume List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=55 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=217 y=231 velocity=Velocity.Mk#0 x=11 y=5 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=352 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=117 y=-331 velocity=Velocity.Mk#0 x=11 y=-5 _=List.Nil#0
+need update@Position Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=73 y=0
+resume ()
+need update@Position Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=228 y=236
+resume ()
+need update@Position Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=369 y=-100
+resume ()
+need update@Position Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=128 y=-336
+resume ()
+finished ()
+
+@5.trace 7910
+start flock.systems::sense
+need query@Boids $host.signature#0 result=type data Rows data Boids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boids false
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=11 y=5 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=11 y=-5 _=List.Nil#0
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=11 y=5 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=11 y=-5 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=506 sum_y=-200 sum_vx=39 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=11 y=5 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=11 y=-5 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-114 sum_y=-1144 sum_vx=46 sum_vy=-5 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=11 y=5 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=11 y=-5 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=-678 sum_y=200 sum_vx=40 sum_vy=0 apart_x=0 apart_y=0
+resume ()
+need thirsty::rows_iter type data Boids false
+resume List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=11 y=5 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=Boids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=11 y=-5 _=List.Nil#0
+need update@Neighborhood Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Neighborhood.Mk#0 count=3 sum_x=286 sum_y=1144 sum_vx=46 sum_vy=5 apart_x=0 apart_y=0
+resume ()
+finished ()
+start flock.systems::steer
+need query@Flocks $host.signature#0 result=type data Rows data Flocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Flocks false
+need thirsty::rows_iter type data Flocks false
+resume List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=506 sum_y=-200 sum_vx=39 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=11 y=5 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-114 sum_y=-1144 sum_vx=46 sum_vy=-5 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 neighborhood=Neighborhood.Mk#0 count=3 sum_x=-678 sum_y=200 sum_vx=40 sum_vy=0 apart_x=0 apart_y=0 _=List.Cons#1 _=Flocks.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=11 y=-5 neighborhood=Neighborhood.Mk#0 count=3 sum_x=286 sum_y=1144 sum_vx=46 sum_vy=5 apart_x=0 apart_y=0 _=List.Nil#0
+need update@Velocity Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=18 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=14 y=3
+resume ()
+need update@Velocity Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=17 y=0
+resume ()
+need update@Velocity Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Velocity.Mk#0 x=14 y=-3
+resume ()
+finished ()
+start flock.systems::move
+need query@MoveBoids $host.signature#0 result=type data Rows data MoveBoids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data MoveBoids false
+need thirsty::rows_iter type data MoveBoids false
+resume List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=73 y=0 velocity=Velocity.Mk#0 x=18 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=228 y=236 velocity=Velocity.Mk#0 x=14 y=3 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=369 y=-100 velocity=Velocity.Mk#0 x=17 y=0 _=List.Cons#1 _=MoveBoids.Mk#0 entity=Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 position=Position.Mk#0 x=128 y=-336 velocity=Velocity.Mk#0 x=14 y=-3 _=List.Nil#0
+need update@Position Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=91 y=0
+resume ()
+need update@Position Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=242 y=239
+resume ()
+need update@Position Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=386 y=-100
+resume ()
+need update@Position Entity.Mk#0 id=3 world="main" namespace=WorldNamespace.Mk#0 slot=0 Position.Mk#0 x=142 y=-339
+resume ()
+finished ()
+

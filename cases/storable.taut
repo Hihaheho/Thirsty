@@ -1,0 +1,70 @@
+// Registration rejects a stored type that holds a function, by type
+// (src/storable.taut): the message names the type and the field.
+import std::base
+import std::text_ops
+import nir::model { NCtor, NData, NField, NIndirect, NKindWord, NTy, NWidth }
+import "../src/storable.taut" { stored_type_problem }
+import "../src/schema.taut" { check_schemas }
+
+fn record(name: Text, fields: List(NField)): NData {
+  NData { name: name, generics: Nil, kind: NKShared, is_struct: true, is_clone: true, is_copy: false, is_linear: false,
+    is_view: false, is_host: false, shown: name, ctors: [NCtor { name: "Mk", fields: fields }] }
+}
+
+fn field(name: Text, ty: NTy): NField { NField { name: Some(name), ty: ty, indirect: NDirect } }
+
+fn datas(): List(NData) {
+  [
+    record("Plan", [field("count", NInt(NW64)), field("step", NFn([NInt(NW64)], NInt(NW64), "", ""))]),
+    record("Holder", [field("plans", NData("List", [NData("Plan", Nil)])), field("name", NText)]),
+    record("Fine", [field("n", NInt(NW64)), field("names", NData("List", [NText]))]),
+  ]
+}
+
+fn storable_test_1(): Unit ! {test(() -> Unit ! {})} {
+perform test("storable.taut::a WorldState type with a function field is rejected, naming the field", () => {
+  let ds := datas()
+  match stored_type_problem(&ds, "WorldState", &NData("Plan", Nil)) {
+    Some(m) => expect(m == "WorldState type Plan cannot be stored: Plan.step holds a function", m)
+    None => expect(false, "accepted")
+  }
+})
+}
+
+fn storable_test_2(): Unit ! {test(() -> Unit ! {})} {
+perform test("storable.taut::a function nested in a list of another type is found", () => {
+  let ds := datas()
+  match stored_type_problem(&ds, "component", &NData("Holder", Nil)) {
+    Some(m) => expect(m == "component type Holder cannot be stored: Plan.step holds a function", m)
+    None => expect(false, "accepted")
+  }
+})
+}
+
+fn storable_test_3(): Unit ! {test(() -> Unit ! {})} {
+perform test("storable.taut::a type of data only is accepted", () => {
+  let ds := datas()
+  expect(match stored_type_problem(&ds, "State", &NData("Fine", Nil)) { Some(_) => false, None => true }, "rejected")
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn storable_tests(): Unit ! {test(() -> Unit ! {})} {
+  perform test("registration checks a State operation even with no registered components", () => {
+    let source := "op 0 state_set(): Unit resume 1\nfn main@0(): Unit O = perform state_set() resume 1 instance<&i64>() -> Unit legacy: Unit"
+    match check_schemas(source, Nil, Nil) {
+      Err(reason) => expect(Text::starts_with(reason, "State type ") && Text::ends_with(reason, " holds a reference"), reason)
+      Ok(_) => expect(false, "accepted borrowed State")
+    }
+  })
+  perform test("registration rejects an Array field using the heap layout diagnostic", () => {
+    let ds := [record("Grid", [field("cells", NArray(NInt(NW64)))])]
+    match stored_type_problem(&ds, "component", &NData("Grid", Nil)) {
+      Some(reason) => expect(reason == "component type Grid cannot be stored: Grid.cells: 配置が決まっていない型 Array(i64)（LLVM backend の Values に Array の配置がない）", reason)
+      None => expect(false, "accepted Array field")
+    }
+  })
+  storable_test_1()
+  storable_test_2()
+  storable_test_3()
+}

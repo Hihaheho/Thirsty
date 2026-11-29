@@ -1,0 +1,31 @@
+// Two heroes, one wounded (Health 6 of 10) and one whole, and the Trace the
+// effects write: each effect appends its own digit (heal 1, strike 2), so the
+// Trace shows the order in which the effects ran.
+import std::base
+import macros::component { component }
+import macros::entity { entity }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+
+@component!("arena::health") => instance Component
+pub(open) struct Health { current: i64, maximum: i64 }
+
+@component!("arena::hero") => instance Component
+pub(open) struct Hero { name: Text }
+
+pub(open) struct Trace { digits: i64 }
+
+fn hero(name: Text, current: i64): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [init(Health { current: current, maximum: 10 }), init(Hero { name: name })],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("arena::wounded") => fn wounded::registration
+pub fn wounded(): EntitySpec { hero("wounded", 6) }
+
+@entity!("arena::whole") => fn whole::registration
+pub fn whole(): EntitySpec { hero("whole", 10) }

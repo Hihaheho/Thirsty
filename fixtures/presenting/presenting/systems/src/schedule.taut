@@ -1,0 +1,9 @@
+// One phase, Show: `show`.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("presenting.systems::primary::Show")],
+    systems: [SystemPlacement { phase: phase("presenting.systems::primary::Show"), body: system("presenting.systems::show") }],
+  }
+}

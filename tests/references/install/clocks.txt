@@ -1,0 +1,24 @@
+@0.dump 163
+namespace main::main slot=0 tick=0 primary active
+namespace clocks::ahead_ns slot=0 tick=0 primary active
+namespace clocks::behind_ns slot=0 tick=0 primary active
+
+@0.schedule 109
+node 4 clocks.systems::count order=4
+phase 0 clocks.systems::primary::Go par[4:-/- ]-/-
+members 0: 4
+batch 4
+
+@0.rules 62
+rule clocks.systems::count everywhere local=0 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

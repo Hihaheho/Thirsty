@@ -1,0 +1,83 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// An index kept by content (docs/users-guide/indexes.md). Run from
+// thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler. fixtures/lookup/lookup/systems/src/lookup.taut says what each
+// tick does.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { loaded_only, save_of, started, stepped, text_of }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/lookup/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/lookup", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `field` of WorldState `ty` in main; -1 if unset.
+fn state(e: &Engine, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} {
+  let ns := find(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &ns.states) {
+    Cons(p, _) => int_field(p.value.fields, field)
+    Nil => -1
+  }
+}
+
+fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
+
+fn shown(n: i64): Text { Text::of_i64(n) }
+
+fn lookup_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("lookup.taut::an index kept by content finds what a walk finds, follows the run's own changes as documented, and is the same after a load", () => {
+  handle {
+    var t0 := step(boot())
+    expect(t0.diagnostics == Nil, Text::join(" | ", t0.diagnostics))
+    expect(state(&t0, "Found", "rows") == state(&t0, "Walk", "rows"), concat("lookup and walk agree: ", shown(state(&t0, "Found", "rows"))))
+    expect(state(&t0, "Found", "rows") == 10304, concat("the declared spots at x 1, both archetypes: ", shown(state(&t0, "Found", "rows"))))
+    expect(state(&t0, "Empty", "count") == 0, "nothing at x 7")
+    expect(state(&t0, "Staged", "rows") == 103, concat("in the same run, d moved away is not found and b moved in is not yet: ", shown(state(&t0, "Staged", "rows"))))
+    expect(state(&t0, "Own", "rows") == 10203, concat("the run's view with its own move of b: ", shown(state(&t0, "Own", "rows"))))
+    let text := result(save_of(&mut t0))
+    let t1 := step(t0)
+    // bumper ran after finder at tick 0 and saw its moves: a, b and c got 10 more.
+    expect(state(&t1, "Found", "rows") == 111213, concat("after bumper: ", shown(state(&t1, "Found", "rows"))))
+    expect(state(&t1, "Walk", "rows") == 111213, concat("walk after bumper: ", shown(state(&t1, "Walk", "rows"))))
+    let back := result(loaded_only(boot(), text))
+    let again := step(back)
+    expect(state(&again, "Found", "rows") == 111213, concat("after the load: ", shown(state(&again, "Found", "rows"))))
+    expect(text_of(&again) == text_of(&t1), concat("the loaded engine goes on as the uninterrupted one\n", text_of(&again)))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn lookup_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  lookup_test_1()
+}

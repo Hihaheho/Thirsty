@@ -1,0 +1,122 @@
+import std::base
+import std::text_ops
+
+// What the random test drives the store with: the operations, the
+// logical component values, and the texts rendered from them.
+//
+// World types (numbered in this order):
+//   0 `num`  one word,
+//   1 `pair` two words { a, b },
+//   2 `text` a Text (one word and a box),
+//   3 `buff` { amount, note: Text } (two words, one of them a box).
+// State slots: 0 is WorldState of `num`, 1 is State "sys" of `text`.
+pub(open) enum LV { Num(u64), Pair(u64, u64), Str(Text), Buff(u64, Text) }
+// Filters by number (`filter`): what each query reads.
+pub(open) enum Op {
+  Begin(u64, u64, u64),
+  Spawn(u64, u64),
+  Insert(u64, u64, u64, LV), Update(u64, u64, u64, LV), Remove(u64, u64, u64, u64), Despawn(u64, u64, u64),
+  StateSet(u64, u64, u64, LV), StateRead(u64, u64, u64), Bump(u64, u64), TickRead(u64, u64), SetTick(u64, u64, u64),
+  Read(u64, u64, u64, u64), Query(u64, u64, u64), Find(u64, u64, u64, u64), Across(u64, u64, u64),
+  Commit(u64, u64), Abort(u64, u64),
+  Branch(u64, u64, u64), Sync(u64), Save(u64), Rollback(u64), Primary(u64, u64), Active(u64, u64, Bool)
+}
+pub fn type_count(): u64 { 4 }
+pub fn pool(): u64 { 3 }
+pub fn filter_count(): u64 { 6 }
+
+pub fn n(x: u64): Text ! {div, overflow} { Text::of_u64(x) }
+pub fn line(tag: Text, args: List(u64)): Text ! {div, overflow} {
+  match args { Nil => tag, Cons(v, more) => line(Text::join("", [tag, "/", Text::of_u64(v)]), more) }
+}
+pub fn lv_type(v: &LV): u64 { match v { Num(_) => 0, Pair(_, _) => 1, Str(_) => 2, Buff(_, _) => 3 } }
+pub fn lv_text(v: &LV): Text ! {div, overflow} {
+  match v {
+    Num(x) => line("n", [x])
+    Pair(a, b) => line("p", [a, b])
+    Str(s) => Text::join("", ["s'", s, "'"])
+    Buff(a, s) => Text::join("", [line("b", [a]), "'", s, "'"])
+  }
+}
+pub fn op_text(o: &Op): Text ! {div, overflow} {
+  match o {
+    Begin(w, s, ns) => line("begin", [w, s, ns])
+    Spawn(w, s) => line("spawn", [w, s])
+    Insert(w, s, id, v) => Text::join(" ", [line("insert", [w, s, id]), lv_text(&v)])
+    Update(w, s, id, v) => Text::join(" ", [line("update", [w, s, id]), lv_text(&v)])
+    Remove(w, s, id, t) => line("remove", [w, s, id, t])
+    Despawn(w, s, id) => line("despawn", [w, s, id])
+    StateSet(w, s, k, v) => Text::join(" ", [line("state-set", [w, s, k]), lv_text(&v)])
+    StateRead(w, s, k) => line("state-read", [w, s, k])
+    Bump(w, s) => line("bump", [w, s])
+    TickRead(w, s) => line("tick-read", [w, s])
+    SetTick(w, s, t) => line("set-tick", [w, s, t])
+    Read(w, s, id, t) => line("read", [w, s, id, t])
+    Query(w, s, f) => line("query", [w, s, f])
+    Find(w, s, id, f) => line("find", [w, s, id, f])
+    Across(w, s, f) => line("across", [w, s, f])
+    Commit(w, s) => line("commit", [w, s])
+    Abort(w, s) => line("abort", [w, s])
+    Branch(w, t, src) => line("branch", [w, t, src])
+    Sync(w) => line("sync", [w])
+    Save(w) => line("savepoint", [w])
+    Rollback(w) => line("rollback", [w])
+    Primary(w, ns) => line("primary", [w, ns])
+    Active(w, ns, b) => line("active", [w, ns, if b { 1 } else { 0 }])
+  }
+}
+
+// Text values are lower-case letters; a blob holds [length, byte...] in
+// the store.
+pub fn letters(seed: u64, len: u64): Text ! {div, overflow, divzero} {
+  var out: List(Text) := Nil
+  var x := seed
+  var i: u64 := 0
+  while i < len {
+    x := mix(x)
+    let k := mod(x, 26)
+    out := Cons(alpha(k), out)
+    i := i + 1
+  }
+  Text::join("", out)
+}
+
+fn nth_text(xs: List(Text), k: u64): Text ! {overflow} { match xs { Nil => "z", Cons(x, rest) => if k == 0 { x } else { nth_text(rest, k - 1) } } }
+pub fn alpha(k: u64): Text ! {overflow} { nth_text(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"], k) }
+// xorshift64 (no multiplication: no overflow).
+pub fn mix(x0: u64): u64 ! {overflow} {
+  var x := if x0 == 0 { 88172645463325252 } else { x0 }
+  x := U64::xor(x, U64::shl(x, 13))
+  x := U64::xor(x, U64::shr(x, 7))
+  x := U64::xor(x, U64::shl(x, 17))
+  x
+}
+pub(open) struct Rng { s: u64 }
+pub fn next(r: &mut Rng): u64 ! {overflow} { r.s := mix(r.s); r.s }
+pub fn below(r: &mut Rng, k: u64): u64 ! {overflow, divzero} { if k == 0 { 0 } else { let x := next(&mut r); mod(x, k) } }
+
+// The blob of a Text on the store2 side.
+pub fn text_blob(s: &Text): List(u64) ! {div, overflow} {
+  var out: List(u64) := Nil
+  var i := Text::len(&s)
+  while i > 0 { i := i - 1; out := Cons(match Text::byte(&s, i) { Some(b) => U64::of_u8(b), None => 0 }, out) }
+  Cons(Text::len(&s), out)
+}
+pub fn letter(b: u64): Text ! {overflow} { if b < 97 || b > 122 { "?" } else { alpha(b - 97) } }
+// The transaction slot (0 or 1) an operation acts on; 9 for a world operation.
+pub fn slot_of(op: &Op): u64 {
+  match op {
+    Begin(_, s, _) | Spawn(_, s) | Insert(_, s, _, _) | Update(_, s, _, _) | Remove(_, s, _, _) | Despawn(_, s, _) => s
+    StateSet(_, s, _, _) | StateRead(_, s, _) | Bump(_, s) | TickRead(_, s) | SetTick(_, s, _) | Read(_, s, _, _) | Query(_, s, _) => s
+    Find(_, s, _, _) | Across(_, s, _) | Commit(_, s) | Abort(_, s) => s
+    _ => 9
+  }
+}
+pub fn world_of(op: &Op): u64 {
+  match op {
+    Begin(w, _, _) | Spawn(w, _) | Insert(w, _, _, _) | Update(w, _, _, _) | Remove(w, _, _, _) | Despawn(w, _, _) => w
+    StateSet(w, _, _, _) | StateRead(w, _, _) | Bump(w, _) | TickRead(w, _) | SetTick(w, _, _) | Read(w, _, _, _) | Query(w, _, _) => w
+    Find(w, _, _, _) | Across(w, _, _) | Commit(w, _) | Abort(w, _) | Branch(w, _, _) | Sync(w) | Save(w) | Rollback(w) => w
+    Primary(w, _) | Active(w, _, _) => w
+  }
+}

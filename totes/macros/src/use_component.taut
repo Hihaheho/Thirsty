@@ -1,0 +1,18 @@
+import api::entity_spec { Component, InitValue }
+import "component.taut" { component }
+
+@component!("game::health") => instance Component
+pub struct Health {
+  current: i64,
+  maximum: i64,
+}
+
+@component!("game::activity") => instance Component
+pub enum Activity {
+  Idle,
+  Working { remaining: i64 },
+}
+
+fn health_id(): Text { Component(Health)::registered().id }
+
+fn working(): InitValue { Component(Activity)::stored(Activity::Working { remaining: 2 }) }

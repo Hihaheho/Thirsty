@@ -1,0 +1,18 @@
+// `drink` heals every hero below the maximum by 4, in the phase Drink.
+import api::world { Entity, System, query, get, update, world_state_get, world_state_set }
+import macros::system { system }
+import arena::arena { Health, Hero, Trace }
+import flask_effects::heal { heal_sealed, Healths, HealArg, heal }
+
+pub struct Drinkers { entity: Entity, health: &Health, hero: &Hero }
+
+@system!("drink") => fn drink::system
+pub fn drink(): Unit ! {
+  query(Drinkers), ^query(Healths), get(Healths), System, update(Health), world_state_get(Trace), world_state_set(Trace), overflow, heal_sealed::heal,
+} {
+  each(perform query(<T: Drinkers>).iter(), (d: Drinkers) => {
+    if d.health.current < d.health.maximum {
+      heal(HealArg { target: d.entity, amount: 4 })
+    }
+  })
+}

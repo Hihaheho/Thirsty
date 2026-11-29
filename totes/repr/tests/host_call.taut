@@ -1,0 +1,487 @@
+import std::base
+import nir::model { NTy, NWidth, NQuant, NIndirect, n_ty_eq }
+import "../src/host.taut" { Entry, host_with_functions, install_generation, load_ticket }
+import "drive.taut" { Stop, Val, drive_resume, wake_ticket }
+import "../src/compile.taut" { compile }
+import "../src/isa.taut" { Image, Argument, Slot }
+import "../src/image_codec.taut" { encode_image, decode_image }
+import "../src/interpreter.taut" { Machine, Halt, start, drive, resume_value, active_frame, host_call }
+import "../src/fiber.taut" { park, resume_fiber, save_body, load_body, release_fiber }
+import "../src/pages.taut" { Heap, heap, allocate }
+import "../src/pool.taut" { Pool, store_pool }
+import "../src/memory.taut" { read_word, write_word }
+import "../src/text.taut" { get_text }
+import "../src/types.taut" { Types, HostFunction, lookup, intern, register_host, host_base }
+import "../src/view.taut" { Handle, handle_at }
+import "../src/build.taut" { Part, host_closure, construct_labelled, list_value, int_value, arguments }
+
+fn plain_source(): Text {
+  "fn plain@0(f#0: fn(i64) -> i64 shared S, x#1: i64): i64 M = { let a#2 := f#0(copy x#1): i64; add<i64>(move a#2, 1i64) }"
+}
+fn rows_data(): Text {
+  "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\ndata shared struct Rows clone as \"Rows\" {\n  Rows::Mk(iter: fn() -> List(i64) shared S, get: fn(i64) -> i64 shared S),\n}\n"
+}
+fn field_source(): Text {
+  concat(rows_data(), "fn field@0(r#0: Rows, x#1: i64): i64 M = { let a#2 := (clone r#0.get: fn(i64) -> i64 shared S)(copy x#1): i64; let xs#3 := (clone r#0.iter: fn() -> List(i64) shared S)(): List(i64); match xs#3 { List::Nil => copy a#2, List::Cons(y#4: i64, rest#5: List(i64)) => add<i64>(copy a#2, copy y#4), } }")
+}
+fn twice_source(): Text {
+  concat(rows_data(), "fn twice@0(r#0: Rows, x#1: i64): i64 M = { let a#2 := (clone r#0.get: fn(i64) -> i64 shared S)(copy x#1): i64; let b#3 := (clone r#0.get: fn(i64) -> i64 shared S)(copy a#2): i64; add<i64>(copy a#2, copy b#3) }")
+}
+fn handled_source(): Text {
+  "op 0 ask(): i64 resume 1\nfn under@0(f#0: fn(i64) -> i64 shared S, x#1: i64): i64 M = handle 0 M do { let a#2 := f#0(copy x#1): i64; let b#3 := perform ask() resume 1: i64; add<i64>(a#2, b#3) } with { suspend ask() params() answer i64 k k#4 => { let r#5 := resume k#4(100i64): i64; add<i64>(r#5, 1000i64) }, }: i64"
+}
+
+// The engine's row functions (`thirsty::rows_iter`, `thirsty::world_rows_iter`)
+// and two host functions of this test that take an argument, one capture
+// schema per name.
+fn row_functions(): List(HostFunction) {
+  let row := NStd("$type", Nil)
+  [
+    HostFunction { name: "thirsty::rows_iter", captures: [row, NBool], saveable: true },
+    HostFunction { name: "test::lookup", captures: [row, NBool], saveable: true },
+    HostFunction { name: "thirsty::world_rows_iter", captures: [row, NText], saveable: true },
+    HostFunction { name: "test::world_lookup", captures: [row, NText], saveable: true }
+  ]
+}
+fn known(ts: &mut Types, caps: List(NTy)): Bool ! {div, overflow} {
+  match caps { Nil => true, Cons(t, rest) => match intern(Nil, &mut ts, t) { Ok(_) => known(&mut ts, rest), Err(_) => false } }
+}
+fn bind(img: &mut Image, fs: List(HostFunction)): Bool ! {div, overflow} {
+  match fs {
+    Nil => true
+    Cons(f, rest) => match register_host(&mut img.types, f) {
+      None => false
+      Some(_) => known(&mut img.types, f.captures) && bind(&mut img, rest)
+    }
+  }
+}
+fn bound(source: Text, fs: List(HostFunction)): Result(Image, Text) ! {div, overflow} {
+  match compile(source) {
+    Err(e) => Err(e)
+    Ok(compiled) => { var img := compiled; if bind(&mut img, fs) { Ok(img) } else { Err("host registration") } }
+  }
+}
+
+fn word(h: &Heap, p: u64): u64 { match read_word(&h.mem, p) { Some(v) => v, None => 0 } }
+fn environment(h: &mut Heap, id: u64, first: u64, second: u64): u64 ! {div, overflow} {
+  let env := allocate(&mut h, 4)
+  let wrote := write_word(&mut h.mem, env, 18446744073709551615) && write_word(&mut h.mem, env + 1, id) &&
+    write_word(&mut h.mem, env + 2, first) && write_word(&mut h.mem, env + 3, second)
+  env
+}
+// A host function value built from the registered capture schema; the result
+// is the address of its box: [ count | function number | row type | second capture ].
+fn host_env(h: &mut Heap, img: &Image, name: Text, second: Part): Result(u64, Text) ! {div, overflow, divzero} {
+  match host_closure(&mut h, &img.types, name, [PType(NInt(NW64)), second]) {
+    Ok(f) => Ok(word(&h, f.addr))
+    Err(e) => Err(e)
+  }
+}
+fn scalar(h: &mut Heap, value: u64): u64 ! {div, overflow} {
+  let at := allocate(&mut h, 1)
+  let wrote := write_word(&mut h.mem, at, value)
+  at
+}
+// The entry arguments of a function taking a closure and an i64.
+fn closure_arguments(h: &mut Heap, env: u64, x: u64): List(Argument) ! {div, overflow} {
+  let f := scalar(&mut h, env)
+  let n := scalar(&mut h, x)
+  [Argument { src: f, words: 1 }, Argument { src: n, words: 1 }]
+}
+// Rows whose `get` (a lookup of this test) reads across namespaces and whose
+// `iter` does not.
+fn rows_arguments(h: &mut Heap, img: &Image, x: u64): Result(List(Argument), Text) ! {div, overflow, divzero} {
+  let row := PType(NInt(NW64))
+  let iter_value := host_closure(&mut h, &img.types, "thirsty::rows_iter", [row, PBool(false)])
+  let get_value := host_closure(&mut h, &img.types, "test::lookup", [row, PBool(true)])
+  match #(iter_value, get_value, Vec::get(&img.bodies, 0)) {
+    #(Ok(iter), Ok(get), Some(b)) => match construct_labelled(&mut h, &img.types, NData("Rows", Nil), "Mk", [#("get", PValue(get)), #("iter", PValue(iter))]) {
+      Err(e) => Err(e)
+      Ok(rows) => { let at := scalar(&mut h, x); arguments(&mut h, &img.types, b.params, [rows, handle_at(NInt(NW64), at)]) }
+    }
+    #(Err(e), _, _) => Err(e)
+    #(_, Err(e), _) => Err(e)
+    _ => Err("missing function")
+  }
+}
+
+struct Stopped { name: Text, row: u64, second: u64, arguments: List(u64), types: List(NTy), result: NTy, quantity: NQuant }
+fn argument_words(h: &Heap, base: u64, xs: List(Slot)): List(u64) ! {div, overflow} {
+  match xs { Nil => Nil, Cons(s, rest) => Cons(word(&h, base + s.offset), argument_words(&h, base, rest)) }
+}
+fn argument_types(xs: List(Slot)): List(NTy) {
+  match xs { Nil => Nil, Cons(s, rest) => Cons(s.ty, argument_types(rest)) }
+}
+fn to_host(h: &mut Heap, img: &Image, m: &mut Machine): Result(Stopped, Text) ! {div, overflow, divzero} {
+  match drive(&mut h, &img, &mut m).halt {
+    Performed(id) => match #(host_call(&h, &img, &m), Vec::get(&img.effects, id)) {
+      #(Some(call), Some(site)) => Ok(Stopped {
+        name: call.function.name, row: word(&h, call.captures), second: word(&h, call.captures + 1),
+        arguments: argument_words(&h, active_frame(&m) + 3, site.args), types: argument_types(site.args),
+        result: site.result.ty, quantity: site.quantity
+      })
+      _ => Err("the stop is not a host function call")
+    }
+    Stuck(e) => Err(concat("stuck: ", e))
+    _ => Err("did not stop")
+  }
+}
+fn to_value(h: &mut Heap, img: &Image, m: &mut Machine): Result(u64, Text) ! {div, overflow, divzero} {
+  match drive(&mut h, &img, &mut m).halt {
+    Value(addr) => Ok(word(&h, addr))
+    Stuck(e) => Err(concat("stuck: ", e))
+    _ => Err("did not finish")
+  }
+}
+fn answer(h: &mut Heap, img: &Image, m: &mut Machine, value: u64): Result(Unit, Text) ! {div, overflow} {
+  let at := scalar(&mut h, value)
+  resume_value(&mut h, &img, &mut m, NInt(NW64), at)
+}
+fn check(ok: Bool, why: Text): Result(Unit, Text) { if ok { Ok(()) } else { Err(why) } }
+fn all(xs: List(Result(Unit, Text))): Result(Unit, Text) {
+  match xs { Nil => Ok(()), Cons(Err(e), _) => Err(e), Cons(Ok(_), rest) => all(rest) }
+}
+fn one_i64(ts: List(NTy)): Bool ! {div} {
+  match ts { Cons(t, Nil) => n_ty_eq(t, NInt(NW64)), _ => false }
+}
+fn report(r: Result(Unit, Text), what: Text): Unit ! {fail(Text)} {
+  match r { Ok(_) => expect(true, what), Err(e) => expect(false, e) }
+}
+
+fn call_with_captures(): Result(Unit, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  match bound(plain_source(), row_functions()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      match host_env(&mut h, &img, "test::world_lookup", PText("w1")) {
+        Err(e) => Err(e)
+        Ok(env) => {
+          let dst := allocate(&mut h, 1)
+          let args := closure_arguments(&mut h, env, 5)
+          match start(&mut h, &img, 0, args, 0, dst, 8) {
+            Err(e) => Err(e)
+            Ok(initial) => {
+              var m := initial
+              match to_host(&mut h, &img, &mut m) {
+                Err(e) => Err(e)
+                Ok(s) => {
+                  let seen := all([
+                    check(s.name == "test::world_lookup", concat("performed ", s.name)),
+                    check(Some(s.row) == lookup(&img.types, NInt(NW64)), "row type capture"),
+                    check(get_text(&h.mem, s.second) == Some("w1"), "world capture"),
+                    check(s.arguments == [5], "call argument follows the captures"),
+                    check(one_i64(s.types), "argument type"),
+                    check(n_ty_eq(s.result, NInt(NW64)), "declared result type"),
+                    check(s.quantity == NQOne, "resumption quantity")
+                  ])
+                  let wrong := scalar(&mut h, 1)
+                  match #(seen, resume_value(&mut h, &img, &mut m, NBool, wrong)) {
+                    #(Err(e), _) => Err(e)
+                    #(_, Ok(_)) => Err("a Bool answered an i64 call")
+                    #(Ok(_), Err(_)) => match answer(&mut h, &img, &mut m, 41) {
+                      Err(e) => Err(e)
+                      Ok(_) => match to_value(&mut h, &img, &mut m) {
+                        Err(e) => Err(e)
+                        Ok(v) => check(v == 42 && word(&h, dst) == 42, "the answer did not reach the call destination")
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("a host closure call performs its name with captures then arguments and continues with the typed answer", () => {
+  let r := handle { call_with_captures() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "world_lookup received (i64 row type, \"w1\", 5) and its i64 answer 41 returned 42")
+})
+
+fn list_answer(h: &mut Heap, img: &Image, m: &mut Machine, element: i64): Result(Unit, Text) ! {div, overflow, divzero} {
+  let ty := NData("List", [NInt(NW64)])
+  let item := int_value(&mut h, element)
+  match list_value(&mut h, &img.types, ty, [item]) {
+    Err(e) => Err(e)
+    Ok(xs) => resume_value(&mut h, &img, &mut m, ty, xs.addr)
+  }
+}
+fn call_through_fields(): Result(Unit, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  match bound(field_source(), row_functions()) {
+    Err(e) => Err(e)
+    Ok(img) => match rows_arguments(&mut h, &img, 5) {
+      Err(e) => Err(e)
+      Ok(args) => {
+        let dst := allocate(&mut h, 1)
+        match start(&mut h, &img, 0, args, 0, dst, 8) {
+          Err(e) => Err(e)
+          Ok(initial) => {
+            var m := initial
+            match to_host(&mut h, &img, &mut m) {
+              Err(e) => Err(e)
+              Ok(get) => match #(check(get.name == "test::lookup" && get.second == 1 && get.arguments == [5], concat("first field call performed ", get.name)), answer(&mut h, &img, &mut m, 20)) {
+                #(Err(e), _) => Err(e)
+                #(_, Err(e)) => Err(e)
+                _ => match to_host(&mut h, &img, &mut m) {
+                  Err(e) => Err(e)
+                  Ok(iter) => {
+                    let seen := all([
+                      check(iter.name == "thirsty::rows_iter", concat("second field call performed ", iter.name)),
+                      check(iter.second == 0 && Some(iter.row) == lookup(&img.types, NInt(NW64)), "iter captures"),
+                      check(iter.arguments == Nil, "iter takes no call argument"),
+                      check(n_ty_eq(iter.result, NData("List", [NInt(NW64)])), "iter result type")
+                    ])
+                    let wrong := scalar(&mut h, 7)
+                    match #(seen, resume_value(&mut h, &img, &mut m, NInt(NW64), wrong)) {
+                      #(Err(e), _) => Err(e)
+                      #(_, Ok(_)) => Err("an i64 answered a List(i64) call")
+                      _ => match list_answer(&mut h, &img, &mut m, 7) {
+                        Err(e) => Err(e)
+                        Ok(_) => match to_value(&mut h, &img, &mut m) {
+                          Err(e) => Err(e)
+                          Ok(v) => check(v == 27, "get 20 plus the first row 7")
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("host closures stored in the fields of Rows are called through the fields", () => {
+  let r := handle { call_through_fields() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "the lookup answered 20 and Rows.iter answered [7], returning 27")
+})
+
+// Stops `twice` in its first `get`, parks it and saves it with the answer 10.
+struct Saved { code: Text, fiber: Text }
+fn saved_first_get(): Result(Saved, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  var store := store_pool()
+  match bound(twice_source(), row_functions()) {
+    Err(e) => Err(e)
+    Ok(img) => match #(rows_arguments(&mut h, &img, 5), encode_image(&img)) {
+      #(Err(e), _) => Err(e)
+      #(_, Err(e)) => Err(e)
+      #(Ok(args), Ok(code)) => {
+        let dst := allocate(&mut h, 1)
+        match start(&mut h, &img, 0, args, 0, dst, 8) {
+          Err(e) => Err(e)
+          Ok(initial) => {
+            var m := initial
+            match to_host(&mut h, &img, &mut m) {
+              Err(e) => Err(e)
+              Ok(s) => match #(check(s.name == "test::lookup" && s.arguments == [5], "first get"), park(&mut h, &mut store, &img, &m, 1)) {
+                #(Err(e), _) => Err(e)
+                #(_, Err(e)) => Err(e)
+                #(Ok(_), Ok(parked)) => {
+                  var fiber := parked
+                  let wake := scalar(&mut h, 10)
+                  let text := save_body(&mut h, &img, &fiber, wake)
+                  let freed := release_fiber(&mut h, &mut store, &img, &mut fiber)
+                  match text { Err(e) => Err(e), Ok(t) => if freed { Ok(Saved { code: code, fiber: t }) } else { Err("release") } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+fn restored_image(code: Text, fs: List(HostFunction)): Result(Image, Text) ! {div, overflow} {
+  match decode_image(code) {
+    Err(e) => Err(e)
+    Ok(decoded) => { var img := decoded; if bind(&mut img, fs) { Ok(img) } else { Err("host registration") } }
+  }
+}
+fn resume_saved(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match saved_first_get() {
+    Err(e) => Err(e)
+    // The receiving image numbers the same names differently.
+    Ok(saved) => match restored_image(saved.code, List::reverse(row_functions())) {
+      Err(e) => Err(e)
+      Ok(img) => {
+        var h := heap(true)
+        var store := store_pool()
+        match load_body(&mut h, &mut store, &img, 7, saved.fiber) {
+          Err(e) => Err(e)
+          Ok(b) => {
+            let wake := b.wake_type
+            let boxed := b.wake_box
+            var fiber := b.fiber
+            let dst := allocate(&mut h, 1)
+            let out := match resume_fiber(&mut h, &img, &mut fiber, wake, boxed + 1, dst) {
+              Err(e) => Err(e)
+              Ok(machine) => {
+                var m := machine
+                match to_host(&mut h, &img, &mut m) {
+                  Err(e) => Err(e)
+                  Ok(s) => {
+                    let seen := all([
+                      check(s.name == "test::lookup", concat("restored field call performed ", s.name)),
+                      check(s.second == 1 && Some(s.row) == lookup(&img.types, NInt(NW64)), "restored captures"),
+                      check(s.arguments == [10], "the saved answer is the next argument")
+                    ])
+                    match #(seen, answer(&mut h, &img, &mut m, 32)) {
+                      #(Err(e), _) => Err(e)
+                      #(_, Err(e)) => Err(e)
+                      _ => match to_value(&mut h, &img, &mut m) { Err(e) => Err(e), Ok(v) => check(v == 42, "10 plus 32") }
+                    }
+                  }
+                }
+              }
+            }
+            let freed := release_fiber(&mut h, &mut store, &img, &mut fiber)
+            match out { Err(e) => Err(e), Ok(_) => check(freed, "release") }
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("a fiber stopped in a host closure call is saved, restored into a fresh heap and resumed with the answer", () => {
+  let r := handle { resume_saved() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "the restored lookup was called again with the saved answer 10 and returned 42")
+})
+
+fn stuck_reason(source: Text, fs: List(HostFunction), id: u64): Result(Text, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  match bound(source, fs) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      let env := environment(&mut h, id, 0, 0)
+      let dst := allocate(&mut h, 1)
+      let args := closure_arguments(&mut h, env, 5)
+      match start(&mut h, &img, 0, args, 0, dst, 8) {
+        Err(e) => Err(e)
+        Ok(initial) => {
+          var m := initial
+          let out := drive(&mut h, &img, &mut m)
+          match out.halt { Stuck(e) => Ok(e), _ => Err("an unknown host function did not stop the run with a reason") }
+        }
+      }
+    }
+  }
+}
+fn unknown_functions(): Result(Unit, Text) ! {div, overflow, divzero} {
+  let other := [HostFunction { name: "probe::other", captures: [NStd("$type", Nil), NBool], saveable: true }]
+  match #(stuck_reason(plain_source(), row_functions(), host_base() + 99), stuck_reason(plain_source(), Nil, host_base()), saved_first_get()) {
+    #(Err(e), _, _) => Err(e)
+    #(_, Err(e), _) => Err(e)
+    #(_, _, Err(e)) => Err(e)
+    #(Ok(beyond), Ok(empty), Ok(saved)) => match restored_image(saved.code, other) {
+      Err(e) => Err(e)
+      Ok(img) => {
+        var h := heap(true)
+        var store := store_pool()
+        let loaded := match load_body(&mut h, &mut store, &img, 7, saved.fiber) { Err(e) => Some(e), Ok(_) => None }
+        all([
+          check(beyond == "missing host function", concat("number past the table: ", beyond)),
+          check(empty == "missing host function", concat("empty table: ", empty)),
+          check(loaded == Some("saved local value"), "a save naming an unregistered host function was loaded")
+        ])
+      }
+    }
+  }
+}
+
+perform test("an unknown host function number or an unregistered saved name is reported", () => {
+  let r := handle { unknown_functions() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "both calls stopped with \"missing host function\" and the load failed with \"saved local value\"")
+})
+
+fn below_handler(): Result(Unit, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  var store := store_pool()
+  match bound(handled_source(), row_functions()) {
+    Err(e) => Err(e)
+    Ok(img) => match host_env(&mut h, &img, "test::lookup", PBool(false)) {
+      Err(e) => Err(e)
+      Ok(env) => {
+        let dst := allocate(&mut h, 1)
+        let args := closure_arguments(&mut h, env, 5)
+        match start(&mut h, &img, 0, args, 0, dst, 8) {
+          Err(e) => Err(e)
+          Ok(initial) => {
+            var m := initial
+            match to_host(&mut h, &img, &mut m) {
+              Err(e) => Err(e)
+              Ok(s) => match #(check(s.name == "test::lookup" && s.arguments == [5], "host call inside handle"), park(&mut h, &mut store, &img, &m, 1)) {
+                #(Err(e), _) => Err(e)
+                #(_, Err(e)) => Err(e)
+                #(Ok(_), Ok(parked)) => {
+                  var fiber := parked
+                  let again := allocate(&mut h, 1)
+                  let five := scalar(&mut h, 5)
+                  let out := match resume_fiber(&mut h, &img, &mut fiber, NInt(NW64), five, again) {
+                    Err(e) => Err(e)
+                    Ok(machine) => {
+                      var resumed := machine
+                      match to_value(&mut h, &img, &mut resumed) { Err(e) => Err(e), Ok(v) => check(v == 1105, "host answer 5, the handler's resume value 100 and its 1000") }
+                    }
+                  }
+                  let twice := match resume_fiber(&mut h, &img, &mut fiber, NInt(NW64), five, again) { Err(e) => e == "resume", Ok(_) => false }
+                  let freed := release_fiber(&mut h, &mut store, &img, &mut fiber)
+                  match out { Err(e) => Err(e), Ok(_) => check(twice && freed, "a second answer to the same host call was accepted") }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("a host closure call under a content handler reaches the host and is answered once", () => {
+  let r := handle { below_handler() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "the call stopped at the host under handle, parked, resumed to 1105 and refused a second answer")
+})
+
+// The same save enters a world through its host table. The host sees the
+// function's name with the captures first, as the adapter call showed them.
+fn through_host(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match saved_first_get() {
+    Err(e) => Err(e)
+    Ok(saved) => {
+      var h := heap(true)
+      var store := store_pool()
+      var host := host_with_functions(row_functions())
+      match install_generation(&mut host, twice_source(), [Entry { registration: "twice", function: 0 }]) {
+        Err(e) => Err(e)
+        Ok(gen) => match load_ticket(&mut h, &mut store, &mut host, gen, saved.fiber) {
+          Err(e) => Err(e)
+          Ok(ticket) => match wake_ticket(&mut h, &mut store, &mut host, ticket) {
+            NeedHost(name, Cons(VType("i64"), Cons(VBool(true), Cons(VInt(10), Nil))), next) => if name != "test::lookup" { Err(concat("the host saw ", name)) } else {
+              match drive_resume(&mut h, &mut store, &mut host, next, VInt(32)) {
+                Finished(VInt(42)) => Ok(())
+                Failed(e) => Err(e)
+                _ => Err("did not finish with 42")
+              }
+            }
+            NeedHost(name, _, _) => Err(concat("unexpected host arguments of ", name))
+            Failed(e) => Err(e)
+            _ => Err("the woken fiber did not stop in the host function")
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("a world reports a host closure call as the function name with captures before the arguments", () => {
+  let r := handle { through_host() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "the host received test::lookup(i64 row type, true, 10) and its answer 32 finished with 42")
+})

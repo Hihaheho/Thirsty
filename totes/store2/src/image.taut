@@ -1,0 +1,61 @@
+import std::base
+import std::list
+import std::text_ops
+import "value.taut" { TypeKey, Layout, Registry, register_type, type_count, forget_types_from }
+import "world.taut" { World }
+
+// What one program image may do with the world's types. The store keeps no
+// descriptors: the engine maps its own descriptors to world numbers
+// (`numbers`, in binding order). `kept` are the types the image's content
+// no longer registers while the world still stores them: they get world
+// numbers (so rows and State values of them are exported, restored, copied
+// by branch, sync and share and audited like any other), but the image's
+// content may not write them (`may_write` is false for them).
+pub(open) struct Binding { key: TypeKey, layout: Layout }
+pub(open) struct Image { numbers: List(u64), kept: List(u64), writable: Vec(Bool) }
+
+fn bind_all(w: &mut World, xs: List(Binding), out: &mut List(u64)): Option(Text) ! {div, overflow} {
+  var rest := xs
+  var error: Option(Text) := None
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(b, tail) => { match register_type(&mut w.catalog, b.key, b.layout) { Err(e) => { error := Some(e) }, Ok(n) => { *out := Cons(n, out) } }; rest := tail }
+    }
+  }
+  error
+}
+fn mark(v: &mut Vec(Bool), xs: List(u64), value: Bool): Unit ! {div, overflow} {
+  var rest := xs
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(n, tail) => { while Vec::len(&v) <= n { Vec::push(&mut v, false) }; match Vec::get_mut(&mut v, n) { Some(s) => { if value { *s := true } }, None => {} }; rest := tail }
+    }
+  }
+}
+// A failed binding numbers nothing: the types it registered are dropped.
+pub fn bind_image(w: &mut World, bindings: List(Binding), kept: List(Binding)): Result(Image, Text) ! {div, overflow} {
+  let start := type_count(&w.catalog)
+  var made: List(u64) := Nil
+  var held: List(u64) := Nil
+  let first := bind_all(&mut w, bindings, &mut made)
+  let second := match first { None => bind_all(&mut w, kept, &mut held), Some(e) => Some(e) }
+  match second {
+    Some(e) => { forget_types_from(&mut w.catalog, start); Err(e) }
+    None => {
+      var writable: Vec(Bool) := Vec::new()
+      mark(&mut writable, held, false)
+      // A type both registered and kept is registered.
+      mark(&mut writable, made, true)
+      Ok(Image { numbers: List::reverse(made), kept: List::reverse(held), writable: writable })
+    }
+  }
+}
+fn nth(xs: List(u64), i: u64): Option(u64) ! {overflow} { match xs { Nil => None, Cons(x, rest) => if i == 0 { Some(x) } else { nth(rest, i - 1) } } }
+// The world number of the image's `i`-th binding (kept types have none).
+pub fn image_type(im: &Image, i: u64): Option(u64) ! {overflow} { nth(im.numbers, i) }
+pub fn kept_type(im: &Image, i: u64): Option(u64) ! {overflow} { nth(im.kept, i) }
+pub fn may_write(im: &Image, ty: u64): Bool { match Vec::get(&im.writable, ty) { Some(b) => b == true, None => false } }

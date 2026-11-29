@@ -1,0 +1,56 @@
+import std::base
+import "value.taut" { Layout, Registry, layout_of, word_at }
+import "chunk.taut" { Chunk, stride, has }
+import "pages.taut" { page_at, page_count }
+import "nodes.taut" { at }
+import "version.taut" { Version, arch_at, type_column, ids_of }
+
+// The chunk-by-chunk scan of parallel.md §2: the caller takes one run per
+// page (the chunk of each column it reads and the present bits) and reads
+// its 64 rows from the chunks it holds, without a lookup per row.
+pub(open) struct Run { page: u64, present: u64, ids: Chunk, cols: List(Chunk) }
+// The runs of archetype `arch` of `v` for columns `types`, in page order.
+pub fn runs(v: &Version, arch: u64, types: List(u64)): Result(List(Run), Text) ! {div, overflow} {
+  match arch_at(&v, arch) {
+    None => Err("unknown archetype")
+    Some(x) => {
+      var cols: List(u64) := Nil
+      var rest := types
+      var bad := false
+      var more := true
+      while more { match rest { Nil => { more := false }, Cons(t, tail) => { match type_column(&x.types, t) { Some(c) => { cols := Cons(c, cols) }, None => { bad := true } }; rest := tail } } }
+      if bad { Err("the archetype has no such column") } else {
+        let order := List::reverse(cols)
+        var out: List(Run) := Nil
+        var p := page_count(&x.pages)
+        while p > 0 {
+          p := p - 1
+          match page_at(&x.pages, p) {
+            None => {}
+            Some(pg) => match ids_of(&pg) {
+              None => {}
+              Some(idc) => { out := Cons(Run { page: p, present: idc.present, ids: idc, cols: chunks_of(&pg.cols, order) }, out) }
+            }
+          }
+        }
+        Ok(out)
+      }
+    }
+  }
+}
+pub fn run_entity(r: &Run, slot: u64): u64 ! {div, overflow} { word_at(&r.ids.words, slot * 2 + 1) }
+// Row `slot` of chunk `c` (layout `l`) into `buf`: its version, then its
+// row words (and, for a boxed layout, its blob address).
+pub fn row_words(c: &Chunk, l: &Layout, slot: u64, buf: &mut Vec(u64)): Bool ! {div, overflow} {
+  if not(has(c.present, slot)) { false } else {
+    let base := slot * stride(&l)
+    var i: u64 := 0
+    while i < stride(&l) { Vec::push(&mut buf, word_at(&c.words, base + i)); i := i + 1 }
+    true
+  }
+}
+// Word `k` of the row in `slot` of chunk `c`: the inner loop of a scan.
+pub fn row_word(c: &Chunk, l: &Layout, slot: u64, k: u64): u64 ! {div, overflow} { word_at(&c.words, slot * stride(&l) + 1 + k) }
+fn chunks_of(cols: &Vec(Chunk), order: List(u64)): List(Chunk) {
+  match order { Nil => Nil, Cons(c, rest) => match at(&cols, c) { Some(ch) => Cons(ch, chunks_of(&cols, rest)), None => chunks_of(&cols, rest) } }
+}

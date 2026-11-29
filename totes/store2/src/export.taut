@@ -1,0 +1,117 @@
+import std::base
+import std::list
+import std::text_ops
+import "value.taut" { Value, TypeKey, Registry, key_of, state_name, word_at, words_list }
+import "chunk.taut" { Row, has, chunk_row }
+import "pages.taut" { page_at, page_count }
+import "version.taut" { Version, Cell, arch_at, arch_count, arch_row, type_list, ids_of }
+import "nodes.taut" { at, size }
+
+// A save names every type by its public key and schema version, in this
+// order: each archetype in archetype order (empty ones too), then its living rows in row order,
+// each with its components in type order. World type numbers and stamps
+// never leave the store.
+pub(open) enum Saved(A: Shared) {
+  SavedArchetype(List(TypeKey)), SavedEntity(u64), SavedComponent(TypeKey, u64, A)
+}
+pub(open) struct SavedState(A: Shared) { owner: Text, key: TypeKey, version: u64, value: A }
+
+fn keys_of(r: &Registry, types: List(u64)): Result(List(TypeKey), Text) {
+  match types {
+    Nil => Ok(Nil)
+    Cons(t, rest) => match key_of(&r, t) {
+      None => Err("a stored column type has no public type ID")
+      Some(k) => match keys_of(&r, rest) { Ok(ks) => Ok(Cons(k, ks)), Err(e) => Err(e) }
+    }
+  }
+}
+pub fn rev_export<A: Shared>(r: &Registry, v: &Version, encode: (u64, &Value) -> Result(A, Text) ! {div, overflow}): Result(List(Saved(A)), Text) ! {div, overflow} {
+  var out: List(Saved(A)) := Nil
+  var error: Option(Text) := None
+  var a: u64 := 0
+  while a < arch_count(&v) && error == None {
+    match arch_at(&v, a) {
+      None => {}
+      Some(x) => {
+        let types := type_list(&x.types)
+        match keys_of(&r, types) {
+          Err(e) => { error := Some(e) }
+          Ok(keys) => {
+            out := Cons(SavedArchetype(keys), out)
+            // Page by page: the page's chunks are taken once, then each
+            // living row's components are read from them.
+            let ncols := Vec::len(&x.types)
+            var pi: u64 := 0
+            while pi * 64 < x.rows && error == None {
+              match page_at(&x.pages, pi) {
+                None => {}
+                Some(p) => match ids_of(&p) {
+                  None => {}
+                  Some(idc) => {
+                    var slot: u64 := 0
+                    while slot < 64 && pi * 64 + slot < x.rows && error == None {
+                      if has(idc.present, slot) {
+                        out := Cons(SavedEntity(word_at(&idc.words, slot * 2 + 1)), out)
+                        var c: u64 := 0
+                        var ks := keys
+                        while c < ncols && error == None {
+                          match #(ks, at(&p.cols, c), Vec::get(&x.layouts, c)) {
+                            #(Cons(k, krest), Some(ch), Some(l)) => {
+                              match chunk_row(&ch, &l, slot) {
+                                None => {}
+                                Some(rw) => match encode(word_at(&x.types, c), &rw.value) { Err(e) => { error := Some(e) }, Ok(enc) => { out := Cons(SavedComponent(k, rw.version, enc), out) } }
+                              }
+                              ks := krest
+                            }
+                            _ => {}
+                          }
+                          c := c + 1
+                        }
+                      }
+                      slot := slot + 1
+                    }
+                  }
+                }
+              }
+              pi := pi + 1
+            }
+          }
+        }
+      }
+    }
+    a := a + 1
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+fn placed(xs: List(u64 × u64), order: u64, slot: u64): List(u64 × u64) {
+  match xs { Nil => [#(order, slot)], Cons(x, rest) => if order < x.fst { Cons(#(order, slot), xs) } else { Cons(x, placed(rest, order, slot)) } }
+}
+// The State slots that hold a value, in the order they were first set.
+pub fn states_in_order(v: &Version): List(u64) ! {div, overflow} {
+  var found: List(u64 × u64) := Nil
+  var i: u64 := 0
+  while i < size(&v.states) { match at(&v.states, i) { Some(c) => match c.value { Some(_) => { found := placed(found, c.order, i) }, None => {} }, None => {} }; i := i + 1 }
+  List::map((x: u64 × u64) => x.snd, found)
+}
+pub fn states_export<A: Shared>(r: &Registry, v: &Version, encode: (u64, &Value) -> Result(A, Text) ! {div, overflow}): Result(List(SavedState(A)), Text) ! {div, overflow} {
+  var out: List(SavedState(A)) := Nil
+  var error: Option(Text) := None
+  var rest := states_in_order(&v)
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(slot, tail) => {
+        rest := tail
+        match #(at(&v.states, slot), state_name(&r, slot)) {
+          #(Some(c), Some(named)) => match c.value {
+            Some(val) => match encode(slot, &val) { Err(e) => { error := Some(e) }, Ok(enc) => { out := Cons(SavedState { owner: named.fst, key: named.snd, version: c.version, value: enc }, out) } }
+            None => {}
+          }
+          _ => { error := Some("a stored State slot has no registration") }
+        }
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}

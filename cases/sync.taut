@@ -1,0 +1,104 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Run from thirsty/ with read access to fixtures/ and permission to invoke
+// the compiler. fixtures/trio: main has one namespace; trio::ahead has
+// trio::one (primary), trio::two and trio::three; its `wake` (trio::one)
+// makes the other two active. Every system is gated on main's marker;
+// `nap` waits 3 ticks; `bump` adds 100 to Ticks in trio::two only.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { parked_in, started, stepped, synced }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/trio/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/trio", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs {
+    Nil => perform scenario_failed(concat("missing namespace: ", name))
+    Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) }
+  }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `name` of WorldState `ty` in namespace `ns` of `world`; -9 if unset.
+fn field(e: &Engine, world: Text, ns: Text, ty: Text, name: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, world), ns)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, name)
+    Nil => -9
+  }
+}
+fn ahead_ticks(e: &Engine, ns: Text): i64 ! {scenario_failed, div, overflow} { field(e, "trio::ahead", ns, "Ticks", "count") }
+fn ahead_naps(e: &Engine, ns: Text): i64 × i64 ! {scenario_failed, div, overflow} {
+  #(field(e, "trio::ahead", ns, "Naps", "started"), field(e, "trio::ahead", ns, "Naps", "woke"))
+}
+fn active(e: &Engine, ns: Text): Bool ! {scenario_failed, div, overflow} { find(observe_world_of(e, "trio::ahead"), ns).active }
+
+fn sync_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("sync.taut::a sync into a world of three active namespaces gives each the source's primary; they then diverge and each resumes the continuation", () => {
+  handle {
+    // Advance 1: in main, tally makes Ticks 1 and nap keeps 1 and waits
+    // until tick 3. trio::ahead has no marker, so nothing runs there.
+    let one := result(stepped(boot()))
+    expect(ahead_ticks(&one, "trio::one") == -9, "nothing ran in trio::ahead before a sync")
+    expect(not(active(&one, "trio::two")) && not(active(&one, "trio::three")), "trio::two and trio::three start inactive")
+    // The first sync brings the marker; at advance 2 wake (trio::one) makes
+    // the other two active, applied when trio::ahead's step ends.
+    let two := result(stepped(result(synced(one, "trio::ahead", "main"))))
+    expect(active(&two, "trio::two") && active(&two, "trio::three"), "content made trio::two and trio::three active")
+    expect(ahead_ticks(&two, "trio::one") == 2 && ahead_ticks(&two, "trio::two") == 1, "only trio::one ran while the others were inactive")
+    // The sync under test: main is at tick 2 with Ticks 2 and one parked nap.
+    let copied := result(synced(two, "trio::ahead", "main"))
+    expect(ahead_ticks(&copied, "trio::one") == 2 && ahead_ticks(&copied, "trio::two") == 2 && ahead_ticks(&copied, "trio::three") == 2,
+      "every namespace took main's primary")
+    expect(active(&copied, "trio::two") && active(&copied, "trio::three"), "the target kept its active marks")
+    expect(Nat::eq(parked_in(&copied, "main"), Succ(Zero)), "main keeps its nap")
+    expect(Nat::eq(parked_in(&copied, "trio::ahead"), Succ(Succ(Succ(Zero)))), "nap's continuation was copied into each of the three")
+    // Advance 3: tally in every namespace; bump only in trio::two.
+    let three := result(stepped(copied))
+    expect(ahead_ticks(&three, "trio::one") == 3 && ahead_ticks(&three, "trio::three") == 3, "trio::one and trio::three advance alike")
+    expect(ahead_ticks(&three, "trio::two") == 103, "trio::two diverged")
+    // Advance 4: each copy wakes at tick 3 in its own namespace and reads its Ticks.
+    let four := result(stepped(three))
+    let main_naps := #(field(&four, "main", "main::main", "Naps", "started"), field(&four, "main", "main::main", "Naps", "woke"))
+    expect(main_naps == #(1, 3), "main's nap woke at tick 3")
+    expect(ahead_naps(&four, "trio::one") == #(1, 3) && ahead_naps(&four, "trio::three") == #(1, 3),
+      "the copies in trio::one and trio::three woke like main's")
+    expect(ahead_naps(&four, "trio::two") == #(1, 103), "the copy in trio::two kept the local and read trio::two's Ticks")
+    expect(Nat::eq(parked_in(&four, "trio::ahead"), Zero), "all three copies finished")
+    expect(four.diagnostics == Nil, Text::join(" | ", four.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn sync_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  sync_test_1()
+}

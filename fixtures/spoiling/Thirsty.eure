@@ -1,0 +1,13 @@
+// Fixture for cases/frames.taut: a trigger that hands a frame to the host
+// with `present_frame` and then fails. What it presented is dropped with the
+// rest of what it did, and the world's latest frame is again the one from
+// before (worlds.md 「描画はコンテンツ」).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: spoiling.systems::primary::Show
+
+@ content
+mods = ["spoiling"]

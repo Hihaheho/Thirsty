@@ -1,0 +1,153 @@
+// A transaction reads the version pinned when it began (runtime.md 「実行は
+// snapshot で動く」). Its commit is valid when no commit since that version
+// changed anything it read or wrote. A column read depends on its
+// archetype's membership as well as its values.
+pub(open) struct ColumnKey { arch: u64, ty: u64 }
+// The columns a commit wrote in one archetype: bit `ty` of `types` (word
+// ty / 64) for each world type written.
+pub(open) struct ColumnSet { arch: u64, types: &rc Vec(u64) }
+// A commit record. Every list is ascending and holds each item once:
+// `columns` by archetype, `arches` (archetypes whose membership changed,
+// with their types) by archetype, `entered` (entities moved) and `states`
+// (State slots set).
+pub(open) struct Changes {
+  revision: u64, columns: List(ColumnSet), arches: List(u64 × List(u64)),
+  entered: List(u64), states: List(u64), tick: Bool
+}
+pub(open) struct Reads {
+  columns: List(ColumnKey), absent: List(u64), queries: List(List(u64 × Bool)),
+  states: List(u64), tick: Bool
+}
+
+fn bit_word(v: &Vec(u64), i: u64): u64 { match Vec::get(&v, i) { Some(w) => w, None => 0 } }
+// The column set of archetype `arch` with types `tys`.
+pub fn column_set(arch: u64, tys: List(u64)): ColumnSet ! {div, overflow} {
+  var words: Vec(u64) := Vec::new()
+  var rest := tys
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(t, tail) => {
+        let k := U64::shr(t, 6)
+        while Vec::len(&words) <= k { Vec::push(&mut words, 0) }
+        match Vec::get_mut(&mut words, k) { Some(w) => { *w := U64::or(w, U64::shl(1, U64::and(t, 63))) }, None => {} }
+        rest := tail
+      }
+    }
+  }
+  ColumnSet { arch: arch, types: &rc words }
+}
+pub fn set_has(c: &ColumnSet, ty: u64): Bool ! {div, overflow} { U64::and(bit_word(&c.types, U64::shr(ty, 6)), U64::shl(1, U64::and(ty, 63))) != 0 }
+fn words_meet(a: &Vec(u64), b: &Vec(u64)): Bool ! {div, overflow} {
+  let n := if Vec::len(&a) < Vec::len(&b) { Vec::len(&a) } else { Vec::len(&b) }
+  var i: u64 := 0
+  var hit := false
+  while not(hit) && i < n { hit := U64::and(bit_word(&a, i), bit_word(&b, i)) != 0; i := i + 1 }
+  hit
+}
+
+fn contains(xs: List(u64), n: u64): Bool {
+  match xs { Nil => false, Cons(x, tail) => x == n || contains(tail, n) }
+}
+fn meets(xs: List(u64), ys: List(u64)): Bool {
+  match xs { Nil => false, Cons(x, tail) => contains(ys, x) || meets(tail, ys) }
+}
+// Two ascending lists share an item.
+fn sorted_meet(xs: List(u64), ys: List(u64)): Bool ! {div} {
+  var a := xs
+  var b := ys
+  var hit := false
+  var more := true
+  while more && not(hit) {
+    match #(a, b) {
+      #(Cons(x, xt), Cons(y, yt)) => if x == y { hit := true } else if x < y { a := xt } else { b := yt }
+      _ => { more := false }
+    }
+  }
+  hit
+}
+fn sets_meet(xs: List(ColumnSet), ys: List(ColumnSet)): Bool ! {div, overflow} {
+  var a := xs
+  var b := ys
+  var hit := false
+  var more := true
+  while more && not(hit) {
+    match #(a, b) {
+      #(Cons(x, xt), Cons(y, yt)) => if x.arch == y.arch { hit := words_meet(&x.types, &y.types); a := xt; b := yt } else if x.arch < y.arch { a := xt } else { b := yt }
+      _ => { more := false }
+    }
+  }
+  hit
+}
+fn set_has_column(xs: List(ColumnSet), col: &ColumnKey): Bool ! {div, overflow} {
+  match xs { Nil => false, Cons(x, tail) => if x.arch == col.arch { set_has(&x, col.ty) } else if x.arch > col.arch { false } else { set_has_column(tail, &col) } }
+}
+fn set_meets_keys(xs: List(ColumnSet), keys: List(ColumnKey)): Bool ! {div, overflow} {
+  match keys { Nil => false, Cons(k, tail) => set_has_column(xs, &k) || set_meets_keys(xs, tail) }
+}
+fn has_arch(xs: List(u64 × List(u64)), id: u64): Bool {
+  match xs { Nil => false, Cons(x, tail) => if x.fst == id { true } else if x.fst > id { false } else { has_arch(tail, id) } }
+}
+fn arches_meet(xs: List(u64 × List(u64)), ys: List(u64 × List(u64))): Bool ! {div} {
+  var a := xs
+  var b := ys
+  var hit := false
+  var more := true
+  while more && not(hit) {
+    match #(a, b) {
+      #(Cons(x, xt), Cons(y, yt)) => if x.fst == y.fst { hit := true } else if x.fst < y.fst { a := xt } else { b := yt }
+      _ => { more := false }
+    }
+  }
+  hit
+}
+fn sets_moved(cols: List(ColumnSet), arches: List(u64 × List(u64))): Bool {
+  match cols { Nil => false, Cons(c, tail) => has_arch(arches, c.arch) || sets_moved(tail, arches) }
+}
+fn keys_moved(cols: List(ColumnKey), arches: List(u64 × List(u64))): Bool {
+  match cols { Nil => false, Cons(c, tail) => has_arch(arches, c.arch) || keys_moved(tail, arches) }
+}
+fn matches(types: List(u64), filter: List(u64 × Bool)): Bool {
+  match filter {
+    Nil => true
+    Cons(k, more) => contains(types, k.fst) == k.snd && matches(types, more)
+  }
+}
+fn matches_any(types: List(u64), queries: List(List(u64 × Bool))): Bool {
+  match queries { Nil => false, Cons(q, more) => matches(types, q) || matches_any(types, more) }
+}
+fn query_changed(arches: List(u64 × List(u64)), qs: List(List(u64 × Bool))): Bool {
+  match arches { Nil => false, Cons(a, more) => matches_any(a.snd, qs) || query_changed(more, qs) }
+}
+
+// Whether commit `c` changed what a transaction wrote (`own`) or read.
+fn conflicts(c: &Changes, own: &Changes, reads: &Reads): Bool ! {div, overflow} {
+  let writes := sets_meet(c.columns, own.columns) || arches_meet(c.arches, own.arches) ||
+    sets_moved(c.columns, own.arches) || sets_moved(own.columns, c.arches) ||
+    sorted_meet(c.states, own.states) || (c.tick && own.tick)
+  writes || set_meets_keys(c.columns, reads.columns) || keys_moved(reads.columns, c.arches) ||
+    meets(reads.absent, c.entered) || query_changed(c.arches, reads.queries) || meets(reads.states, c.states) || (c.tick && reads.tick)
+}
+
+
+// Entries are newest first. A branch changes the epoch even when its base
+// happens to have the same revision number as the previous namespace.
+pub fn validates(history: List(Changes), start: u64, floor: u64, epoch: u64, expected_epoch: u64, own: &Changes, reads: &Reads): Bool ! {div, overflow} {
+  if epoch != expected_epoch || start < floor { false } else {
+    match history {
+      Nil => true
+      Cons(c, older) => c.revision <= start || (not(conflicts(&c, &own, &reads)) && validates(older, start, floor, epoch, expected_epoch, &own, &reads))
+    }
+  }
+}
+
+// runtime.md's validation of a run's reads against the commits made since
+// its snapshot (`records` newest first): the same rule as a commit's. True
+// when the run must be run again.
+pub fn read_conflicts(records: List(Changes), start: u64, own: &Changes, reads: &Reads): Bool ! {div, overflow} {
+  match records {
+    Nil => false
+    Cons(c, older) => c.revision > start && (conflicts(&c, &own, &reads) || read_conflicts(older, start, &own, &reads))
+  }
+}

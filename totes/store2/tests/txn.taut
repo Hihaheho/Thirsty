@@ -1,0 +1,39 @@
+import std::base
+import std::text_ops
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, first_word }
+import "../src/world.taut" { World, world_with_pool, bind_type, bind_state, catalog, branch, version_of }
+import "../src/txn.taut" { Transaction, TypedValue, begin, txn_spawn, txn_insert, txn_update, read_component, cell_set, read_cell }
+import "../src/commit.taut" { Outcome, commit }
+
+fn v(n: u64): TypedValue ! {div} { TypedValue { ty: 0, value: value_of([n], Nil) } }
+perform test("spawn, insert, commit, read back; a second transaction sees the commit", () => {
+  let ok := handle {
+    match world_with_pool(2, 0) {
+      None => false
+      Some(w0) => {
+        var w := w0
+        let t := bind_type(&mut w, TypeKey { id: "0", version: 1 }, Layout { words: 1, boxed: false })
+        match begin(&w, 0) {
+          None => false
+          Some(tx0) => {
+            var tx := tx0
+            let id := txn_spawn(&mut w, &mut tx)
+            let ins := txn_insert(&catalog(&w), &mut tx, 0, v(5))
+            let pub1 := match commit(&mut w, &mut tx) { Ok(Published(_, _)) => true, _ => false }
+            match begin(&w, 0) {
+              None => false
+              Some(t2) => {
+                var tx2 := t2
+                let seen := match read_component(&catalog(&w), &mut tx2, 0, 0) { Ok(Some(row)) => first_word(&row.value) == 5 && row.version == 1, _ => false }
+                let up := txn_update(&catalog(&w), &mut tx2, 0, v(6))
+                let pub2 := match commit(&mut w, &mut tx2) { Ok(Published(_, _)) => true, _ => false }
+                id == Ok(0) && ins == Ok(()) && pub1 && seen && up == Ok(()) && pub2
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "committed rows read back")
+})

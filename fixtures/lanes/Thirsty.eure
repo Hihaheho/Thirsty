@@ -1,0 +1,11 @@
+// Fixture for cases/namespaces.taut: main with two namespaces, lanes::a
+// (primary) and lanes::b (inactive at the start).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: lanes.systems::primary::Tick
+
+@ content
+mods = ["lanes"]

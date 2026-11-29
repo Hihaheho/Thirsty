@@ -1,0 +1,13 @@
+// `Ghost::world()` is written by hand, without `@world!`: no tote registers
+// the world `ghosts::ghost`, so the placement of `ghostly` is rejected.
+import macros::system { system }
+import api::world { Placement, NamespaceTarget, world, world_state_set }
+import api::worlds { WorldDeclaration }
+
+pub struct Ghost {}
+fn Ghost::world(): WorldDeclaration ! {} { WorldDeclaration { id: "ghosts::ghost", saved: false, free: false, paused: false } }
+
+pub(open) struct Seen { n: i64 }
+
+@system!("ghostly, always") => fn ghostly::system
+pub fn ghostly(): Unit ! {^world(Ghost), world_state_set(Seen)} { perform world_state_set(Seen { n: 1 }) }

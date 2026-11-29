@@ -1,0 +1,167 @@
+import std::base
+import std::text_ops
+import std::list
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, first_word, words_list }
+import "../src/world.taut" { World, world_with_pool, bind_type, bind_state, catalog, branch, version_of, meta }
+import "../src/version.taut" { Version, component_at, cell_at, location }
+import "../src/txn.taut" { Transaction, TypedValue, begin, txn_spawn, txn_insert, txn_update, txn_despawn, cell_set, set_tick }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/export.taut" { states_in_order }
+import "../src/query.taut" { Clause, Filter }
+import "../src/share.taut" { Observe, same_reads, hold_current, current_root, release_root, share_commit, newest_change, next_id_of, same_column, chunk_stamp }
+import "../src/audit.taut" { audit_world }
+
+// The exact rule of
+// `share_commit` (src/share.taut).
+
+effect failed(e: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {failed} { match r { Err(e) => perform failed(e), Ok(x) => x } }
+fn req<A>(o: Option(A)): A ! {failed} { match o { Some(x) => x, None => perform failed("missing value") } }
+
+fn publish(w: &mut World, tx: &mut Transaction0): Unit ! {failed, div, overflow} { match ok(commit(&mut w, &mut tx.tx)) { Published(_, _) => {}, Conflict => perform failed("conflict") } }
+struct Transaction0 { tx: Transaction }
+
+fn setup(): World ! {failed, div, overflow} {
+  var w := req(world_with_pool(2, 0))
+  let t := ok(bind_type(&mut w, TypeKey { id: "k", version: 1 }, Layout { words: 1, boxed: false }))
+  let u := ok(bind_type(&mut w, TypeKey { id: "u", version: 1 }, Layout { words: 1, boxed: false }))
+  w
+}
+fn write(w: &mut World, ns: u64, id: u64, ty: u64, x: u64, fresh: Bool): Unit ! {failed, div, overflow} {
+  var t := Transaction0 { tx: req(begin(&w, ns)) }
+  let v := TypedValue { ty: ty, value: value_of([x], Nil) }
+  if fresh { ok(txn_insert(&catalog(&w), &mut t.tx, id, v)) } else { ok(txn_update(&catalog(&w), &mut t.tx, id, v)) }
+  publish(&mut w, &mut t)
+}
+fn write_cell(w: &mut World, ns: u64, slot: u64, x: u64): Unit ! {failed, div, overflow} {
+  var t := Transaction0 { tx: req(begin(&w, ns)) }
+  let s := ok(cell_set(&catalog(&w), &mut t.tx, slot, TypedValue { ty: 0, value: value_of([x], Nil) }))
+  publish(&mut w, &mut t)
+}
+fn spawned(w: &mut World, ns: u64, n: u64, x: u64): u64 ! {failed, div, overflow} {
+  var t := Transaction0 { tx: req(begin(&w, ns)) }
+  var first: u64 := 0
+  var i: u64 := 0
+  while i < n { let id := ok(txn_spawn(&mut w, &mut t.tx)); if i == 0 { first := id }; ok(txn_insert(&catalog(&w), &mut t.tx, id, TypedValue { ty: 0, value: value_of([x], Nil) })); i := i + 1 }
+  publish(&mut w, &mut t)
+  first
+}
+fn read_value(w: &World, ns: u64, id: u64, ty: u64): u64 ! {failed, div, overflow} {
+  match component_at(&catalog(&w), &req(version_of(&w, ns)), id, ty) { Some(row) => first_word(&row.value), None => 0 }
+}
+fn read_cell(w: &World, ns: u64, slot: u64): u64 ! {failed, div, overflow} {
+  match cell_at(&req(version_of(&w, ns)), slot) { Some(c) => match c.value { Some(v) => first_word(&v), None => 0 }, None => 0 }
+}
+// `ns` takes what namespace 0 wrote since `before`.
+fn take_from_zero(w: &mut World, ns: u64, before: &Version): Result(Bool, Text) ! {failed, div, overflow} {
+  let after := req(hold_current(&w, 0))
+  let out := share_commit(&mut w, ns, &before, &after, req(next_id_of(&w, 0)), req(newest_change(&w, 0)))
+  let gave := release_root(after)
+  out
+}
+
+perform test("a namespace that reads the same version takes the written column by reference", () => {
+  let r := handle {
+    var w := setup()
+    let o := Observe { filters: [Filter { clauses: [Required(0)] }], lookups: true, states: Nil }
+    let id := spawned(&mut w, 0, 1, 1)
+    ok(branch(&mut w, 1, 0))
+    // Namespace 0 writes 2; namespace 1, still the same version, takes it.
+    let before := req(hold_current(&w, 0))
+    let alike := same_reads(&before, &req(current_root(&w, 1)), &o)
+    write(&mut w, 0, id, 0, 2, false)
+    let took := take_from_zero(&mut w, 1, &before) == Ok(true)
+    let gave := release_root(before)
+    let together := same_column(&w, 0, 1, 0) && read_value(&w, 1, id, 0) == 2
+    // Namespace 1 writes 5 itself: the column differs, and a later write of
+    // namespace 0 can no longer be taken, which leaves namespace 1 as it was.
+    write(&mut w, 1, id, 0, 5, false)
+    let apart := not(same_column(&w, 0, 1, 0))
+    let again := req(hold_current(&w, 0))
+    let differs := not(same_reads(&again, &req(current_root(&w, 1)), &o))
+    write(&mut w, 0, id, 0, 3, false)
+    let number := req(meta(&w, 1)).number
+    let refused := take_from_zero(&mut w, 1, &again) == Ok(false)
+    let kept := read_value(&w, 1, id, 0) == 5 && read_value(&w, 0, id, 0) == 3 && req(meta(&w, 1)).number == number
+    expect(alike, "same reads after the branch")
+    expect(took, "the take fits")
+    expect(together, "the column is shared after the take")
+    expect(apart && differs, "apart after the own write")
+    expect(refused && kept, "a take that does not fit changes nothing")
+    expect(audit_world(&w) == Nil, "world sound")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})
+perform test("a shared State cell keeps the set order of the namespace that takes it", () => {
+  let r := handle {
+    var w := setup()
+    let s0 := req(bind_state(&mut w, "a", 0))
+    let s1 := req(bind_state(&mut w, "b", 0))
+    let s2 := req(bind_state(&mut w, "c", 0))
+    let o := Observe { filters: Nil, lookups: false, states: [1] }
+    ok(branch(&mut w, 1, 0))
+    // Namespace 1 sets slot 2 on its own; slot 1 is read by the run and is
+    // the same version (unset) in both.
+    write_cell(&mut w, 1, 2, 7)
+    let before := req(hold_current(&w, 0))
+    let alike := same_reads(&before, &req(current_root(&w, 1)), &o)
+    write_cell(&mut w, 0, 1, 4)
+    let took := take_from_zero(&mut w, 1, &before) == Ok(true)
+    let values := read_cell(&w, 1, 1) == 4 && read_cell(&w, 1, 2) == 7 && read_cell(&w, 0, 2) == 0
+    let ordered := states_in_order(&req(version_of(&w, 1))) == [2, 1]
+    let same_cell := match #(cell_at(&req(version_of(&w, 0)), 1), cell_at(&req(version_of(&w, 1)), 1)) { #(Some(x), Some(y)) => x.version == y.version, _ => false }
+    expect(alike && took, "the take fits")
+    expect(values, "values")
+    expect(ordered, "the taken cell is set after the namespace's own cell")
+    expect(same_cell, "the same cell version")
+    expect(audit_world(&w) == Nil, "world sound")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})
+perform test("share_commit takes spawns, despawns and new archetypes and refuses a part the target changed", () => {
+  let r := handle {
+    var w := setup()
+    let first := spawned(&mut w, 0, 70, 1)
+    ok(branch(&mut w, 1, 0))
+    // Namespace 1 writes column 0 of page 1 (entity 69) on its own.
+    write(&mut w, 1, 69, 0, 9, false)
+    let before := req(hold_current(&w, 0))
+    // Namespace 0: one despawn on page 0, a new archetype {0, 1}, a tick.
+    var t := Transaction0 { tx: req(begin(&w, 0)) }
+    ok(txn_despawn(&catalog(&w), &mut t.tx, 3))
+    ok(txn_insert(&catalog(&w), &mut t.tx, 5, TypedValue { ty: 1, value: value_of([55], Nil) }))
+    set_tick(&mut t.tx, 4)
+    publish(&mut w, &mut t)
+    let took := take_from_zero(&mut w, 1, &before) == Ok(true)
+    let v1 := req(version_of(&w, 1))
+    let moved := location(&v1, 3) == 0 && location(&v1, 5) == location(&req(version_of(&w, 0)), 5) && read_value(&w, 1, 5, 1) == 55
+    let own := read_value(&w, 1, 69, 0) == 9 && v1.tick == 4
+    let page0 := chunk_stamp(&v1, 1, 0, 0) == chunk_stamp(&req(version_of(&w, 0)), 1, 0, 0) && chunk_stamp(&v1, 1, 1, 0) != chunk_stamp(&req(version_of(&w, 0)), 1, 1, 0)
+    let record := match newest_change(&w, 1) { Some(c) => c.revision == req(meta(&w, 1)).number, None => false }
+    // A write by namespace 0 to entity 69 cannot be taken now.
+    let again := req(hold_current(&w, 0))
+    write(&mut w, 0, 69, 0, 3, false)
+    let refused := take_from_zero(&mut w, 1, &again) == Ok(false)
+    // Nor a tick when namespace 1 set its own.
+    let again2 := req(hold_current(&w, 0))
+    var t1 := Transaction0 { tx: req(begin(&w, 1)) }
+    set_tick(&mut t1.tx, 40)
+    publish(&mut w, &mut t1)
+    var t0 := Transaction0 { tx: req(begin(&w, 0)) }
+    set_tick(&mut t0.tx, 41)
+    publish(&mut w, &mut t0)
+    let tick_refused := take_from_zero(&mut w, 1, &again2) == Ok(false)
+    expect(first == 0, "ids")
+    expect(took, "the take fits")
+    expect(moved, "despawn and new archetype taken through the ID index")
+    expect(own && page0, "own page kept, taken page shared")
+    expect(record, "the record is renumbered for the namespace")
+    expect(refused, "a chunk the target wrote is refused")
+    expect(tick_refused, "a tick the target set is refused")
+    expect(audit_world(&w) == Nil, "world sound")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})

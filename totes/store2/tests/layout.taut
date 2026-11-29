@@ -1,0 +1,26 @@
+import std::base
+import std::text_ops
+import "../src/value.taut" { Value, Layout, TypeKey, Registry, registry, register_type, value_of, first_word, words_list }
+import "../src/version.taut" { Version, Cell, Component, empty_version, record_at, component_at }
+import "../src/chunk.taut" { Row }
+import "../src/draft.taut" { draft_of, draft_append, draft_set, draft_remove, finish }
+
+fn c(ty: u64, words: List(u64), blob: List(u64)): Component ! {div} { Component { ty: ty, value: Row { version: 1, value: value_of(words, blob) } } }
+fn step(r: &Registry, v: &Version, id: u64, n: u64): Version ! {div, overflow} {
+  var d := draft_of(&v, 1)
+  let a := draft_append(&mut d, &r, id, [c(0, [n], Nil), c(1, [0, n], [3, 9, n])])
+  match finish(d) { Ok(fin) => fin.fst, Err(_) => empty_version() }
+}
+perform test("a draft appends rows and finishes into a version; the old version is unchanged", () => {
+  let ok := handle {
+    var r := registry()
+    let t0 := register_type(&mut r, TypeKey { id: "a", version: 1 }, Layout { words: 1, boxed: false })
+    let t1 := register_type(&mut r, TypeKey { id: "b", version: 1 }, Layout { words: 2, boxed: true })
+    let v0 := empty_version()
+    let v1 := step(&r, &v0, 0, 7)
+    let v2 := step(&r, &v1, 1, 8)
+    let blob := match component_at(&r, &v2, 1, 1) { Some(row) => words_list(&row.value.blob), None => Nil }
+    blob == [3, 9, 8] && match component_at(&r, &v2, 0, 0) { Some(row) => first_word(&row.value) == 7, None => false } && match component_at(&r, &v1, 1, 0) { None => true, Some(_) => false }
+  } with { overflow() => false }
+  expect(ok, "rows read back")
+})

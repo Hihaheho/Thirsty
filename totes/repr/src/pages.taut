@@ -1,0 +1,138 @@
+import std::map
+import "text.taut" { text_words, write_text }
+import "memory.taut" { Memory, memory, reserve_words, size, write_word }
+
+pub(open) enum Owner { FreePage, RunPage, StorePage, FiberPage(u64) }
+pub(open) struct Span { first: u64, pages: u64 }
+pub(open) struct Mark { spans: u64, cursor: u64, end: u64, used: u64 }
+pub(open) struct Heap {
+  page_words: u64, page_shift: u64, detached_serial: u64, mem: Memory, owners: Vec(Owner), spans: Vec(Span),
+  constant_cursor: u64, constant_end: u64, constants: Ordmap(Text, u64),
+  cursor: u64, end: u64, used: u64, peak: u64, poison: Bool
+}
+
+pub fn heap(poison: Bool): Heap ! {div, overflow} { sized_heap(poison, 12) }
+
+pub fn sized_heap(poison: Bool, shift: u64): Heap ! {div, overflow} {
+  let words := U64::shl(1, shift)
+  var m := memory()
+  let reserved := reserve_words(&mut m, words)
+  Heap { page_words: words, page_shift: shift, detached_serial: 18446744073709551615, mem: m, owners: Vec::new(), spans: Vec::new(), constant_cursor: 0, constant_end: 0, constants: Ordmap::empty(),
+    cursor: 0, end: 0, used: 0, peak: 0, poison: poison }
+}
+
+fn page_addr(h: &Heap, i: u64): u64 ! {overflow} { (i + 1) * h.page_words }
+
+pub fn owner(h: &Heap, addr: u64): Option(Owner) ! {overflow} {
+  if addr < h.page_words { None } else {
+    match Vec::get(&h.owners, U64::shr(addr, h.page_shift) - 1) { None => None, Some(o) => Some(o) }
+  }
+}
+
+fn fill(h: &mut Heap, lo: u64, hi: u64, value: u64): Unit ! {overflow, div} {
+  var i := lo
+  while i < hi { let ok := write_word(&mut h.mem, i, value); i := i + 1 }
+}
+
+pub fn take_pages(h: &mut Heap, n: u64, who: Owner): Span ! {div, overflow} {
+  var i: u64 := 0
+  var free: u64 := 0
+  while i < Vec::len(&h.owners) && free < n {
+    match Vec::get(&h.owners, i) {
+      Some(FreePage) => { free := free + 1 }
+      _ => { free := 0 }
+    }
+    i := i + 1
+  }
+  let first := i - free
+  let end := first + n
+  while Vec::len(&h.owners) < end {
+    let base := reserve_words(&mut h.mem, h.page_words)
+    Vec::push(&mut h.owners, FreePage)
+  }
+  var j := first
+  while j < end {
+    match Vec::get_mut(&mut h.owners, j) { Some(p) => { *p := who }, None => {} }
+    j := j + 1
+  }
+  Span { first: first, pages: n }
+}
+
+pub fn release_pages(h: &mut Heap, span: Span): Unit ! {div, overflow} {
+  var i := span.first
+  let end := i + span.pages
+  while i < end {
+    match Vec::get_mut(&mut h.owners, i) { Some(p) => { *p := FreePage }, None => {} }
+    i := i + 1
+  }
+  if h.poison { fill(&mut h, page_addr(&h, span.first), page_addr(&h, end), 16045690984833335023) }
+}
+
+pub fn mark(h: &Heap): Mark {
+  Mark { spans: Vec::len(&h.spans), cursor: h.cursor, end: h.end, used: h.used }
+}
+
+pub fn allocate(h: &mut Heap, n: u64): u64 ! {div, overflow} {
+  if n > h.end - h.cursor {
+    let count := 1 + U64::shr(n - 1, h.page_shift)
+    let span := take_pages(&mut h, count, RunPage)
+    Vec::push(&mut h.spans, span)
+    h.cursor := page_addr(&h, span.first)
+    h.end := h.cursor + (if count > 1 { n } else { h.page_words })
+    h.used := h.used + count
+    if h.used > h.peak { h.peak := h.used }
+  }
+  let start := h.cursor
+  h.cursor := start + n
+  fill(&mut h, start, h.cursor, 0)
+  start
+}
+
+pub fn rewind(h: &mut Heap, checkpoint: Mark): Unit ! {div, overflow} {
+  while Vec::len(&h.spans) > checkpoint.spans {
+    match Vec::pop(&mut h.spans) { Some(s) => release_pages(&mut h, s), None => {} }
+  }
+  h.cursor := checkpoint.cursor
+  h.end := checkpoint.end
+  h.used := checkpoint.used
+}
+
+// The address of the constant `text`, written the first time it is asked for.
+pub fn constant_text(h: &mut Heap, text: Text): u64 ! {div, overflow, divzero} {
+  match Ordmap::get(h.constants, text, Ordmap::compare_text) {
+    Some(p) => p
+    None => {
+      let n := text_words(&text)
+      if n > h.constant_end - h.constant_cursor {
+        let span := take_pages(&mut h, 1 + U64::shr(n - 1, h.page_shift), StorePage)
+        h.constant_cursor := page_addr(&h, span.first)
+        h.constant_end := h.constant_cursor + span.pages * h.page_words
+      }
+      let at := h.constant_cursor
+      h.constant_cursor := at + n
+      let p := write_text(&mut h.mem, at, 0, &text)
+      h.constants := Ordmap::insert(h.constants, text, p, Ordmap::compare_text)
+      p
+    }
+  }
+}
+
+// Parked ticket numbers grow from zero. Running machines claim from the
+// other end, checking the live page table even for externally supplied ids.
+pub fn next_detached_owner(h: &mut Heap): u64 ! {div, overflow} {
+  var id := h.detached_serial
+  var found := false
+  while not(found) {
+    var i: u64 := 0
+    var used := false
+    while not(used) && i < Vec::len(&h.owners) {
+      used := match Vec::get(&h.owners, i) { Some(FiberPage(other)) => other == id, _ => false }
+      i := i + 1
+    }
+    if used {
+      id := if id == 0 { 18446744073709551615 } else { id - 1 }
+    } else { found := true }
+  }
+  h.detached_serial := if id == 0 { 18446744073709551615 } else { id - 1 }
+  id
+}

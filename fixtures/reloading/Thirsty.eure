@@ -1,0 +1,12 @@
+// Fixture for cases/reloading.taut: a system performs the action `rest`,
+// whose body writes 1, waits two ticks and writes 2 into the Log. The case
+// reloads the compiled image while a call is parked inside `rest`.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: nap.systems::primary::Go
+
+@ content
+mods = ["nap"]

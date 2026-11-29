@@ -1,0 +1,153 @@
+import std::base
+import std::text_ops
+import std::list
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, words_list, vec_of }
+import "../src/chunk.taut" { Chunk, tag }
+import "../src/pages.taut" { Page, page_at, with_pages }
+import "../src/nodes.taut" { array_rev, size, at, set_node }
+import "../src/id_index.taut" { empty_index }
+import "../src/version.taut" { Version, Arch, Cell, arch_at, arch_count }
+import "../src/world.taut" { World, world_with_pool, bind_type, bind_state, catalog, version_of, put_version, put_records, records_of, meta_mut }
+import "../src/conflict.taut" { Changes }
+import "../src/txn.taut" { Transaction, TypedValue, begin, txn_spawn, txn_insert, txn_update, cell_set }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/audit.taut" { audit_version, audit_world, Words, reachable_words, total_words }
+
+// What the audit finds (src/audit.taut): each kind of corruption made by
+// hand from a sound version, and the word counts of `reachable_words`.
+
+effect failed(e: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {failed} { match r { Err(e) => perform failed(e), Ok(x) => x } }
+fn req<A>(o: Option(A)): A ! {failed} { match o { Some(x) => x, None => perform failed("missing value") } }
+struct Tx { tx: Transaction }
+fn publish(w: &mut World, t: &mut Tx): Unit ! {failed, div, overflow} { match ok(commit(&mut w, &mut t.tx)) { Published(_, _) => {}, Conflict => perform failed("conflict") } }
+
+// Types: 0 number (one word), 1 label (one word and a box); `n` entities
+// with both, and State slot 0 set.
+fn world(n: u64, label: Bool): World ! {failed, div, overflow} {
+  var w := req(world_with_pool(1, 0))
+  let a := ok(bind_type(&mut w, TypeKey { id: "number", version: 1 }, Layout { words: 1, boxed: false }))
+  let b := ok(bind_type(&mut w, TypeKey { id: "label", version: 1 }, Layout { words: 1, boxed: true }))
+  let s := req(bind_state(&mut w, "", 0))
+  var t := Tx { tx: req(begin(&w, 0)) }
+  var i: u64 := 0
+  while i < n {
+    let id := ok(txn_spawn(&mut w, &mut t.tx))
+    ok(txn_insert(&catalog(&w), &mut t.tx, id, TypedValue { ty: 0, value: value_of([id], Nil) }))
+    if label { ok(txn_insert(&catalog(&w), &mut t.tx, id, TypedValue { ty: 1, value: value_of([0], [id, id]) })) }
+    i := i + 1
+  }
+  let c := ok(cell_set(&catalog(&w), &mut t.tx, 0, TypedValue { ty: 0, value: value_of([3], Nil) }))
+  publish(&mut w, &mut t)
+  w
+}
+// The archetype that holds the rows.
+fn live_arch(v: &Version): u64 ! {div, overflow} {
+  var i: u64 := 0
+  var found: u64 := 0
+  while i < arch_count(&v) { match arch_at(&v, i) { Some(a) => if a.living > 0 { found := i }, None => {} }; i := i + 1 }
+  found
+}
+fn with_arch(v: Version, i: u64, a: Arch): Version ! {div, overflow} { Version { arches: set_node(&v.arches, i, a), ids: v.ids, bound: v.bound, states: v.states, tick: v.tick } }
+fn with_chunk(a: &Arch, page: u64, col: u64, c: Chunk): Arch ! {failed, div, overflow} {
+  let p := req(page_at(&a.pages, page))
+  var cols: List(Chunk) := Nil
+  var k: u64 := 0
+  while k < size(&p.cols) { let x := if k == col { c } else { req(at(&p.cols, k)) }; cols := Cons(x, cols); k := k + 1 }
+  Arch { types: a.types, layouts: a.layouts, rows: a.rows, living: a.living, pages: with_pages(&a.pages, [#(page, Page { cols: array_rev(cols) })]) }
+}
+fn chunk_of(a: &Arch, page: u64, col: u64): Chunk ! {failed, div, overflow} { let p := req(page_at(&a.pages, page)); req(at(&p.cols, col)) }
+fn put_word(xs: List(u64), i: u64, x: u64): List(u64) ! {overflow} { match xs { Nil => Nil, Cons(y, rest) => if i == 0 { Cons(x, rest) } else { Cons(y, put_word(rest, i - 1, x)) } } }
+fn has_text(xs: List(Text), part: Text): Bool { match xs { Nil => false, Cons(x, rest) => Text::contains(x, part) || has_text(rest, part) } }
+fn found(r: &World, v: &Version, part: Text, what: Text): Unit ! {failed, div, overflow, fail(Text)} {
+  let problems := audit_version(&catalog(&r), &v)
+  expect(has_text(problems, part), Text::join("", [what, ": ", Text::join("; ", problems)]))
+}
+
+perform test("the audit passes a sound world and finds each kind of corruption", () => {
+  let r := handle {
+    let w := world(70, true)
+    let v := req(version_of(&w, 0))
+    expect(audit_world(&w) == Nil, Text::join("; ", audit_world(&w)))
+    let i := live_arch(&v)
+    let a := req(arch_at(&v, i))
+    // The archetype's own record.
+    found(&w, &with_arch(v, i, Arch { types: &rc vec_of([1, 0]), layouts: a.layouts, rows: a.rows, living: a.living, pages: a.pages }), "not ascending", "unsorted types")
+    found(&w, &with_arch(v, i, Arch { types: &rc vec_of([0, 0]), layouts: a.layouts, rows: a.rows, living: a.living, pages: a.pages }), "not ascending", "repeated type")
+    found(&w, &with_arch(v, i, Arch { types: a.types, layouts: &rc Vec::new(), rows: a.rows, living: a.living, pages: a.pages }), "layouts do not match", "missing layouts")
+    var ls: Vec(Layout) := Vec::new()
+    Vec::push(&mut ls, Layout { words: 2, boxed: false })
+    Vec::push(&mut ls, Layout { words: 1, boxed: true })
+    found(&w, &with_arch(v, i, Arch { types: a.types, layouts: &rc ls, rows: a.rows, living: a.living, pages: a.pages }), "layout differs from the registry", "wrong layout")
+    found(&w, &with_arch(v, i, Arch { types: &rc vec_of([0, 7]), layouts: a.layouts, rows: a.rows, living: a.living, pages: a.pages }), "is not registered", "unknown type")
+    found(&w, &with_arch(v, i, Arch { types: a.types, layouts: a.layouts, rows: a.rows, living: a.living + 1, pages: a.pages }), "living count", "living count")
+    found(&w, &with_arch(v, i, Arch { types: a.types, layouts: a.layouts, rows: 200, living: a.living, pages: a.pages }), "page count", "rows past the pages")
+    found(&w, &with_arch(v, i, Arch { types: a.types, layouts: a.layouts, rows: 65, living: a.living, pages: a.pages }), "high-water", "a row past the rows")
+    // Chunks.
+    let c0 := chunk_of(&a, 0, 0)
+    found(&w, &with_arch(v, i, with_chunk(&a, 0, 0, Chunk { stamp: c0.stamp, present: U64::xor(c0.present, 1), words: c0.words, segments: c0.segments })), "present bits differ", "present bits")
+    found(&w, &with_arch(v, i, with_chunk(&a, 0, 0, Chunk { stamp: 0, present: c0.present, words: c0.words, segments: c0.segments })), "no stamp", "stamp")
+    found(&w, &with_arch(v, i, with_chunk(&a, 0, 0, Chunk { stamp: c0.stamp, present: c0.present, words: &rc vec_of([1, 2]), segments: c0.segments })), "wrong size", "chunk size")
+    let c1 := chunk_of(&a, 0, 1)
+    // Row 0 of the label column: [version, word, box address].
+    let bad_box := vec_of(put_word(words_list(&c1.words), 2, tag() + U64::shl(5, 32)))
+    found(&w, &with_arch(v, i, with_chunk(&a, 0, 1, Chunk { stamp: c1.stamp, present: c1.present, words: &rc bad_box, segments: c1.segments })), "box out of range", "box address")
+    found(&w, &with_arch(v, i, with_chunk(&a, 0, 0, Chunk { stamp: c0.stamp, present: c0.present, words: c0.words, segments: c1.segments })), "plain column", "segments on a plain column")
+    let ids := chunk_of(&a, 0, 2)
+    found(&w, &with_arch(v, i, with_chunk(&a, 0, 2, Chunk { stamp: ids.stamp, present: ids.present, words: &rc vec_of(put_word(words_list(&ids.words), 1, 9)), segments: &rc Vec::new() })), "not indexed at its row", "ID chunk names another entity")
+    // The ID index and the bound.
+    found(&w, &Version { arches: v.arches, ids: empty_index(), bound: v.bound, states: v.states, tick: v.tick }, "ID index holds 0 positions", "empty index")
+    found(&w, &Version { arches: v.arches, ids: v.ids, bound: 10, states: v.states, tick: v.tick }, "past the bound", "bound")
+    // State cells.
+    let cell := req(at(&v.states, 0))
+    found(&w, &Version { arches: v.arches, ids: v.ids, bound: v.bound, states: array_rev([Cell { version: 1, order: 1, value: None }]), tick: v.tick }, "ordered but empty", "empty cell")
+    found(&w, &Version { arches: v.arches, ids: v.ids, bound: v.bound, states: array_rev([Cell { version: 1, order: 0, value: cell.value }]), tick: v.tick }, "set but not ordered", "unordered cell")
+    found(&w, &Version { arches: v.arches, ids: v.ids, bound: v.bound, states: array_rev([cell, cell]), tick: v.tick }, "shares its set order", "two cells, one order")
+    found(&w, &Version { arches: v.arches, ids: v.ids, bound: v.bound, states: array_rev([Cell { version: 1, order: 1, value: Some(value_of([1, 2], Nil)) }]), tick: v.tick }, "does not fit", "cell layout")
+    found(&w, &Version { arches: v.arches, ids: v.ids, bound: v.bound, states: array_rev([cell, Cell { version: 1, order: 2, value: cell.value }]), tick: v.tick }, "slot not registered", "unregistered slot")
+    // The namespace's counters and records.
+    var w2 := world(70, true)
+    match meta_mut(&mut w2, 0) { Some(m) => { m.next_id := 3 }, None => {} }
+    expect(has_text(audit_world(&w2), "next ID below"), "next ID")
+    var w3 := world(70, true)
+    let rec := Changes { revision: 1, columns: Nil, arches: Nil, entered: Nil, states: Nil, tick: false }
+    put_records(&mut w3, 0, [rec, rec])
+    let probs := audit_world(&w3)
+    expect(has_text(probs, "count differs") && has_text(probs, "not newest first"), "records")
+    var w4 := world(70, true)
+    var many: List(Changes) := Nil
+    var k: u64 := 0
+    while k < 600 { many := Cons(Changes { revision: k, columns: Nil, arches: Nil, entered: Nil, states: Nil, tick: false }, many); k := k + 1 }
+    put_records(&mut w4, 0, many)
+    expect(has_text(audit_world(&w4), "over their limit") && has_text(audit_world(&w4), "newer than the namespace"), "record limit")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})
+perform test("reachable_words counts rows, boxes, tables, the ID index and State, and the parts add up", () => {
+  let r := handle {
+    let w := world(70, false)
+    let v := req(version_of(&w, 0))
+    let x := reachable_words(&v)
+    // Two pages of [number] (stride 2) and their ID chunks (stride 2); the
+    // ID index: the top, three nodes and two leaves; one cell of one word.
+    expect(x.rows == 2 * (128 + 128), Text::of_u64(x.rows))
+    expect(x.index == 64 * 6, Text::of_u64(x.index))
+    expect(x.states == 4, Text::of_u64(x.states))
+    expect(x.boxes_live == 0 && x.boxes_dead == 0, "no boxes")
+    expect(total_words(&x) == x.rows + x.boxes_live + x.boxes_dead + x.tables + x.index + x.states && x.tables > 0, "adds up")
+    // One labelled row: its blob [2 words] costs 3 live words, before and
+    // after a rewrite; dead words never pass the live ones (the half rule).
+    var b := world(1, true)
+    let y := reachable_words(&req(version_of(&b, 0)))
+    var t := Tx { tx: req(begin(&b, 0)) }
+    ok(txn_update(&catalog(&b), &mut t.tx, 0, TypedValue { ty: 1, value: value_of([0], [5, 5]) }))
+    publish(&mut b, &mut t)
+    let z := reachable_words(&req(version_of(&b, 0)))
+    expect(y.boxes_live == 3 && y.boxes_dead == 0, Text::join(" ", [Text::of_u64(y.boxes_live), Text::of_u64(y.boxes_dead)]))
+    expect(z.boxes_live == 3 && z.boxes_dead <= z.boxes_live && z.rows == y.rows, Text::join(" ", [Text::of_u64(z.boxes_live), Text::of_u64(z.boxes_dead)]))
+    expect(audit_world(&b) == Nil, "sound")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})

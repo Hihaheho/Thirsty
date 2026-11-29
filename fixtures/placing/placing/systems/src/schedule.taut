@@ -1,0 +1,15 @@
+// One phase, Go.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("placing.systems::primary::Go")],
+    systems: [
+      SystemPlacement { phase: phase("placing.systems::primary::Go"), body: system("placing.systems::anywhere") },
+      SystemPlacement { phase: phase("placing.systems::primary::Go"), body: system("placing.systems::main_only") },
+      SystemPlacement { phase: phase("placing.systems::primary::Go"), body: system("placing.systems::spare_all") },
+      SystemPlacement { phase: phase("placing.systems::primary::Go"), body: system("placing.systems::spare_primary") },
+      SystemPlacement { phase: phase("placing.systems::primary::Go"), body: system("placing.systems::waker") }
+    ],
+  }
+}

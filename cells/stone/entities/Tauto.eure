@@ -1,0 +1,13 @@
+package {
+  name = "stone-entities"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../totes/api" }
+  macros { path = "../../../totes/macros" }
+  stone { path = "../components" }
+  world { path = "../../world/components" }
+}

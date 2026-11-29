@@ -1,0 +1,4 @@
+package {
+  name = "sense"
+  version = "0.1.0"
+}

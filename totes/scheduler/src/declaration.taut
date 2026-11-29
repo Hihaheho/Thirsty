@@ -1,0 +1,262 @@
+import std::base
+import std::list
+import std::text
+import "schedule.taut" { Kind, Mode, Node, Phase, PlanInput, Tree }
+
+pub(open) struct PhaseRef { name: Text }
+pub(open) struct SystemRef { name: Text }
+pub(open) struct Period { every: Option(i64), offset: Option(i64) }
+
+pub(open) enum SystemTree {
+  SystemSequence(List(SystemTree), Period),
+  SystemParallel(List(SystemTree), Period),
+  SystemTarget(SystemRef, Period)
+}
+
+pub(open) struct SystemPlacement { phase: PhaseRef, body: SystemTree }
+
+pub(open) struct ScheduleDeclaration {
+  phases: List(PhaseRef),
+  systems: List(SystemPlacement)
+}
+
+pub fn phase(name: Text): PhaseRef ! {} { PhaseRef { name: name } }
+
+pub fn default_period(): Period ! {} { Period { every: None, offset: None } }
+
+pub fn system(name: Text): SystemTree ! {} {
+  SystemTree::SystemTarget(SystemRef { name: name }, default_period())
+}
+
+// Bind author-facing names to this generation's scheduler IDs. Namespace
+// eligibility is supplied when planning so cross-namespace edges stay intact
+// during cycle checks and transitive closure.
+struct BoundPlacement { phase: Text, body: Tree }
+struct Assignment { id: i64, phase: Text }
+struct BoundTree { body: Tree, assignments: List(Assignment) }
+struct BoundGroup { bodies: List(Tree), assignments: List(Assignment) }
+struct BoundPlacements { placements: List(BoundPlacement), assignments: List(Assignment) }
+
+fn declared_phases(declarations: List(ScheduleDeclaration)): List(PhaseRef) {
+  match declarations {
+    Nil => Nil
+    Cons(d, rest) => List::append(d.phases, declared_phases(rest))
+  }
+}
+
+fn declared_placements(declarations: List(ScheduleDeclaration)): List(SystemPlacement) {
+  match declarations {
+    Nil => Nil
+    Cons(d, rest) => List::append(d.systems, declared_placements(rest))
+  }
+}
+
+fn has_phase(phases: List(PhaseRef), name: Text): Bool {
+  match phases {
+    Nil => false
+    Cons(p, rest) => Text::eq(p.name, name) || has_phase(rest, name)
+  }
+}
+
+fn phase_error(phases: List(PhaseRef)): Option(Text) {
+  match phases {
+    Nil => None
+    Cons(p, rest) => if Text::eq(p.name, "") {
+      Some("empty schedule phase")
+    } else if has_phase(rest, p.name) {
+      Some(concat("duplicate schedule phase: ", p.name))
+    } else {
+      phase_error(rest)
+    }
+  }
+}
+
+fn node_named(nodes: List(Node), name: Text): Option(Node) {
+  match nodes {
+    Nil => None
+    Cons(n, rest) => if Text::eq(n.label, name) { Some(n) } else { node_named(rest, name) }
+  }
+}
+
+fn assigned_phase(assignments: List(Assignment), id: i64): Option(Text) {
+  match assignments {
+    Nil => None
+    Cons(a, rest) => if a.id == id { Some(a.phase) } else { assigned_phase(rest, id) }
+  }
+}
+
+fn bind_target(
+  name: Text,
+  period: Period,
+  phase_name: Text,
+  nodes: List(Node),
+  assignments: List(Assignment)
+): Result(BoundTree, Text) ! {} {
+  match node_named(nodes, name) {
+    None => Err(concat("unknown schedule target: ", name))
+    Some(n) => match n.kind {
+      Kind::System => {
+        let target := Tree::Target(n.id, period.every, period.offset)
+        match assigned_phase(assignments, n.id) {
+          None => Ok(BoundTree {
+            body: target,
+            assignments: Cons(Assignment { id: n.id, phase: phase_name }, assignments)
+          })
+          Some(previous) => if Text::eq(previous, phase_name) {
+            Ok(BoundTree { body: target, assignments: assignments })
+          } else {
+            Err(concat("system placed in multiple phases: ", name))
+          }
+        }
+      }
+      _ => Err(concat("schedule target is not a standing system: ", name))
+    }
+  }
+}
+
+fn bind_tree(
+  tree: SystemTree,
+  phase_name: Text,
+  nodes: List(Node),
+  assignments: List(Assignment)
+): Result(BoundTree, Text) ! {} {
+  match tree {
+    SystemTarget(target, period) => bind_target(target.name, period, phase_name, nodes, assignments)
+    SystemSequence(trees, period) => match bind_group(trees, phase_name, nodes, assignments, Nil) {
+      Err(e) => Err(e)
+      Ok(group) => Ok(BoundTree {
+        body: Tree::Sequence(group.bodies, period.every, period.offset),
+        assignments: group.assignments
+      })
+    }
+    SystemParallel(trees, period) => match bind_group(trees, phase_name, nodes, assignments, Nil) {
+      Err(e) => Err(e)
+      Ok(group) => Ok(BoundTree {
+        body: Tree::Parallel(group.bodies, period.every, period.offset),
+        assignments: group.assignments
+      })
+    }
+  }
+}
+
+fn bind_group(
+  trees: List(SystemTree),
+  phase_name: Text,
+  nodes: List(Node),
+  assignments: List(Assignment),
+  reversed: List(Tree)
+): Result(BoundGroup, Text) ! {} {
+  match trees {
+    Nil => Ok(BoundGroup { bodies: List::reverse(reversed), assignments: assignments })
+    Cons(tree, rest) => match bind_tree(tree, phase_name, nodes, assignments) {
+      Err(e) => Err(e)
+      Ok(bound) => bind_group(rest, phase_name, nodes, bound.assignments, Cons(bound.body, reversed))
+    }
+  }
+}
+
+fn bind_placements(
+  placements: List(SystemPlacement),
+  phases: List(PhaseRef),
+  nodes: List(Node),
+  assignments: List(Assignment),
+  reversed: List(BoundPlacement)
+): Result(BoundPlacements, Text) ! {} {
+  match placements {
+    Nil => Ok(BoundPlacements { placements: List::reverse(reversed), assignments: assignments })
+    Cons(p, rest) => if has_phase(phases, p.phase.name) {
+      match bind_tree(p.body, p.phase.name, nodes, assignments) {
+        Err(e) => Err(e)
+        Ok(bound) => bind_placements(rest, phases, nodes, bound.assignments,
+          Cons(BoundPlacement { phase: p.phase.name, body: bound.body }, reversed))
+      }
+    } else {
+      Err(concat("unknown schedule phase: ", p.phase.name))
+    }
+  }
+}
+
+fn unplaced_systems(nodes: List(Node), assignments: List(Assignment)): List(Tree) {
+  match nodes {
+    Nil => Nil
+    Cons(n, rest) => {
+      let tail := unplaced_systems(rest, assignments)
+      match n.kind {
+        Kind::System => match assigned_phase(assignments, n.id) {
+          None => Cons(Tree::Target(n.id, None, None), tail)
+          Some(_) => tail
+        }
+        _ => tail
+      }
+    }
+  }
+}
+
+fn phase_trees(placements: List(BoundPlacement), name: Text, tail: List(Tree)): List(Tree) {
+  match placements {
+    Nil => tail
+    Cons(p, rest) => {
+      let later := phase_trees(rest, name, tail)
+      if Text::eq(p.phase, name) { Cons(p.body, later) } else { later }
+    }
+  }
+}
+
+fn bind_phases(
+  phases: List(PhaseRef),
+  placements: List(BoundPlacement),
+  default_phase: Text,
+  defaults: List(Tree),
+  id: i64
+): Result(List(Phase), Text) ! {} {
+  match phases {
+    Nil => Ok(Nil)
+    Cons(p, rest) => {
+      let tail := if Text::eq(p.name, default_phase) { defaults } else { Nil }
+      let body := Tree::Parallel(phase_trees(placements, p.name, tail), None, None)
+      let current := Phase { id: id, label: p.name, body: body }
+      match rest {
+        Nil => Ok(Cons(current, Nil))
+        Cons(_, _) => {
+          let next := handle { Some(id + 1) } with {
+            overflow() => None
+            return result => result
+          }
+          match next {
+            None => Err("too many schedule phases")
+            Some(index) => match bind_phases(rest, placements, default_phase, defaults, index) {
+              Err(e) => Err(e)
+              Ok(later) => Ok(Cons(current, later))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn bind_schedule(
+  declarations: List(ScheduleDeclaration),
+  nodes: List(Node),
+  default_phase: Text,
+  mode: Mode
+): Result(PlanInput, Text) ! {} {
+  let phases := declared_phases(declarations)
+  match phase_error(phases) {
+    Some(e) => Err(e)
+    None => if has_phase(phases, default_phase) {
+      match bind_placements(declared_placements(declarations), phases, nodes, Nil, Nil) {
+        Err(e) => Err(e)
+        Ok(bound) => {
+          let defaults := unplaced_systems(nodes, bound.assignments)
+          match bind_phases(phases, bound.placements, default_phase, defaults, 0) {
+            Err(e) => Err(e)
+            Ok(ordered) => Ok(PlanInput { nodes: nodes, phases: ordered, children: Nil, mode: mode })
+          }
+        }
+      }
+    } else {
+      Err(concat("unknown default schedule phase: ", default_phase))
+    }
+  }
+}

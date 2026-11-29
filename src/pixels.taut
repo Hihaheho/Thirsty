@@ -1,0 +1,90 @@
+// The offscreen pixel test (docs/users-guide/rendering.md): a fixed 8 × 4
+// frame drawn on a headless device and compared pixel by pixel. Where no GPU
+// adapter exists it says so and exits with 77 (skipped), not 1.
+// It draws through the engine's offscreen path (src/window.taut) with the
+// standard pipeline plugin `rects` (plugins/rects).
+//   tauto build --yes --release --backend rust src/pixels.taut   (from thirsty/; then run it)
+// src/verify.taut builds and runs it; it needs a GPU (outside a sandbox).
+import std::builtin::host { exit, stderr, stdout }
+import frames::frame { Camera, HostFrame, Rect }
+import "window.taut" { render_offscreen }
+import rects::rects { rects_plugin }
+import wgpu::render { Device }
+
+fn scene(): HostFrame {
+  HostFrame {
+    camera: Camera { x: 0, y: 0, w: 8, h: 4 }, width: 8, height: 4, clear: 4294967295,
+    rects: [Rect { x: 0, y: 0, w: 4, h: 2, rgba: 4278190335 }, Rect { x: 2, y: 1, w: 4, h: 2, rgba: 65535 }],
+  }
+}
+
+// Top row first: blue over red over white.
+fn expected(x: u64, y: u64): u8 × u8 × u8 {
+  if x >= 2 && x < 6 && y >= 1 && y < 3 { #(U8::of_u64(0), U8::of_u64(0), U8::of_u64(255)) } else if x < 4 && y >= 2 { #(U8::of_u64(255), U8::of_u64(0), U8::of_u64(0)) } else { #(U8::of_u64(255), U8::of_u64(255), U8::of_u64(255)) }
+}
+
+fn byte(px: &Vec(u8), i: u64): u8 { match Vec::get(&px, i) { Some(b) => b, None => U8::of_u64(1) } }
+
+fn mismatches(px: &Vec(u8)): u64 ! {div, overflow} {
+  var bad: u64 := if Vec::len(&px) == 128 { 0 } else { 1000 }
+  var y: u64 := 0
+  while y < 4 {
+    var x: u64 := 0
+    while x < 8 {
+      let i := (y * 8 + x) * 4
+      let want := expected(x, y)
+      if byte(&px, i) != want.fst || byte(&px, i + 1) != want.snd.fst || byte(&px, i + 2) != want.snd.snd || byte(&px, i + 3) != U8::of_u64(255) { bad := bad + 1 }
+      x := x + 1
+    }
+    y := y + 1
+  }
+  bad
+}
+
+// The same scene fitted into 20 × 14: two pixels per unit (16 × 8), centred
+// at left 2, top 3; the letterbox is the background (white).
+fn fitted(x: u64, y: u64): u8 × u8 × u8 ! {div, overflow} {
+  if x >= 2 && x < 18 && y >= 3 && y < 11 { expected(div(x - 2, 2), div(y - 3, 2)) } else { #(U8::of_u64(255), U8::of_u64(255), U8::of_u64(255)) }
+}
+
+fn fit_mismatches(px: &Vec(u8)): u64 ! {div, overflow} {
+  var bad: u64 := if Vec::len(&px) == 1120 { 0 } else { 1000 }
+  var y: u64 := 0
+  while y < 14 {
+    var x: u64 := 0
+    while x < 20 {
+      let i := (y * 20 + x) * 4
+      let want := fitted(x, y)
+      if byte(&px, i) != want.fst || byte(&px, i + 1) != want.snd.fst || byte(&px, i + 2) != want.snd.snd { bad := bad + 1 }
+      x := x + 1
+    }
+    y := y + 1
+  }
+  bad
+}
+
+perform main(() => match Device::headless() {
+  Err(e) => { perform stderr(concat("skipped: no GPU adapter: ", concat(e, "\n"))); perform exit(77) }
+  Ok(device) => {
+    var d := device
+    let f := scene()
+    match render_offscreen(rects_plugin(), &mut d, &f, 8, 4) {
+      Err(e) => { perform stderr(concat("render failed: ", concat(e, "\n"))); perform exit(1) }
+      Ok(px) => {
+        let bad := mismatches(&px)
+        if bad == 0 { perform stdout("32 pixels match\n") } else {
+          perform stderr(concat(Text::of_u64(bad), " pixels differ\n")); perform exit(1)
+        }
+        match render_offscreen(rects_plugin(), &mut d, &f, 20, 14) {
+          Err(e) => { perform stderr(concat("fitted render failed: ", concat(e, "\n"))); perform exit(1) }
+          Ok(fx) => {
+            let fbad := fit_mismatches(&fx)
+            if fbad == 0 { perform stdout("280 letterboxed pixels match\n") } else {
+              perform stderr(concat(Text::of_u64(fbad), " letterboxed pixels differ\n")); perform exit(1)
+            }
+          }
+        }
+      }
+    }
+  }
+})

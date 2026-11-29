@@ -1,0 +1,13 @@
+package {
+  name = "dice-rolls"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../../totes/api" }
+  macros { path = "../../../../totes/macros" }
+  scheduler { path = "../../../../totes/scheduler" }
+  random { path = "../../../../totes/random" }
+}

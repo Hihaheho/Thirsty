@@ -1,0 +1,85 @@
+@0.dump 94
+namespace main::main slot=0 tick=0 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+
+@1.dump 197
+namespace main::main slot=0 tick=1 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v2 {tick=1, entries=Mk(tree=OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) size=1)}
+
+@1.diagnostics 0
+
+@2.dump 234
+namespace main::main slot=0 tick=2 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v3 {tick=2, entries=Mk(tree=OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapNode(OrdmapLeaf "1000002" 2 OrdmapLeaf 1) 2) size=2)}
+
+@2.diagnostics 0
+
+@3.dump 271
+namespace main::main slot=0 tick=3 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v4 {tick=3, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) 2) size=3)}
+
+@3.diagnostics 0
+
+@4.dump 308
+namespace main::main slot=0 tick=4 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v5 {tick=4, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapNode(OrdmapLeaf "1000004" 4 OrdmapLeaf 1) 2) 3) size=4)}
+
+@4.diagnostics 0
+
+@5.dump 345
+namespace main::main slot=0 tick=5 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v6 {tick=5, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) "1000004" 4 OrdmapNode(OrdmapLeaf "1000005" 5 OrdmapLeaf 1) 2) 3) size=5)}
+
+@5.diagnostics 0
+
+@6.dump 382
+namespace main::main slot=0 tick=6 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v7 {tick=6, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) 2) "1000004" 4 OrdmapNode(OrdmapLeaf "1000005" 5 OrdmapNode(OrdmapLeaf "1000006" 6 OrdmapLeaf 1) 2) 3) size=6)}
+
+@6.diagnostics 0
+
+@7.dump 419
+namespace main::main slot=0 tick=7 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v8 {tick=7, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) 2) "1000004" 4 OrdmapNode(OrdmapNode(OrdmapLeaf "1000005" 5 OrdmapLeaf 1) "1000006" 6 OrdmapNode(OrdmapLeaf "1000007" 7 OrdmapLeaf 1) 2) 3) size=7)}
+
+@7.diagnostics 0
+
+@8.dump 456
+namespace main::main slot=0 tick=8 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v9 {tick=8, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) 2) "1000004" 4 OrdmapNode(OrdmapNode(OrdmapLeaf "1000005" 5 OrdmapLeaf 1) "1000006" 6 OrdmapNode(OrdmapLeaf "1000007" 7 OrdmapNode(OrdmapLeaf "1000008" 8 OrdmapLeaf 1) 2) 3) 4) size=8)}
+
+@8.diagnostics 0
+
+@9.dump 494
+namespace main::main slot=0 tick=9 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v10 {tick=9, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) 2) "1000004" 4 OrdmapNode(OrdmapNode(OrdmapLeaf "1000005" 5 OrdmapLeaf 1) "1000006" 6 OrdmapNode(OrdmapNode(OrdmapLeaf "1000007" 7 OrdmapLeaf 1) "1000008" 8 OrdmapNode(OrdmapLeaf "1000009" 9 OrdmapLeaf 1) 2) 3) 4) size=9)}
+
+@9.diagnostics 0
+
+@10.dump 535
+namespace main::main slot=0 tick=10 primary active
+  map::holder id=0
+    map::holder v1 {n=0}
+  world_state Big v11 {tick=10, entries=Mk(tree=OrdmapNode(OrdmapNode(OrdmapNode(OrdmapLeaf "1000001" 1 OrdmapLeaf 1) "1000002" 2 OrdmapNode(OrdmapLeaf "1000003" 3 OrdmapLeaf 1) 2) "1000004" 4 OrdmapNode(OrdmapNode(OrdmapNode(OrdmapLeaf "1000005" 5 OrdmapLeaf 1) "1000006" 6 OrdmapNode(OrdmapLeaf "1000007" 7 OrdmapLeaf 1) 2) "1000008" 8 OrdmapNode(OrdmapLeaf "1000009" 9 OrdmapNode(OrdmapLeaf "1000010" 10 OrdmapLeaf 1) 2) 3) 4) size=10)}
+
+@10.diagnostics 0
+

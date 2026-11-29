@@ -1,0 +1,406 @@
+import std::text_ops { Text }
+import std::base { List }
+import std::list { List }
+import std::builtin::host { eprint, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, print, proc_run, sleep, stderr, stdout, stop, wait }
+import nir::model { NData, NTy }
+import repr::build { Part, construct_labelled }
+import repr::pages { Heap, mark, rewind }
+import repr::pool { Pool }
+import repr::transfer { copy_out, references }
+import repr::types { Types }
+import repr::view { Handle }
+import "compiler.taut" { Compiled, SourceFile, same_source_snapshot, source_snapshot }
+import "project.taut" { Project }
+import "options.taut" { Candidate, CandidateRead, Options, options, run_usage, verify_candidate }
+import "profile.taut" { Prof, ms, prof_clock, prof_merge, prof_new, prof_report, prof_switch }
+import repr::host { generation_image }
+import "engine.taut" { Engine, new_engine, reload_engine, set_observing, world_index }
+import "inspect.taut" { inspect_world }
+import "model.taut" { Letter, Request }
+import "persist.taut" { load_now, run_io, save_now }
+import "play.taut" { advance, advance_profiled, plan_ahead, prof_start, prof_take }
+import "render.taut" { frame_values, release_frames }
+import "trace.taut" { take_trace }
+
+// The engine's run loop; src/host.taut runs it on a task and hosts it
+// (docs/users-guide/rendering.md).
+//
+// After each tick the loop calls `exchange` with what content handed to the
+// host with `present_frame` (the latest value per world, as (world ID,
+// value), each read where it lies in the heap; src/render.taut) and then
+// frees it. The host answers whether to go on and the keys pressed and
+// released meanwhile, which go to the render world's inbox as `Key` values
+// (`host_key`). A headless run answers "go on, no keys". `view`: the run
+// draws, so it also loads `render.mods`.
+//
+// Saves and loads: what content asked for is carried out after the tick's
+// dump (`run_io`), `--save-after COUNT DIR` saves to
+// `DIR/world.save` after that tick and `--load DIR` loads it before the
+// first one (the format is in src/persist.taut). A changed source is looked
+// for every half second and reloaded in a run without `--ticks` and in a
+// drawing one.
+//
+// Reset (`reset_key`, F5 on a window): the host takes that key before content
+// sees it, and the loop puts a new engine, built from the content installed
+// last (`Content`: the start's or the last successful reload's), in place of
+// the running one, as the start builds it: no recompile, no cache lookup, no
+// `--load`. The old engine, with its heap, its parked continuations, its
+// queues and the frames it presented, is dropped. `--ticks` and
+// `--save-after` count the ticks of the whole run, across resets; `--dump`
+// shows the new engine's first state, as at the start.
+//
+// `--trace`: the lines of every interaction with the content's runs in a
+// tick (src/trace.taut) go to stderr after it, before its dump and its
+// diagnostics.
+
+// The host's answer after a tick. `keys`: (code, pressed), oldest first.
+pub(open) struct HostReply { go_on: Bool, keys: List(Text × Bool) }
+
+// The run besides its engine: the sources of the last attempt to (re)load
+// and the last failure to read them, said once.
+// `content`: what a reset builds its engine from.
+struct Watch { attempted: List(SourceFile), scan_error: Option(Text), content: Content }
+
+// The content installed last.
+pub(open) struct Content { project: Project, compiled: Compiled }
+struct Started { engine: Engine, watch: Watch, duration: u64 }
+
+fn initial(root: Text, tries: Nat, view: Bool, profile: Bool, compiler: Option(Text), fresh: Bool): Started ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+  sleep, stop, div, divzero, overflow, monotonic_clock, stderr,
+} {
+  let t0 := perform monotonic_clock()
+  match source_snapshot(root) {
+    Err(reason) => perform stop(reason)
+    Ok(files) => match verify_candidate(root, files, view, compiler, fresh) {
+      Moved => match tries {
+        Zero => perform stop("project changed during the initial compilation")
+        Succ(left) => {
+          perform sleep(20)
+          initial(root, left, view, profile, compiler, fresh)
+        }
+      }
+      Stable(Err(reason)) => perform stop(reason)
+      Stable(Ok(candidate)) => {
+        if candidate.project.tick_duration_ms > Nat::of_u64(18446744073709551615) {
+          perform stop("simulation.tick-duration-ms exceeds the host timer range")
+        } else {
+          let duration := U64::of_nat(candidate.project.tick_duration_ms)
+          let t1 := perform monotonic_clock()
+          let content := Content { project: candidate.project, compiled: candidate.compiled }
+          match new_engine(content.project, content.compiled) {
+            Err(reason) => perform stop(reason)
+            Ok(made) => {
+              var engine := made
+              // The plans of every world's first step, now and not in that step.
+              plan_ahead(&mut engine)
+              // `--profile`: the compile of the content (the child `tauto`
+              // and reading its output, or reading the kept content) and
+              // building the engine from it, and which of the two the content was.
+              if profile { eprint(Text::join("", ["profile startup: compile ", ms(t1 - t0), " ms, engine ", ms(perform monotonic_clock() - t1), " ms, content ", if candidate.reused { "reused" } else { "compiled" }, "\n"])) }
+              prof_start(&mut engine, profile)
+              Started { engine: engine, watch: Watch { attempted: files, scan_error: None, content: content }, duration: duration }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn report_reload(reason: Text): Unit ! {stderr, div} {
+  eprint(Text::join("", ["reload rejected: ", reason, "\n"]))
+}
+
+// Reads the sources again and, when they changed since the last attempt,
+// installs them in the running engine; a refused candidate leaves the engine
+// as it was.
+fn reload(root: Text, e: &mut Engine, w: Watch, view: Bool, compiler: Option(Text)): Watch ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+  stderr, div, divzero, overflow,
+} {
+  match source_snapshot(root) {
+    Err(reason) => {
+      match w.scan_error {
+        Some(previous) => if previous == reason { #() } else { report_reload(reason) }
+        None => report_reload(reason)
+      }
+      Watch { attempted: w.attempted, scan_error: Some(reason), content: w.content }
+    }
+    Ok(files) => {
+      if same_source_snapshot(w.attempted, files) {
+        Watch { attempted: w.attempted, scan_error: None, content: w.content }
+      } else {
+        match verify_candidate(root, files, view, compiler, false) {
+          Moved => Watch { attempted: w.attempted, scan_error: None, content: w.content }
+          Stable(result) => {
+            let installed: Result(Content, Text) := match result {
+              Err(reason) => Err(reason)
+              Ok(candidate) => {
+                let content := Content { project: candidate.project, compiled: candidate.compiled }
+                match reload_engine(&mut e, content.project, content.compiled) {
+                  Err(reason) => Err(reason)
+                  // The reload emptied the kept plans: the new schedule's are made here.
+                  Ok(_) => { plan_ahead(&mut e); Ok(content) }
+                }
+              }
+            }
+            let now := match installed {
+              Err(reason) => { report_reload(reason); w.content }
+              Ok(content) => { eprint("reloaded project\n"); content }
+            }
+            Watch { attempted: files, scan_error: None, content: now }
+          }
+        }
+      }
+    }
+  }
+}
+
+// What went wrong in the tick without stopping it, on stderr; nothing when
+// nothing went wrong.
+fn report_diagnostics(xs: &List(Text)): Unit ! {stderr, div} {
+  match xs { Nil => #(), Cons(d, rest) => { eprint(Text::join("", ["diagnostic: ", d, "\n"])); report_diagnostics(rest) } }
+}
+
+// Marks the start of the engine's own work `bucket` outside a tick (the run
+// loop's dump and frame hand-over).
+fn marked(e: &mut Engine, bucket: Text): Unit ! {div, monotonic_clock} {
+  if e.prof.on { e.prof := handle { prof_switch(e.prof, "engine", bucket) } with { prof_clock(), k => k(perform monotonic_clock()) } }
+}
+
+fn report_total(on: Bool, total: &Prof, n: u64): Unit ! {stderr, div} {
+  if on { eprint(prof_report(&total, Text::join("", ["total of ", Text::of_u64(n), " ticks"]), 40)) } else { #() }
+}
+
+fn dumped(e: &Engine): Unit ! {stdout, stop, div, overflow} {
+  match inspect_world(&e) { Ok(text) => print(text), Err(reason) => perform stop(reason) }
+}
+
+// Hands what the worlds presented since the last call to the host, and
+// frees it: the engine keeps none of it afterwards.
+fn hand_over(
+  e: &mut Engine,
+  exchange: (&Heap, &Types, List(Text × Handle)) -> HostReply ! {sleep, div, divzero, overflow, mutex_claim, wait}
+): HostReply ! {stop, stderr, sleep, div, divzero, overflow, mutex_claim, wait} {
+  let taken := e.frames
+  e.frames := Nil
+  let done: HostReply × Bool := match generation_image(&e.host, e.generation.id) {
+    None => perform stop("the generation in use has no image")
+    Some(img) => {
+      let reply := exchange(&e.heap, &img.types, frame_values(&taken))
+      #(reply, release_frames(&mut e.heap, &mut e.pool, &img.types, taken))
+    }
+  }
+  if not(done.snd) { eprint("diagnostic: a presented frame could not be freed\n") }
+  done.fst
+}
+
+// The world the host's keys go to.
+fn key_world(): Text { "render::view" }
+
+// The content types a key may be a value of: a `Key` whatever its module, so
+// every struct of that name is a candidate.
+fn key_types(ds: &List(NData)): List(NTy) ! {div} {
+  match ds {
+    Nil => Nil
+    Cons(d, rest) => if d.is_struct && (d.name == "Key" || Text::ends_with(d.name, "::Key")) { Cons(NData(d.name, Nil), key_types(rest)) } else { key_types(rest) }
+  }
+}
+
+// `Key { code, pressed }` of the first of `tys` that has just those fields,
+// as a box of the store the engine owns. The run area is as it was on return.
+fn key_letter(h: &mut Heap, p: &mut Pool, ts: &Types, tys: List(NTy), code: Text, pressed: Bool): Option(Letter) ! {div, divzero, overflow} {
+  match tys {
+    Nil => None
+    Cons(ty, rest) => {
+      let before := mark(&h)
+      let kept: Option(u64) := match construct_labelled(&mut h, &ts, ty, "Mk", [#("code", PText(code)), #("pressed", PBool(pressed))]) {
+        Err(_) => None
+        Ok(x) => {
+          var refs := references()
+          match copy_out(&mut h, &mut p, &ts, ty, x.addr, &mut refs, false) { Ok(base) => Some(base), Err(_) => None }
+        }
+      }
+      rewind(&mut h, before)
+      match kept {
+        Some(base) => Some(Letter { sender: "host", ty: ty, base: base })
+        None => key_letter(&mut h, &mut p, &ts, rest, code, pressed)
+      }
+    }
+  }
+}
+
+// A key the host saw pressed or released: sent to the render world as
+// content sends a value with `send_to_world`, so it is applied at that
+// world's next tick boundary and read there with `world_inbox(Key)`.
+// A game without that world
+// or without a `Key` type reads no keys: nothing is sent.
+pub fn host_key(e: &mut Engine, code: Text, pressed: Bool): Unit ! {div, divzero, overflow} {
+  match world_index(&e, key_world()) {
+    None => {}
+    Some(_) => {
+      let tys := key_types(&e.generation.datas)
+      let made := match generation_image(&e.host, e.generation.id) {
+        None => None
+        Some(img) => key_letter(&mut e.heap, &mut e.pool, &img.types, tys, code, pressed)
+      }
+      match made {
+        None => {}
+        Some(l) => { e.requests := List::append(e.requests, [#(key_world(), Sent(l))]) }
+      }
+    }
+  }
+}
+
+fn host_keys(e: &mut Engine, keys: List(Text × Bool)): Unit ! {div, divzero, overflow} {
+  match keys { Nil => {}, Cons(k, rest) => { host_key(&mut e, k.fst, k.snd); host_keys(&mut e, rest) } }
+}
+
+// The key that resets the run, as the window names it (src/window.taut).
+pub fn reset_key(): Text { "Code(F5)" }
+
+// `keys` without the reset key's presses and releases, and whether it was
+// pressed among them.
+pub fn reset_taken(keys: List(Text × Bool)): List(Text × Bool) × Bool ! {div} {
+  match keys {
+    Nil => #(Nil, false)
+    Cons(k, rest) => {
+      let after := reset_taken(rest)
+      if k.fst == reset_key() { #(after.fst, after.snd || k.snd) } else { #(Cons(k, after.fst), after.snd) }
+    }
+  }
+}
+
+// A new engine running `c`, set up as the run set up `old`: what the start
+// gives (the plans of the first steps made; the dump's observing, tracing,
+// sharing and profiling as in `old`). `old` is left as it was.
+pub fn restarted(old: &Engine, c: &Content): Result(Engine, Text) ! {div, divzero, overflow, monotonic_clock} {
+  match new_engine(c.project, c.compiled) {
+    Err(reason) => Err(reason)
+    Ok(made) => {
+      var e := made
+      plan_ahead(&mut e)
+      prof_start(&mut e, old.prof.on)
+      set_observing(&mut e, old.observing)
+      e.trace := match old.trace { Some(_) => Some(Nil), None => None }
+      e.share := old.share
+      Ok(e)
+    }
+  }
+}
+
+// The host's keys after a tick. When the reset key was pressed, `e` is
+// replaced by a new engine of `c` (the old one is dropped) and the other
+// keys go to the new one; otherwise they all go to `e`. The reset key never
+// reaches content. `Ok(true)`: the engine was reset. `Err`: the reset
+// failed; `e` is as it was and the keys are dropped.
+pub fn take_keys(e: &mut Engine, c: &Content, keys: List(Text × Bool)): Result(Bool, Text) ! {div, divzero, overflow, monotonic_clock} {
+  let taken := reset_taken(keys)
+  if taken.snd {
+    match restarted(&e, &c) {
+      Err(reason) => Err(reason)
+      Ok(fresh) => {
+        *e := fresh
+        host_keys(&mut e, taken.fst)
+        Ok(true)
+      }
+    }
+  } else {
+    host_keys(&mut e, taken.fst)
+    Ok(false)
+  }
+}
+
+pub fn run_project(
+  args: List(Text), view: Bool, window: Bool,
+  exchange: (&Heap, &Types, List(Text × Handle)) -> HostReply ! {sleep, div, divzero, overflow, mutex_claim, wait}
+): Unit ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run,
+  fs_write, fs_rename, sleep, stdout, stderr, stop, div, divzero, overflow, monotonic_clock, mutex_claim, wait,
+} {
+  match options(args) {
+    None => perform stop(run_usage())
+    Some(opt) => {
+      let started := initial(opt.root, Succ(Succ(Succ(Zero))), view, opt.profile, opt.compiler, opt.fresh)
+      var e := started.engine
+      // Only the dump shows what `query_across` and `world_inbox` read.
+      set_observing(&mut e, opt.dump)
+      if opt.trace { e.trace := Some(Nil) }
+      e.share := opt.share
+      var watch := started.watch
+      let duration := started.duration
+      let paced := window || opt.realtime
+      match opt.load {
+        None => #()
+        Some(path) => {
+          load_now(&mut e, concat(path, "/world.save"))
+          report_diagnostics(&e.diagnostics)
+        }
+      }
+      if opt.dump { dumped(&e) }
+      // When the sources were last looked at; None: this run does not look.
+      var last_scan: Option(i64) := match opt.ticks { Some(_) => if view { Some(perform monotonic_clock()) } else { None }, None => Some(perform monotonic_clock()) }
+      var total := prof_new(true)
+      var done: u64 := 0
+      var going := match opt.ticks { Some(0) => false, _ => true }
+      if not(going) { report_total(opt.profile, &total, done) }
+      while going {
+        match last_scan {
+          None => #()
+          Some(previous) => {
+            let now := perform monotonic_clock()
+            if now - previous >= 500000000 {
+              marked(&mut e, "reload")
+              watch := reload(opt.root, &mut e, watch, view, opt.compiler)
+              last_scan := Some(now)
+            }
+          }
+        }
+        marked(&mut e, "other")
+        match if opt.profile { advance_profiled(&mut e) } else { advance(&mut e) } {
+          Err(reason) => {
+            report_total(opt.profile, &total, done)
+            perform stop(reason)
+          }
+          Ok(_) => {
+            if opt.trace {
+              marked(&mut e, "trace")
+              eprint(Text::join("", List::map((l: Text) => concat(l, "\n"), take_trace(&mut e))))
+            }
+            marked(&mut e, "text dump")
+            if opt.dump { dumped(&e) }
+            marked(&mut e, "save and load")
+            run_io(&mut e)
+            match opt.save_after { Some(#(n, path)) => if n == done + 1 { save_now(&mut e, concat(path, "/world.save")) }, None => #() }
+            report_diagnostics(&e.diagnostics)
+            marked(&mut e, "frame hand-over")
+            let reply := hand_over(&mut e, exchange)
+            done := done + 1
+            if opt.profile {
+              let taken := prof_take(&mut e)
+              eprint(prof_report(&taken, concat("tick ", Text::of_u64(done)), 15))
+              total := prof_merge(total, &taken)
+            }
+            match take_keys(&mut e, &watch.content, reply.keys) {
+              Err(reason) => eprint(Text::join("", ["reset failed: ", reason, "\n"]))
+              Ok(false) => #()
+              Ok(true) => {
+                eprint("reset project\n")
+                if opt.dump { dumped(&e) }
+              }
+            }
+            let last := not(reply.go_on) || match opt.ticks { Some(n) => done >= n, None => false }
+            if last {
+              report_total(opt.profile, &total, done)
+              going := false
+            } else if paced {
+              marked(&mut e, "sleep")
+              perform sleep(duration)
+            }
+          }
+        }
+      }
+    }
+  }
+}

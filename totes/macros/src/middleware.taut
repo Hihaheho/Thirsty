@@ -1,0 +1,57 @@
+import std::builtin::macro
+import "common.taut" { first_ident, first_type, qual, require_params, types_of }
+
+// `@middleware!(heal)` wraps one call of the effect declared by `@effect!` on
+// `fn heal`. The operation is `{name}_sealed::{name}` and the execution enum
+// is `{name}_sealed::Execution`.
+//
+// The author's function stays and returns an `Execution`. `{fn}_link` is the
+// one handler: it resumes the effect continuation once with that value, so
+// `Ret` skips the body and `Execute` supplies the extractors. `{fn}_delegate`
+// passes the execution to `next` and does not install another arm.
+//
+// The continuation is used once inside the handler. Writing it as an `affine`
+// parameter of the attributed function is rejected before the macro runs, so
+// the author returns `Execution` instead of receiving `k`. A chain of
+// middleware is not generated: one attribute cannot see its siblings.
+
+fn effect_name_of(e: SynExpr): Text ! {macro_error} {
+  match e {
+    ExVar(id) => id.name
+    other => Syn::error(
+      Syn::call_span(),
+      "write @middleware!(name) with the effect function's name"
+    )
+  }
+}
+
+pub macro fn middleware(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  match s {
+    StFn(f) => {
+      require_params(f)
+      let at := f.span
+      let arg := first_ident(f.params, at, "middleware! needs the argument")
+      let arg_ty := first_type(types_of(f.param_types, at), at)
+      let op_name := effect_name_of(e)
+      let model := f.name
+      let user := Syn::decl_name(model, f.name.name)
+      let fun := Syn::decl_name(model, op_name)
+      let op := qual(model, concat(concat(op_name, "_sealed::"), op_name))
+      let exec_ty := qual(model, concat(concat(op_name, "_sealed::"), "Execution"))
+      let link := Syn::decl_name(model, concat(f.name.name, "_link"))
+      let delegate := Syn::decl_name(model, concat(f.name.name, "_delegate"))
+      quote stmts {
+        fn $link($arg: $arg_ty) {
+          handle { $fun($arg) } with {
+            $op(a), k => k($user(a))
+            return v => v
+          }
+        }
+        fn $delegate($arg: $arg_ty, next: ($arg_ty, $exec_ty) -> $exec_ty): $exec_ty {
+          next($arg, $user($arg))
+        }
+      }
+    }
+    other => Syn::error(Syn::call_span(), "middleware! goes on a fn")
+  }
+}

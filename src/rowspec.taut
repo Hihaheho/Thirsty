@@ -1,0 +1,397 @@
+// The row of a `query`/`get` site as store2 reads it, and its delivery into
+// the run area. From the row type's descriptor this makes store2's `RowSpec` and a recipe that
+// says, for each field of the VM's row struct, where its words come from in the row buffer that
+// store2's `write_row` fills. Delivering a row writes the row struct exactly as the VM lays it
+// out; the boxes of each component are copied out of its blob into fresh run-area boxes
+// (`repr::value_io::relocate`).
+//
+// The store2 row buffer is not the VM's row: every `Want` takes its own
+// words there, one after another, in the order the fields name them:
+//
+// | VM row field               | Want                | buffer words       | VM words written                                    |
+// |----------------------------|---------------------|--------------------|-----------------------------------------------------|
+// | `Entity`                   | WantEntity          | id, namespace, world | [0, id, world, [0, namespace]] (Entity's own layout) |
+// | `&C`                       | WantRef(C)          | borrow word        | the address of a copy of C's row words in the run area, its boxes loaded |
+// | `Option(&C)`               | WantMaybeRef(C)     | 0/1, borrow word   | [0] or [1, address as for `&C`]                     |
+// | `C`                        | WantCopy(C)         | C's words (+ borrow word if boxed) | C's row words in place, boxes loaded |
+// | `Option(C)`                | WantMaybeCopy(C)    | 0/1, then as WantCopy | [0] or [1, C's row words, boxes loaded]          |
+// | `Has(C)`                   | WantHas(C)          | 0/1                | [0, 0/1] (the `Has` struct)                         |
+// | `With(C)` / `Without(C)`   | WantWith/WantWithout | none              | [0] (the marker struct)                             |
+// | `&T`, `A × B`, struct of those | (their parts)   | (their parts)      | a run-area copy for `&T`, the parts in place |
+//
+// A field stored in a box (`NShared`/`NUnique` in the descriptor) gets a
+// fresh run-area box (`place`).
+import std::base
+import std::list
+import nir::model { NTy, NIndirect, n_ty_eq }
+import repr::descriptor { Descriptor, Field }
+import repr::types { Types, at, find }
+import repr::pages { Heap, allocate, mark, rewind }
+import repr::memory { read_word, write_word }
+import repr::text { text_words, write_text }
+import repr::value_io { relocate, run_count, copy_to_heap }
+import store2::value { Layout }
+import store2::rows { Want, FieldSpec, RowSpec, Plan, Run, Borrowed, write_row, borrowed_place }
+
+// ---- the seam to the engine's type numbering ------------------------------------------
+
+// The world type number of each component type of this image. Stage 3
+// fills it from the image's bindings (store2 `bind_image`, in binding
+// order); here it is given.
+pub(open) struct WorldTypes { pairs: List(NTy × u64) }
+// The world type number of the NIR type `t`, or None when the image never
+// bound it.
+pub fn world_type_of(w: &WorldTypes, t: NTy): Option(u64) ! {div} {
+  var rest := w.pairs
+  var found: Option(u64) := None
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(p, tail) => { if n_ty_eq(p.fst, t) { found := Some(p.snd); more := false }; rest := tail } } }
+  found
+}
+// store2's layout of a component type: its row words, and whether a value
+// of it can own boxes (any type the descriptor does not prove plain).
+pub fn layout_of(d: &Descriptor): Layout { Layout { words: d.words, boxed: not(d.plain_row) } }
+
+// ---- the recipe ---------------------------------------------------------------------------
+
+// `src` is an offset in the store2 row buffer; `ty`/`row` a component type
+// and its number among the rows; `words` its row words.
+pub(open) enum Step {
+  // One buffer word (an Entity's id, namespace or world word).
+  SWord(u64),
+  // A struct (`true`: its constructor word 0 first) or a pair of parts.
+  SProduct(Bool, List(Piece)),
+  // `&T` of a non-component T: a run-area copy of T's `u64` words.
+  SBorrow(u64, Step),
+  SRef(u64, NTy, u64, u64),
+  SCopy(u64, NTy, u64, u64, Bool),
+  SMaybeRef(u64, Field, NTy, u64, u64),
+  SMaybeCopy(u64, Field, NTy, u64, u64, Bool),
+  SPresence(u64, Field),
+  SMarker
+}
+pub(open) struct Piece { field: Field, words: u64, step: Step }
+pub(open) struct Listing { list: Descriptor, head: Field, tail: Field }
+// The row type, its parts, store2's spec, and (for a query) the List layout.
+pub(open) struct Recipe { row: Descriptor, tagged: Bool, pieces: List(Piece), spec: RowSpec, list: Option(Listing) }
+
+struct Acc { next: u64, fields: List(FieldSpec) }
+fn want(acc: &mut Acc, w: Want, width: u64): u64 ! {overflow} {
+  let at0 := acc.next
+  acc.fields := Cons(FieldSpec { want: w, offset: at0 }, acc.fields)
+  acc.next := at0 + width
+  at0
+}
+fn one(d: &Descriptor): Result(List(Field), Text) {
+  match d.variants { Cons(v, Nil) => Ok(v.fields), _ => Err("query row requires a single constructor") }
+}
+fn component(ts: &Types, wt: &WorldTypes, t: NTy): Result(Descriptor × u64, Text) ! {div, overflow} {
+  match #(find(&ts, t), world_type_of(&wt, t)) {
+    #(Some(d), Some(k)) => Ok(#(d, k))
+    #(None, _) => Err("missing component descriptor")
+    #(_, None) => Err("missing required component descriptor")
+  }
+}
+fn entity_pieces(ts: &Types, fs: List(Field), e: u64, ns: Bool): Result(List(Piece), Text) ! {div, overflow} {
+  match fs {
+    Nil => Ok(Nil)
+    Cons(f, rest) => match find(&ts, f.ty) {
+      None => Err("missing entity field descriptor")
+      Some(d) => {
+        let step := match f.label {
+          Some("id") => if not(ns) { Ok(SWord(e)) } else { Err("unexpected namespace field") }
+          Some("slot") => if ns { Ok(SWord(e + 1)) } else { Err("unexpected entity field") }
+          Some("world") => Ok(SWord(e + 2))
+          Some("namespace") => match one(&d) { Ok(inner) => match entity_pieces(&ts, inner, e, true) { Ok(ps) => Ok(SProduct(true, ps)), Err(m) => Err(m) }, Err(m) => Err(m) }
+          _ => Err("unexpected entity field")
+        }
+        match #(step, entity_pieces(&ts, rest, e, ns)) {
+          #(Ok(s), Ok(more)) => Ok(Cons(Piece { field: f, words: d.words, step: s }, more))
+          #(Err(m), _) | #(_, Err(m)) => Err(m)
+        }
+      }
+    }
+  }
+}
+mutual {
+  fn pieces(ts: &Types, wt: &WorldTypes, fs: List(Field), acc: &mut Acc): Result(List(Piece), Text) ! {div, overflow} {
+    match fs {
+      Nil => Ok(Nil)
+      Cons(f, rest) => match find(&ts, f.ty) {
+        None => Err("query field has no descriptor")
+        Some(d) => match step_of(&ts, &wt, d, &mut acc) {
+          Err(m) => Err(m)
+          Ok(s) => match pieces(&ts, &wt, rest, &mut acc) { Ok(more) => Ok(Cons(Piece { field: f, words: d.words, step: s }, more)), Err(m) => Err(m) }
+        }
+      }
+    }
+  }
+  fn step_of(ts: &Types, wt: &WorldTypes, d: Descriptor, acc: &mut Acc): Result(Step, Text) ! {div, overflow} {
+    match d.ty {
+      NRef(t) => match find(&ts, t) {
+        None => Err("missing borrowed query type")
+        Some(inner) => match world_type_of(&wt, t) {
+          Some(k) => Ok(SRef(want(&mut acc, WantRef(k), 1), t, inner.id, inner.words))
+          None => match step_of(&ts, &wt, inner, &mut acc) { Ok(s) => Ok(SBorrow(inner.words, s)), Err(m) => Err(m) }
+        }
+      }
+      NData("Entity", Nil) => match one(&d) {
+        Err(m) => Err(m)
+        Ok(fs) => { let e := want(&mut acc, WantEntity, 3); match entity_pieces(&ts, fs, e, false) { Ok(ps) => Ok(SProduct(true, ps)), Err(m) => Err(m) } }
+      }
+      NOption(t) => {
+        let target := match t { NRef(x) => x, _ => t }
+        match #(component(&ts, &wt, target), List::nth(&d.variants, 1)) {
+          #(Ok(c), Some(v)) => match v.fields {
+            Cons(f, Nil) => {
+              let inner := c.fst
+              match t {
+                NRef(_) => Ok(SMaybeRef(want(&mut acc, WantMaybeRef(c.snd), 2), f, target, inner.id, inner.words))
+                _ => {
+                  let l := layout_of(&inner)
+                  Ok(SMaybeCopy(want(&mut acc, WantMaybeCopy(c.snd), 1 + l.words + if l.boxed { 1 } else { 0 }), f, target, inner.id, inner.words, l.boxed))
+                }
+              }
+            }
+            _ => Err("invalid Option layout")
+          }
+          #(Err(_), _) => Err("missing optional query type")
+          _ => Err("invalid Option layout")
+        }
+      }
+      NPair(_, _) => match one(&d) { Ok(fs) => match pieces(&ts, &wt, fs, &mut acc) { Ok(ps) => Ok(SProduct(false, ps)), Err(m) => Err(m) }, Err(m) => Err(m) }
+      NData(name, Cons(t, Nil)) => if name == "With" || name == "Without" || name == "Has" {
+        match world_type_of(&wt, t) {
+          None => Err("missing marker component descriptor")
+          Some(k) => if name == "Has" {
+            match one(&d) { Ok(Cons(f, Nil)) => Ok(SPresence(want(&mut acc, WantHas(k), 1), f)), _ => Err("invalid Has layout") }
+          } else {
+            let _o := want(&mut acc, if name == "With" { WantWith(k) } else { WantWithout(k) }, 0)
+            Ok(SMarker)
+          }
+        }
+      } else { by_value(&wt, d, &mut acc) }
+      _ => by_value(&wt, d, &mut acc)
+    }
+  }
+}
+fn by_value(wt: &WorldTypes, d: Descriptor, acc: &mut Acc): Result(Step, Text) ! {div, overflow} {
+  match world_type_of(&wt, d.ty) {
+    None => Err("missing required component descriptor")
+    Some(k) => {
+      let l := layout_of(&d)
+      Ok(SCopy(want(&mut acc, WantCopy(k), l.words + if l.boxed { 1 } else { 0 }), d.ty, d.id, d.words, l.boxed))
+    }
+  }
+}
+fn listing(ts: &Types, row: &Descriptor, list: u64): Result(Listing, Text) ! {div, overflow} {
+  match at(&ts, list) {
+    None => Err("query List descriptor missing")
+    Some(ls) => match ls.variants {
+      Cons(nil, Cons(cons, Nil)) => match cons.fields {
+        Cons(head, Cons(tail, Nil)) => if nil.name == "Nil" && nil.fields == Nil && cons.name == "Cons" && n_ty_eq(head.ty, row.ty) && n_ty_eq(tail.ty, ls.ty) && tail.storage == NShared {
+          Ok(Listing { list: ls, head: head, tail: tail })
+        } else { Err("query List constructor layout mismatch") }
+        _ => Err("invalid query List fields")
+      }
+      _ => Err("invalid query row or List layout")
+    }
+  }
+}
+// The recipe of the row type numbered `row` among `ts`'s rows; `list`: the
+// number of `List(row)` for a query (`iter` builds that List), None for `get`.
+pub fn recipe(ts: &Types, wt: &WorldTypes, row: u64, list: Option(u64)): Result(Recipe, Text) ! {div, overflow} {
+  match at(&ts, row) {
+    None => Err("query row descriptor missing")
+    Some(d) => match one(&d) {
+      Err(m) => Err(m)
+      Ok(fs) => {
+        var acc := Acc { next: 0, fields: Nil }
+        match pieces(&ts, &wt, fs, &mut acc) {
+          Err(m) => Err(m)
+          Ok(ps) => {
+            let spec := RowSpec { words: acc.next, fields: List::reverse(acc.fields) }
+            let tagged := match d.ty { NPair(_, _) => false, _ => true }
+            match list {
+              None => Ok(Recipe { row: d, tagged: tagged, pieces: ps, spec: spec, list: None })
+              Some(l) => match listing(&ts, &d, l) {
+                Ok(lst) => Ok(Recipe { row: d, tagged: tagged, pieces: ps, spec: spec, list: Some(lst) })
+                Err(m) => Err(m)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- delivery -----------------------------------------------------------------------------
+
+fn word(h: &Heap, at0: u64): u64 { match read_word(&h.mem, at0) { Some(w) => w, None => 0 } }
+fn put(h: &mut Heap, at0: u64, value: u64): Unit { let ok := write_word(&mut h.mem, at0, value) }
+fn bword(buf: &Vec(u64), i: u64): u64 { match Vec::get(&buf, i) { Some(w) => U64::or(w, 0), None => 0 } }
+// Where the words of field `f` of the row at `row` go: in place, or in a
+// fresh run-area box (`place`).
+fn place(h: &mut Heap, row: u64, f: &Field, words: u64): u64 ! {div, overflow} {
+  let slot := row + f.offset
+  match f.storage {
+    NDirect => slot
+    _ => {
+      let b := allocate(&mut h, words + 1)
+      put(&mut h, b, run_count())
+      put(&mut h, slot, b)
+      b + 1
+    }
+  }
+}
+// The word copies of delivery, each in one loop, so that a bulk copy can
+// replace them.
+fn copy_buffer(h: &mut Heap, dst: u64, buf: &Vec(u64), src: u64, n: u64): Unit ! {div, overflow} { copy_to_heap(&mut h, dst, &buf, src, n) }
+// The borrow `w` is resolved once (`borrowed_place`: column → chunk →
+// segment); its words are then copied with `copy_to_heap`, one loop each.
+// An unresolvable borrow reads as zero words and no blob.
+fn zero_words(h: &mut Heap, dst: u64, n: u64): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < n { put(&mut h, dst + i, 0); i := i + 1 }
+}
+// The blob of `b` copied into the run area, and the box words of the
+// component at `dst` (its row words already there) relocated once.
+fn load_blob_of(h: &mut Heap, ts: &Types, b: &Borrowed, ty: NTy, row: u64, dst: u64): Result(Unit, Text) ! {div, overflow} {
+  let base := if b.blob_len == 0 { 0 } else { allocate(&mut h, b.blob_len) }
+  load_blob_at(&mut h, &ts, &b, ty, row, dst, base)
+}
+// The same into run-area words at `base` the caller allocated.
+fn load_blob_at(h: &mut Heap, ts: &Types, b: &Borrowed, ty: NTy, row: u64, dst: u64, base: u64): Result(Unit, Text) ! {div, overflow} {
+  let n := b.blob_len
+  if n > 0 { copy_to_heap(&mut h, base, &b.blob, b.blob_at, n) }
+  relocate(&mut h, &ts, ty, row, dst, if n == 0 { 0 } else { base }, n)
+}
+// The boxes of the component at `dst` (row words already there, borrowed
+// through `w`): its blob copied into the run area, its box words relocated.
+fn load_boxes(h: &mut Heap, ts: &Types, p: &Plan, r: &Run, w: u64, ty: NTy, row: u64, dst: u64): Result(Unit, Text) ! {div, overflow} {
+  match borrowed_place(&p, &r, w) {
+    None => relocate(&mut h, &ts, ty, row, dst, 0, 0)
+    Some(b) => load_blob_of(&mut h, &ts, &b, ty, row, dst)
+  }
+}
+// A run-area copy of the borrowed component: its address. Its row words
+// and its blob are allocated together (the blob right after the words).
+fn referred(h: &mut Heap, ts: &Types, p: &Plan, r: &Run, w: u64, ty: NTy, row: u64, words: u64): Result(u64, Text) ! {div, overflow} {
+  match borrowed_place(&p, &r, w) {
+    None => {
+      let a := allocate(&mut h, words)
+      zero_words(&mut h, a, words)
+      match relocate(&mut h, &ts, ty, row, a, 0, 0) { Ok(_) => Ok(a), Err(e) => Err(e) }
+    }
+    Some(b) => {
+      let a := allocate(&mut h, words + b.blob_len)
+      copy_to_heap(&mut h, a, &b.words, b.at, words)
+      match load_blob_at(&mut h, &ts, &b, ty, row, a, a + words) { Ok(_) => Ok(a), Err(e) => Err(e) }
+    }
+  }
+}
+mutual {
+  fn deliver_step(h: &mut Heap, ts: &Types, p: &Plan, r: &Run, buf: &Vec(u64), dst: u64, s: &Step): Result(Unit, Text) ! {div, overflow} {
+    match s {
+      SWord(src) => { put(&mut h, dst, bword(&buf, src)); Ok(()) }
+      SProduct(tag, ps) => { if tag { put(&mut h, dst, 0) }; deliver_pieces(&mut h, &ts, &p, &r, &buf, dst, ps) }
+      SBorrow(words, inner) => { let a := allocate(&mut h, words); put(&mut h, dst, a); deliver_step(&mut h, &ts, &p, &r, &buf, a, inner) }
+      SRef(src, ty, row, words) => match referred(&mut h, &ts, &p, &r, bword(&buf, src), ty, row, words) { Ok(a) => { put(&mut h, dst, a); Ok(()) }, Err(e) => Err(e) }
+      SCopy(src, ty, row, words, boxed) => {
+        copy_buffer(&mut h, dst, &buf, src, words)
+        if boxed { load_boxes(&mut h, &ts, &p, &r, bword(&buf, src + words), ty, row, dst) } else { Ok(()) }
+      }
+      SMaybeRef(src, f, ty, row, words) => if bword(&buf, src) == 0 { put(&mut h, dst, 0); Ok(()) } else {
+        put(&mut h, dst, 1)
+        let slot := place(&mut h, dst, f, 1)
+        match referred(&mut h, &ts, &p, &r, bword(&buf, src + 1), ty, row, words) { Ok(a) => { put(&mut h, slot, a); Ok(()) }, Err(e) => Err(e) }
+      }
+      SMaybeCopy(src, f, ty, row, words, boxed) => if bword(&buf, src) == 0 { put(&mut h, dst, 0); Ok(()) } else {
+        put(&mut h, dst, 1)
+        let a := place(&mut h, dst, f, words)
+        copy_buffer(&mut h, a, &buf, src + 1, words)
+        if boxed { load_boxes(&mut h, &ts, &p, &r, bword(&buf, src + 1 + words), ty, row, a) } else { Ok(()) }
+      }
+      SPresence(src, f) => { put(&mut h, dst, 0); let a := place(&mut h, dst, f, 1); put(&mut h, a, bword(&buf, src)); Ok(()) }
+      SMarker => { put(&mut h, dst, 0); Ok(()) }
+    }
+  }
+  fn deliver_pieces(h: &mut Heap, ts: &Types, p: &Plan, r: &Run, buf: &Vec(u64), dst: u64, ps: &List(Piece)): Result(Unit, Text) ! {div, overflow} {
+    match ps {
+      Nil => Ok(())
+      Cons(x, rest) => {
+        let a := place(&mut h, dst, &x.field, x.words)
+        match deliver_step(&mut h, &ts, &p, &r, &buf, a, &x.step) { Ok(_) => deliver_pieces(&mut h, &ts, &p, &r, &buf, dst, rest), Err(e) => Err(e) }
+      }
+    }
+  }
+}
+// The world word of the Entity fields of a run's rows: the world's name as
+// a run-area Text, one per run.
+pub fn world_text(h: &mut Heap, name: Text): u64 ! {div, overflow, divzero} {
+  let dst := allocate(&mut h, text_words(&name))
+  write_text(&mut h.mem, dst, run_count(), &name)
+}
+// Row `slot` of run `r` (of plan `p`, prepared from `rx.spec`) written as
+// the VM's row struct at `dst`; `buf` is scratch for store2's row words.
+// On `Err` the words at `dst` are not a row (the caller rewinds).
+pub fn deliver_into(h: &mut Heap, ts: &Types, rx: &Recipe, p: &Plan, r: &Run, slot: u64, world: u64, buf: &mut Vec(u64), dst: u64): Result(Unit, Text) ! {div, overflow} {
+  if not(write_row(&p, &r, slot, world, &mut buf, 0)) { Err("not a row of the run") } else {
+    if rx.tagged { put(&mut h, dst, 0) }
+    deliver_pieces(&mut h, &ts, &p, &r, &buf, dst, &rx.pieces)
+  }
+}
+// The same into fresh run-area words: the address of the row struct (a
+// `get` row). On `Err` the run area is as it was.
+pub fn deliver_row(h: &mut Heap, ts: &Types, rx: &Recipe, p: &Plan, r: &Run, slot: u64, world: u64): Result(u64, Text) ! {div, overflow} {
+  let checkpoint := mark(&h)
+  let dst := allocate(&mut h, rx.row.words)
+  var buf: Vec(u64) := Vec::new()
+  match deliver_into(&mut h, &ts, &rx, &p, &r, slot, world, &mut buf, dst) {
+    Ok(_) => Ok(dst)
+    Err(e) => { rewind(&mut h, checkpoint); Err(e) }
+  }
+}
+// Every row of `runs`, run order then slot order, as the `List(row)` a
+// `query(...).iter()` returns: the address of
+// its first node, and the number of rows. On `Err` the run area is as it was.
+pub fn deliver_rows(h: &mut Heap, ts: &Types, rx: &Recipe, p: &Plan, runs: List(Run), world: u64): Result(u64 × u64, Text) ! {div, overflow} {
+  match rx.list {
+    None => Err("the recipe of one row has no List layout")
+    Some(layout) => {
+      let checkpoint := mark(&h)
+      let head := allocate(&mut h, layout.list.words)
+      var out := head
+      var count: u64 := 0
+      var buf: Vec(u64) := Vec::new()
+      var error: Option(Text) := None
+      var rest := runs
+      var more := true
+      while more && error == None {
+        match rest {
+          Nil => { more := false }
+          Cons(r, tail) => {
+            var s: u64 := 0
+            while s < 64 && error == None {
+              if U64::and(U64::shr(r.present, s), 1) == 1 {
+                put(&mut h, out, 1)
+                let dst := place(&mut h, out, &layout.head, rx.row.words)
+                match deliver_into(&mut h, &ts, &rx, &p, &r, s, world, &mut buf, dst) {
+                  Err(e) => { error := Some(e) }
+                  Ok(_) => { out := place(&mut h, out, &layout.tail, layout.list.words); count := count + 1 }
+                }
+              }
+              s := s + 1
+            }
+            rest := tail
+          }
+        }
+      }
+      match error {
+        Some(e) => { rewind(&mut h, checkpoint); Err(e) }
+        None => { put(&mut h, out, 0); Ok(#(head, count)) }
+      }
+    }
+  }
+}

@@ -1,0 +1,304 @@
+// Thaw rewrites continuation links and frame borrows in separate passes.
+// Copy shared ancestors before changing a word in a restored value.
+import std::base
+import std::map
+import nir::model { NTy, NIndirect }
+import "types.taut" { Types, find, capture_types }
+import "descriptor.taut" { Descriptor, Field }
+import "clone.taut" { clone_row }
+import "pages.taut" { Heap, allocate }
+import "memory.taut" { read_word, write_word, copy_words }
+
+pub struct RelinkMemo { copies: Ordmap(u64, u64) }
+pub fn relink_memo(): RelinkMemo { RelinkMemo { copies: Ordmap::empty() } }
+fn cmp(a:u64, b:u64): Ordering { if a < b { Less } else if a == b { Equal } else { Greater } }
+fn word(h:&Heap, a:u64):u64 { match read_word(&h.mem, a) { Some(w) => w, None => 0 } }
+fn lookup(xs:List(u64 × u64), key:u64):Option(u64) {
+  match xs {
+    Nil => None,
+    Cons(x, tail) => if x.fst == key { Some(x.snd) } else { lookup(tail, key) }
+  }
+}
+
+enum Job { Row(NTy, u64, u64), Box(NTy, u64, u64), Closure(u64, u64) }
+struct Search {
+  parents:Ordmap(u64, List(u64)), marked:Ordmap(u64, Bool), seeds:List(u64)
+}
+fn discover(s:&mut Search, box:u64, parent:u64):Bool {
+  let old := Ordmap::get(s.parents, box, cmp)
+  let incoming := match old { None => Nil, Some(xs) => xs }
+  s.parents := Ordmap::insert(s.parents, box, Cons(parent, incoming), cmp)
+  match old { None => true, Some(_) => false }
+}
+fn mark_ancestors(s:&mut Search):Unit ! {div} {
+  var todo := s.seeds
+  var done := false
+  while not(done) {
+    match todo {
+      Nil => { done := true }
+      Cons(id, more) => {
+        todo := more
+        if id != 0 && Ordmap::get(s.marked, id, cmp) == None {
+          s.marked := Ordmap::insert(s.marked, id, true, cmp)
+          match Ordmap::get(
+            s.parents,
+            id,
+            cmp
+          ) { Some(xs) => { todo := List::append(xs, todo) }, None => {} }
+        }
+      }
+    }
+  }
+}
+fn fields(h:&Heap, d:Descriptor, addr:u64):Option(List(Field)) {
+  match d.variants { Nil => Some(Nil), _ => {
+      let tag := match d.ty { NPair(_, _) => 0, _ => word(&h, addr) }
+      match List::nth(&d.variants, Nat::of_u64(tag)) { Some(v) => Some(v.fields), None => None }
+    } }
+}
+fn enqueue_fields(
+  h:&Heap,
+  fs:List(Field),
+  addr:u64,
+  parent:u64,
+  rest:List(Job)
+):List(Job) ! {div, overflow} {
+  match fs { Nil => rest, Cons(f, more) => {
+      let p := addr + f.offset
+      let j := match f.storage {
+        NShared => Box(f.ty, p, parent),
+        NUnique => Row(f.ty, word(&h, p)+1, parent),
+        NDirect => Row(f.ty, p, parent)
+      }
+      Cons(j, enqueue_fields(&h, more, addr, parent, rest))
+    } }
+}
+struct Captures { words:u64, entries:List(NTy × u64) }
+fn captures(ts:&Types, body:u64):Option(Captures) ! {div, overflow} {
+  match capture_types(&ts, body) {
+    None => None
+    Some(xs) => {
+      var todo := xs
+      var c := Captures { words:0, entries:Nil }
+      var done := false
+      var valid := true
+      while not(done) {
+        match todo { Nil => { done := true }, Cons(t, more) => match find(&ts, t) {
+            None => { valid := false; done := true }
+            Some(d) => {
+              c.entries := Cons(
+                #(t, c.words),
+                c.entries
+              ); c.words := c.words + d.words; todo := more
+            }
+          } }
+      }
+      if valid { Some(c) } else { None }
+    }
+  }
+}
+struct Traversal { borrow_words:Bool, work:List(Job), search:Search, copying:Bool, links:List(u64 × u64) }
+fn child(
+  h:&mut Heap,
+  ts:&Types,
+  t:NTy,
+  src:u64,
+  dst:u64,
+  parent:u64,
+  v:&mut Traversal
+):Bool ! {div, overflow} {
+  v.work := Cons(Row(t, dst, parent), v.work)
+  if v.copying {
+    match find(&ts, t) { Some(d) => clone_row(&mut h, &ts, &d, src, dst), None => false }
+  } else { true }
+}
+fn slots(
+  h:&mut Heap,
+  ts:&Types,
+  args:List(NTy),
+  addr:u64,
+  parent:u64,
+  v:&mut Traversal
+):Bool ! {div, overflow} {
+  match args {
+    Cons(s, Cons(m, Cons(e, Nil))) => match #(find(&ts, s), find(&ts, m), find(&ts, e)) {
+      #(Some(state), Some(marker), Some(elem)) => {
+        let old := word(&h, addr)
+        let cap := word(&h, old+1)
+        let fresh := if v.copying {
+          let head := allocate(&mut h, 5+state.words)
+          let data := allocate(&mut h, cap*elem.words)
+          let flags := allocate(&mut h, cap)
+          let marks := allocate(&mut h, cap*marker.words)
+          let vacant := allocate(&mut h, marker.words)
+          let a := write_word(&mut h.mem, head, data)
+          let b := write_word(&mut h.mem, head+1, cap)
+          let c := write_word(&mut h.mem, head+2, flags)
+          let d := write_word(&mut h.mem, head+3, marks)
+          let f := write_word(&mut h.mem, head+4, vacant)
+          let saved := word(&h, old+2)
+          let copied := copy_words(&mut h.mem, flags, saved, cap)
+          let put := write_word(&mut h.mem, addr, head)
+          head
+        } else { old }
+        var ok := child(&mut h, &ts, s, old+5, fresh+5, parent, &mut v)
+        let vacant := word(&h, old+4)
+        let dst := word(&h, fresh+4)
+        ok := ok && child(&mut h, &ts, m, vacant, dst, parent, &mut v)
+        var i:u64 := 0
+        while i < cap && ok {
+          let source := word(&h, old+3)+i*marker.words
+          let destination := word(&h, fresh+3)+i*marker.words
+          ok := child(&mut h, &ts, m, source, destination, parent, &mut v)
+          if word(&h, word(&h, old+2)+i) == 1 {
+            let source := word(&h, old)+i*elem.words
+            let destination := word(&h, fresh)+i*elem.words
+            ok := ok && child(&mut h, &ts, e, source, destination, parent, &mut v)
+          }
+          i := i+1
+        }
+        ok
+      }
+      _ => false
+    }
+    _ => false
+  }
+}
+fn borrow_word(h:&mut Heap, addr:u64, parent:u64, v:&mut Traversal):Bool {
+  if not(v.borrow_words) { true } else if v.copying {
+    match lookup(v.links, word(&h, addr)) { None => false, Some(target) => target != 0 && write_word(&mut h.mem, addr, target) }
+  } else { v.search.seeds := Cons(parent, v.search.seeds); true }
+}
+fn row(
+  h:&mut Heap,
+  ts:&Types,
+  t:NTy,
+  addr:u64,
+  parent:u64,
+  v:&mut Traversal
+):Bool ! {div, overflow} {
+  match t {
+    NRef(_) => borrow_word(&mut h, addr, parent, &mut v)
+    NRefMut(_) => borrow_word(&mut h, addr, parent, &mut v)
+    NStd("$continuation", _) => if v.borrow_words { true } else if v.copying {
+      let handler := word(&h, addr)
+      handler != 0 && match read_word(&h.mem, handler + 1) {
+        None => false
+        Some(id) => match lookup(
+          v.links,
+          id
+        ) { None => false, Some(new) => new != 0 && write_word(&mut h.mem, addr, new) }
+      }
+    } else { v.search.seeds := Cons(parent, v.search.seeds); true }
+    NFn(_, _, _, _) => { v.work := Cons(Closure(addr, parent), v.work); true }
+    NStd("Slots", args) => slots(&mut h, &ts, args, addr, parent, &mut v)
+    NVec(e) => match find(&ts, e) {
+      None => false
+      Some(d) => {
+        let vec := word(&h, addr)
+        let data := word(&h, vec)
+        var n := word(&h, vec+1)
+        while n > 0 { n := n-1; v.work := Cons(Row(e, data+n*d.words, parent), v.work) }
+        true
+      }
+    }
+    _ => match find(&ts, t) { None => false, Some(d) => match fields(&h, d, addr) {
+        None => false, Some(fs) => { v.work := enqueue_fields(&h, fs, addr, parent, v.work); true }
+      } }
+  }
+}
+fn visit_box(
+  h:&mut Heap,
+  ts:&Types,
+  t:Option(NTy),
+  addr:u64,
+  parent:u64,
+  v:&mut Traversal,
+  memo:&mut RelinkMemo
+):Bool ! {div, overflow} {
+  let old := word(&h, addr)
+  let visit := if v.copying { Ordmap::get(v.search.marked, old, cmp) == Some(true) } else {
+    discover(&mut v.search, old, parent)
+  }
+  if not(visit) { true } else {
+    let previous := if v.copying { Ordmap::get(memo.copies, old, cmp) } else { None }
+    match previous {
+      Some(p) => write_word(&mut h.mem, addr, p)
+      None => {
+        let payload := match t {
+          Some(ty) => match find(
+            &ts,
+            ty
+          ) { None => None, Some(d) => Some(Captures { words:d.words, entries:[#(ty, 0)] }) }
+          None => captures(&ts, word(&h, old+1))
+        }
+        match payload {
+          None => false
+          Some(shape) => {
+            let offset:u64 := match t { Some(_) => 1, None => 2 }
+            let new := if v.copying {
+              let p := allocate(&mut h, offset+shape.words)
+              let header := write_word(&mut h.mem, p, 18446744073709551615)
+              if offset == 2 {
+                let body := word(&h, old+1); let put := write_word(&mut h.mem, p+1, body)
+              }
+              let ptr := write_word(&mut h.mem, addr, p)
+              memo.copies := Ordmap::insert(memo.copies, old, p, cmp)
+              p
+            } else { old }
+            var xs := shape.entries
+            var done := false
+            var ok := true
+            while not(done) && ok {
+              match xs { Nil => { done := true }, Cons(x, more) => {
+                  ok := child(&mut h, &ts, x.fst, old+offset+x.snd, new+offset+x.snd, old, &mut v)
+                  xs := more
+                } }
+            }
+            ok
+          }
+        }
+      }
+    }
+  }
+}
+fn walk(h:&mut Heap, ts:&Types, v:&mut Traversal, memo:&mut RelinkMemo):Bool ! {div, overflow} {
+  var ok := true
+  var done := false
+  while ok && not(done) {
+    match v.work { Nil => { done := true }, Cons(job, more) => {
+        v.work := more
+        ok := match job {
+          Row(t, a, p) => row(&mut h, &ts, t, a, p, &mut v)
+          Box(t, a, p) => visit_box(&mut h, &ts, Some(t), a, p, &mut v, &mut memo)
+          Closure(a, p) => visit_box(&mut h, &ts, None, a, p, &mut v, &mut memo)
+        }
+      } }
+  }
+  ok
+}
+pub fn relink_row(
+  h:&mut Heap,
+  ts:&Types,
+  d:Descriptor,
+  dst:u64,
+  links:List(u64 × u64),
+  memo:&mut RelinkMemo
+):Bool ! {div, overflow} {
+  relocate(&mut h, &ts, d, dst, links, &mut memo, false)
+}
+pub fn relocate(h:&mut Heap, ts:&Types, d:Descriptor, dst:u64, links:List(u64 × u64), memo:&mut RelinkMemo, borrow_words:Bool):Bool ! {div, overflow} {
+  let root := Row(d.ty, dst, 0)
+  var v := Traversal {
+    borrow_words:borrow_words, work:[root],
+    search:Search { parents:Ordmap::empty(), marked:Ordmap::empty(), seeds:Nil },
+    copying:false,
+    links:links
+  }
+  if not(walk(&mut h, &ts, &mut v, &mut memo)) { false } else {
+    mark_ancestors(&mut v.search)
+    v.copying := true
+    v.work := [root]
+    walk(&mut h, &ts, &mut v, &mut memo)
+  }
+}

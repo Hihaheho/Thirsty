@@ -1,0 +1,161 @@
+// `present_frame` end to end (worlds.md 「描画はコンテンツ」): cells with its
+// view MODs (`render.mods`: the game's render MOD and cells' look). After
+// a tick of main the host takes one frame, from the render world, with one
+// square per cell of the first random board (cells/board); taking again gives
+// nothing. Run from
+// thirsty/ with permission to invoke the compiler.
+import "../src/io.taut" { read }
+import std::base { List }
+import std::list { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import api::entity_spec { InitField, InitScalar }
+import repr::host { generation_image }
+import frames::frame { decode_frame }
+import "../src/compiler.taut" { compile_content }
+import "../src/engine.taut" { Engine }
+import "../src/render.taut" { frame_values, release_frames }
+import "../src/run.taut" { host_key }
+import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, ObservedState, observe_world }
+import "../src/project.taut" { parse_project, render_settings, with_packages }
+import "../cases/harness.taut" { started, stepped }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let source := read("cells/Thirsty.eure")
+    let plain := result(parse_project(source))
+    let project := with_packages(plain, List::append(plain.packages, result(render_settings(source)).mods))
+    result(started(project, result(compile_content("cells", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+// What the host takes after a tick: per world that presented, its ID and the
+// number of rectangles of its frame as the pipeline `rects` decodes it. The
+// engine keeps nothing of it afterwards.
+fn taken(e: &mut Engine): List(Text × Nat) ! {scenario_failed, div, overflow} {
+  let kept := e.frames
+  e.frames := Nil
+  match generation_image(&e.host, e.generation.id) {
+    None => perform scenario_failed("the generation in use has no image")
+    Some(img) => {
+      var seen: List(Text × Nat) := Nil
+      var rest := frame_values(&kept)
+      var more := true
+      while more {
+        match rest {
+          Nil => { more := false }
+          Cons(f, tail) => {
+            let rects := match decode_frame(&e.heap, &img.types, f.snd) { Ok(frame) => List::length(frame.rects), Err(m) => perform scenario_failed(m) }
+            seen := Cons(#(f.fst, rects), seen)
+            rest := tail
+          }
+        }
+      }
+      if not(release_frames(&mut e.heap, &mut e.pool, &img.types, kept)) { perform scenario_failed("a presented frame could not be freed") }
+      List::reverse(seen)
+    }
+  }
+}
+
+// One tick, and the host takes what was presented.
+fn tick(e: Engine): Engine ! {scenario_failed, div, overflow} {
+  var x := result(stepped(e))
+  let gone := taken(&mut x)
+  x
+}
+
+perform test("the render world hands one frame per main tick to the host", () => {
+  let outcome := handle {
+    var e := result(stepped(boot()))
+    let first := taken(&mut e)
+    let again := taken(&mut e)
+    match first {
+      Cons(#(world, rects), Nil) => {
+        expect(world == "render::view", "from the render world")
+        expect(Nat::eq(rects, 296), "one square per cell of the first board (cells/board)")
+        expect(match again { Nil => true, _ => false }, "taken once")
+      }
+      _ => expect(false, "exactly one frame")
+    }
+    ""
+  } with { scenario_failed(reason) => reason }
+  expect(outcome == "", outcome)
+})
+
+// The R key, the way the host feeds it (src/run.taut `host_key`): a `Key` in
+// the render world's inbox. The render world reads it after main's tick and
+// sends main a NewBoard; main lays the second board on its next tick
+// (board/systems, State BoardClock.boards).
+fn boards(e: &Engine): i64 ! {scenario_failed, div, overflow} {
+  match List::filter((n: &ObservedNamespace) => n.name == "world::cells", &observe_world(e)) {
+    Nil => perform scenario_failed("no world::cells")
+    Cons(ns, _) => match List::filter((p: &ObservedState) => p.owner == "board.systems::new_board" && p.ty == "BoardClock", &ns.states) {
+      Cons(p, _) => match List::filter((f: &InitField) => f.name == "boards", &p.value.fields) {
+        Cons(f, _) => match f.value { InitInt(n) => n, _ => perform scenario_failed("boards is no integer") }
+        Nil => perform scenario_failed("no boards field")
+      }
+      Nil => perform scenario_failed("no BoardClock")
+    }
+  }
+}
+
+fn key(e: Engine, code: Text, pressed: Bool): Engine ! {scenario_failed, div, overflow} {
+  var x := e
+  handle { host_key(&mut x, code, pressed) } with { divzero() => perform scenario_failed("division by zero") }
+  x
+}
+
+// Three ticks: the key arrives at the render world's next boundary, `look`
+// (fired by main's Fire in the tick after) reads it and sends NewBoard, and
+// main takes it at its following boundary.
+fn three(e: Engine): Engine ! {scenario_failed, div, overflow} { tick(tick(tick(e))) }
+
+perform test("pressing R lays a new board within three ticks; releasing or other keys do not", () => {
+  let outcome := handle {
+    let one := tick(boot())
+    expect(boards(&one) == 1, "the first board")
+    // A release and another key change nothing.
+    let quiet := three(key(key(one, "Code(KeyR)", false), "Code(KeyX)", true))
+    expect(boards(&quiet) == 1, "no board from a release or another key")
+    let after := three(key(quiet, "Code(KeyR)", true))
+    expect(boards(&after) == 2, "R laid the second board")
+    ""
+  } with { scenario_failed(reason) => reason }
+  expect(outcome == "", outcome)
+})
+
+// The F key takes the same way as R: the view sends main an Ignite, and the
+// fire MOD (cells/fire/systems `burn`) lights a random wood cell. The sparks
+// of a new board come only 20 ticks after it, so before that nothing burns
+// unless F was pressed.
+fn burning_in(cs: List(ObservedComponent)): i64 {
+  match cs { Nil => 0, Cons(c, rest) => if c.name == "fire::burning" { 1 } else { burning_in(rest) } }
+}
+fn burning_of(es: List(ObservedEntity)): i64 ! {overflow} {
+  match es { Nil => 0, Cons(e, rest) => burning_in(e.components) + burning_of(rest) }
+}
+fn burning(e: &Engine): i64 ! {scenario_failed, div, overflow} {
+  match List::filter((n: &ObservedNamespace) => n.name == "world::cells", &observe_world(e)) {
+    Cons(ns, _) => burning_of(ns.entities)
+    Nil => perform scenario_failed("no world::cells")
+  }
+}
+
+perform test("pressing F lights a wood cell within three ticks; other keys do not", () => {
+  let outcome := handle {
+    let one := tick(boot())
+    let quiet := three(key(one, "Code(KeyF)", false))
+    expect(burning(&quiet) == 0, "nothing burns before the sparks without F")
+    let lit := three(key(quiet, "Code(KeyF)", true))
+    expect(burning(&lit) >= 1, "F lit a cell")
+    ""
+  } with { scenario_failed(reason) => reason }
+  expect(outcome == "", outcome)
+})

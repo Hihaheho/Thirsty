@@ -1,0 +1,12 @@
+package {
+  name = "sleeper-systems"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../../totes/api" }
+  macros { path = "../../../../totes/macros" }
+  scheduler { path = "../../../../totes/scheduler" }
+}

@@ -1,0 +1,433 @@
+@0.dump 158
+namespace main::main slot=0 tick=0 primary active
+  spawning::seed id=0
+    spawning::seed v1 {n=0}
+namespace spawning::ahead_ns slot=0 tick=0 primary active
+
+@1.dump 519
+namespace main::main slot=0 tick=1 primary active
+  spawning::seed id=0
+    spawning::seed v2 {n=1}
+  entity id=1
+    spawning::kid v1 {n=1}
+  world_state Log v4 {digits=113}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v2 {n=1}
+  world_state Counted v1 {count=1}
+namespace spawning::ahead_ns slot=0 tick=1 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  world_state Log v3 {digits=13}
+  world_state LoudAfter v2 {n=1}
+  world_state Counted v1 {count=1}
+
+@1.diagnostics 0
+
+@2.dump 664
+namespace main::main slot=0 tick=2 primary active
+  spawning::seed id=0
+    spawning::seed v3 {n=2}
+  entity id=2
+    spawning::kid v1 {n=2}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v2 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+namespace spawning::ahead_ns slot=0 tick=2 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  world_state Log v5 {digits=1313}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v2 {count=2}
+
+@2.diagnostics 0
+
+@3.dump 767
+namespace main::main slot=0 tick=3 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v4 {n=3}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v3 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+namespace spawning::ahead_ns slot=0 tick=3 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  world_state Log v7 {digits=131313}
+  world_state LoudAfter v4 {n=3}
+  world_state Counted v3 {count=3}
+
+@3.diagnostics 1952
+trigger chain of spawning.systems::maker exceeded its budget at spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper → spawning.systems::looper; its uncommitted changes are dropped
+@4.dump 810
+namespace main::main slot=0 tick=4 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v5 {n=4}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v4 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+namespace spawning::ahead_ns slot=0 tick=4 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  world_state Log v9 {digits=13131313}
+  world_state LoudAfter v5 {n=4}
+  world_state Counted v4 {count=4}
+
+@4.diagnostics 0
+
+@5.dump 882
+namespace main::main slot=0 tick=5 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v6 {n=5}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v5 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=5 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  world_state Log v11 {digits=1313131313}
+  world_state LoudAfter v6 {n=5}
+  world_state Counted v5 {count=5}
+
+@5.diagnostics 0
+
+@6.dump 925
+namespace main::main slot=0 tick=6 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v7 {n=6}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v6 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=6 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  world_state Log v13 {digits=131313131313}
+  world_state LoudAfter v7 {n=6}
+  world_state Counted v6 {count=6}
+
+@6.diagnostics 0
+
+@7.dump 968
+namespace main::main slot=0 tick=7 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v8 {n=7}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v7 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=7 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  entity id=6
+    spawning::kid v1 {n=9}
+  world_state Log v15 {digits=13131313131313}
+  world_state LoudAfter v8 {n=7}
+  world_state Counted v7 {count=7}
+
+@7.diagnostics 0
+
+@8.dump 1011
+namespace main::main slot=0 tick=8 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v9 {n=8}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v8 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=8 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  entity id=6
+    spawning::kid v1 {n=9}
+  entity id=7
+    spawning::kid v1 {n=9}
+  world_state Log v17 {digits=1313131313131313}
+  world_state LoudAfter v9 {n=8}
+  world_state Counted v8 {count=8}
+
+@8.diagnostics 0
+
+@9.dump 1056
+namespace main::main slot=0 tick=9 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v10 {n=9}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v9 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=9 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  entity id=6
+    spawning::kid v1 {n=9}
+  entity id=7
+    spawning::kid v1 {n=9}
+  entity id=8
+    spawning::kid v1 {n=9}
+  world_state Log v19 {digits=131313131313131313}
+  world_state LoudAfter v10 {n=9}
+  world_state Counted v9 {count=9}
+
+@9.diagnostics 0
+
+@10.dump 1104
+namespace main::main slot=0 tick=10 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v11 {n=10}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v10 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=10 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  entity id=6
+    spawning::kid v1 {n=9}
+  entity id=7
+    spawning::kid v1 {n=9}
+  entity id=8
+    spawning::kid v1 {n=9}
+  entity id=9
+    spawning::kid v1 {n=9}
+  world_state Log v20 {digits=1313131313131313131}
+  world_state LoudAfter v10 {n=9}
+  world_state Counted v10 {count=10}
+
+@10.diagnostics 47
+trigger spawning.systems::loud failed: overflow
+@11.dump 1104
+namespace main::main slot=0 tick=11 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v12 {n=11}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v11 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=11 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  entity id=6
+    spawning::kid v1 {n=9}
+  entity id=7
+    spawning::kid v1 {n=9}
+  entity id=8
+    spawning::kid v1 {n=9}
+  entity id=9
+    spawning::kid v1 {n=9}
+  world_state Log v20 {digits=1313131313131313131}
+  world_state LoudAfter v10 {n=9}
+  world_state Counted v11 {count=10}
+
+@11.diagnostics 52
+trigger spawning.systems::ahead_kid failed: overflow
+@12.dump 1104
+namespace main::main slot=0 tick=12 primary active
+  entity id=2
+    spawning::kid v1 {n=2}
+  spawning::seed id=0
+    spawning::seed v13 {n=12}
+    spawning::mark v1 {n=0}
+  world_state Log v7 {digits=113123}
+  world_state FirstKid v1 {id=1}
+  world_state SameTxn v1 {count=1}
+  world_state LoudAfter v3 {n=2}
+  world_state Counted v12 {count=1}
+  world_state Stale v1 {n=1}
+  world_state SecondKid v1 {id=2}
+  world_state SameTxn2 v1 {count=1}
+  world_state MarkSeen v1 {n=1}
+  world_state Woke v1 {n=3}
+namespace spawning::ahead_ns slot=0 tick=12 primary active
+  spawning::seed id=0
+    spawning::kid v1 {n=9}
+  entity id=1
+    spawning::kid v1 {n=9}
+  entity id=2
+    spawning::kid v1 {n=9}
+  entity id=3
+    spawning::kid v1 {n=9}
+  entity id=4
+    spawning::kid v1 {n=9}
+  entity id=5
+    spawning::kid v1 {n=9}
+  entity id=6
+    spawning::kid v1 {n=9}
+  entity id=7
+    spawning::kid v1 {n=9}
+  entity id=8
+    spawning::kid v1 {n=9}
+  entity id=9
+    spawning::kid v1 {n=9}
+  world_state Log v20 {digits=1313131313131313131}
+  world_state LoudAfter v10 {n=9}
+  world_state Counted v12 {count=10}
+
+@12.diagnostics 52
+trigger spawning.systems::ahead_kid failed: overflow

@@ -1,0 +1,155 @@
+import std::base
+import std::list
+
+import "pages.taut" { Heap }
+import "pool.taut" { Pool }
+import "host.taut" { Host, Ticket, ticket_with_wake_value, copy_ticket, release_ticket, release_tickets_since }
+import "view.taut" { Handle }
+
+pub(open) struct Parked { system: Text, namespace: u64, due: i64, primary: Bool, ticket: Ticket }
+pub struct ParkedSet { items: List(Parked) }
+pub fn parked_empty(): ParkedSet { ParkedSet { items: Nil } }
+pub fn entries(s: &ParkedSet): List(Parked) { s.items }
+
+fn occupied(xs: List(Parked), ns: u64, name: Text): Bool {
+  match xs { Nil => false, Cons(p, rest) => (p.namespace == ns && p.system == name) || occupied(rest, ns, name) }
+}
+pub fn park_after(tick: i64, duration: i64): Result(i64, Text) ! {overflow} {
+  if tick < 0 || duration <= 0 { Err("invalid wait duration or namespace tick") } else if duration > 9223372036854775807 - tick {
+    Err("wait deadline exceeds the tick range")
+  } else { Ok(tick + duration) }
+}
+pub fn take_due(set: &mut ParkedSet, ns: Option(u64), tick: i64): List(Parked) ! {div} {
+  var upcoming: List(Parked) := Nil
+  var due: List(Parked) := Nil
+  var remaining := set.items
+  var more := true
+  while more {
+    match remaining {
+      Nil => { more := false }
+      Cons(p, rest) => {
+        let matches := match ns { None => true, Some(n) => n == p.namespace }
+        if matches && p.due <= tick { due := Cons(p, due) } else { upcoming := Cons(p, upcoming) }
+        remaining := rest
+      }
+    }
+  }
+  set.items := List::reverse(upcoming)
+  List::reverse(due)
+}
+fn release_all(h: &mut Heap, store: &mut Pool, host: &mut Host, xs: List(Parked)): Unit ! {div, overflow} {
+  match xs { Nil => {}, Cons(p, rest) => { let freed := release_ticket(&mut h, &mut store, &mut host, p.ticket); release_all(&mut h, &mut store, &mut host, rest) } }
+}
+pub fn drop_namespace(h: &mut Heap, store: &mut Pool, host: &mut Host, set: &mut ParkedSet, ns: u64): Unit ! {div, overflow} {
+  let dropped := take_due(&mut set, Some(ns), 9223372036854775807)
+  release_all(&mut h, &mut store, &mut host, dropped)
+}
+fn copies(h: &mut Heap, store: &mut Pool, host: &mut Host, items: List(Parked), to: u64, include_primary: Bool, acc: &mut List(Parked)): Result(Unit, Text) ! {div, overflow} {
+  match items {
+    Nil => Ok(())
+    Cons(e, rest) => if e.primary && not(include_primary) {
+      copies(&mut h, &mut store, &mut host, rest, to, include_primary, &mut acc)
+    } else {
+      match copy_ticket(&mut h, &mut store, &mut host, e.ticket) {
+        Err(reason) => Err(reason)
+        Ok(t) => {
+          *acc := Cons(Parked { system: e.system, namespace: to, due: e.due, primary: e.primary, ticket: t }, acc)
+          copies(&mut h, &mut store, &mut host, rest, to, include_primary, &mut acc)
+        }
+      }
+    }
+  }
+}
+pub fn branch_namespace(h: &mut Heap, store: &mut Pool, host: &mut Host, set: &mut ParkedSet, source_ns: u64, to: u64): Result(Unit, Text) ! {div, overflow} {
+  let source := List::filter((e: &Parked) => e.namespace == source_ns, &set.items)
+  var fresh: List(Parked) := Nil
+  match copies(&mut h, &mut store, &mut host, source, to, true, &mut fresh) {
+    Err(e) => { release_all(&mut h, &mut store, &mut host, fresh); Err(e) }
+    Ok(_) => { drop_namespace(&mut h, &mut store, &mut host, &mut set, to); set.items := List::append(set.items, List::reverse(fresh)); Ok(()) }
+  }
+}
+
+fn copy_targets(h: &mut Heap, store: &mut Pool, host: &mut Host, source: List(Parked), primary: u64, targets: List(u64), acc: &mut List(Parked)): Result(Unit, Text) ! {div, overflow} {
+  match targets {
+    Nil => Ok(())
+    Cons(ns, rest) => match copies(&mut h, &mut store, &mut host, source, ns, ns == primary, &mut acc) {
+      Err(e) => Err(e)
+      Ok(_) => copy_targets(&mut h, &mut store, &mut host, source, primary, rest, &mut acc)
+    }
+  }
+}
+pub fn sync_parked_into(h: &mut Heap, store: &mut Pool, host: &mut Host, source: &ParkedSet, primary: u64, targets: List(u64), new_primary: u64, target: &mut ParkedSet): Result(Unit, Text) ! {div, overflow} {
+  let held := List::filter((e: &Parked) => e.namespace == primary, &source.items)
+  var fresh: List(Parked) := Nil
+  match copy_targets(&mut h, &mut store, &mut host, held, new_primary, targets, &mut fresh) {
+    Err(e) => { release_all(&mut h, &mut store, &mut host, fresh); Err(e) }
+    Ok(_) => { release_all(&mut h, &mut store, &mut host, target.items); target.items := List::reverse(fresh); Ok(()) }
+  }
+}
+fn clash(all: List(Parked), xs: List(Parked), old: u64, target: u64): Option(Text) {
+  match xs {
+    Nil => None
+    Cons(e, rest) => if e.namespace == old && e.primary && occupied(all, target, e.system) { Some(e.system) } else { clash(all, rest, old, target) }
+  }
+}
+pub fn switch_primary(set: &mut ParkedSet, old: u64, target: u64): Result(Unit, Text) ! {div} {
+  match clash(set.items, set.items, old, target) {
+    Some(name) => Err(concat("already waiting: ", name))
+    None => {
+      set.items := List::map((e: Parked) => if e.namespace == old && e.primary {
+        Parked { namespace: target, system: e.system, due: e.due, primary: e.primary, ticket: e.ticket }
+      } else { e }, set.items)
+      Ok(())
+    }
+  }
+}
+
+fn mirror_entries(h: &mut Heap, store: &mut Pool, host: &mut Host, xs: List(Parked), acc: &mut List(Parked)): Result(Unit, Text) ! {div, overflow} {
+  match xs {
+    Nil => Ok(())
+    Cons(e, rest) => match copies(&mut h, &mut store, &mut host, [e], e.namespace, true, &mut acc) {
+      Err(reason) => Err(reason)
+      Ok(_) => mirror_entries(&mut h, &mut store, &mut host, rest, &mut acc)
+    }
+  }
+}
+pub fn sync_parked(h: &mut Heap, store: &mut Pool, host: &mut Host, source: &ParkedSet, target: &mut ParkedSet): Result(Unit, Text) ! {div, overflow} {
+  var fresh: List(Parked) := Nil
+  match mirror_entries(&mut h, &mut store, &mut host, source.items, &mut fresh) {
+    Err(e) => { release_all(&mut h, &mut store, &mut host, fresh); Err(e) }
+    Ok(_) => { release_all(&mut h, &mut store, &mut host, target.items); target.items := List::reverse(fresh); Ok(()) }
+  }
+}
+
+// The envelope has already checked for duplicate singleton keys and the
+// ticket's typed wake value was decoded together with its frame data.
+pub fn restored_set(items: List(Parked)): ParkedSet { ParkedSet { items: items } }
+
+pub fn release_parked(h: &mut Heap, store: &mut Pool, host: &mut Host, set: &mut ParkedSet): Unit ! {div, overflow} {
+  release_all(&mut h, &mut store, &mut host, set.items)
+  set.items := Nil
+}
+
+// ---- Wake values and queries ---------------------------------------------
+// Parks `entry` to wake with `wake`, a handle of the ticket's wake type. One
+// system waits at most once per namespace.
+pub fn park_value_in(h: &mut Heap, store: &mut Pool, host: &mut Host, set: &mut ParkedSet, entry: Parked, wake: Handle): Result(Unit, Text) ! {div, overflow} {
+  if occupied(set.items, entry.namespace, entry.system) { Err(concat("already waiting: ", entry.system)) } else {
+    match ticket_with_wake_value(&mut h, &mut store, &mut host, entry.ticket, wake) {
+      Err(e) => Err(e)
+      Ok(t) => { var parked := entry; parked.ticket := t; set.items := List::append(set.items, [parked]); Ok(()) }
+    }
+  }
+}
+pub fn is_waiting(set: &ParkedSet, ns: u64, system: Text): Bool { occupied(set.items, ns, system) }
+fn count_in(xs: List(Parked), ns: u64, n: u64): u64 ! {overflow} {
+  match xs { Nil => n, Cons(p, rest) => count_in(rest, ns, if p.namespace == ns { n + 1 } else { n }) }
+}
+pub fn waiting_count(set: &ParkedSet, ns: u64): u64 ! {overflow} { count_in(set.items, ns, 0) }
+
+// Undo the parks made since `first`, a `ticket_mark` of the host: the entries
+// leave the set and every ticket numbered from `first` is released.
+pub fn release_since(h: &mut Heap, store: &mut Pool, host: &mut Host, set: &mut ParkedSet, first: u64): Bool ! {div, overflow} {
+  set.items := List::filter((e: &Parked) => e.ticket.id < first, &set.items)
+  release_tickets_since(&mut h, &mut store, &mut host, first)
+}

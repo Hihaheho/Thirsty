@@ -1,0 +1,10 @@
+// Middle, flammable, not burning yet.
+
+$variant: entity
+id: wood::beam-mid
+$world.update: keep_dirty
+
+components {
+  @ "fire::flammable"
+  $variant: Dry
+}

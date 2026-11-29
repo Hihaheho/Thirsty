@@ -1,0 +1,88 @@
+// The engine's command line, run by the binary `thirsty` (src/main.taut;
+// docs/users-guide/running.md, rendering.md):
+//   thirsty GAME [--headless | --frames DIR [--size WxH] | --windowed WxH] [--pipeline NAME]
+//                [--ticks COUNT] [--realtime] [--dump] [--trace] [--save-after COUNT DIR] [--load DIR] [--profile]
+//                [--fresh-content] [--no-share]
+// Built once on the Rust backend and run many times:
+//   tauto build --yes --release --backend rust .        (from thirsty/)
+//   target/tauto/target/release/thirsty boids
+//
+// Without a flag the game opens in a borderless fullscreen window when its
+// Thirsty.eure names a rendering pipeline (`render.pipeline`); a game that
+// names none runs headless. `--headless` runs without window or GPU (tests,
+// measurements). `--frames DIR` renders offscreen, `--windowed WxH` opens a
+// plain window, `--pipeline NAME` overrides the game's choice. The other
+// flags go to the run loop (src/run.taut) and do not change the mode.
+import std::base { List }
+import std::text_ops { Text }
+import std::builtin::host { Process, env, exit, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, wait }
+import "args.taut" { Args, Mode, fail, game_render, split_command, usage }
+import "host.taut" { headless }
+import "window.taut" { Output }
+import "pipelines.taut" { available, draw_with }
+
+// The `tauto` the shell finds on this run's PATH, as an absolute path; None
+// when there is none (the content is then compiled by `tauto` from PATH, at
+// every start).
+fn compiler_on_path(): Option(Text) ! {env, proc_run, div, overflow} {
+  match perform env("PATH") {
+    Ok(Some(path)) => {
+      let p := Process { program: "/bin/sh", args: ["-c", "command -v tauto"], dir: "", env: [#("PATH", path)], stdin: Bytes::of_text("") }
+      match perform proc_run(p) {
+        Ok(o) => if o.status == Some(0) {
+          match Text::of_bytes(o.stdout) {
+            Some(out) => { let line := first_line(out); if Text::starts_with(line, "/") { Some(line) } else { None } }
+            None => None
+          }
+        } else { None }
+        Err(_) => None
+      }
+    }
+    _ => None
+  }
+}
+
+// `t` up to its first line break.
+fn first_line(t: Text): Text ! {div, overflow} {
+  match Text::split_on(t, 10) { Cons(l, _) => l, Nil => t }
+}
+
+fn names_compiler(args: List(Text)): Bool {
+  match args { Nil => false, Cons(a, rest) => a == "--compiler" || names_compiler(rest) }
+}
+
+pub fn cli(args: List(Text)): Unit ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
+  stderr, exit, env, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+} {
+  let split := split_command(args)
+  match split.bad { Some(m) => { perform stderr(Text::join("", [m, "\n", usage(), "\n"])); perform exit(2) }, None => #() }
+  // The run loop compiles the content with this binary and reuses what it compiled
+  // while nothing changed (src/options.taut `compiler`).
+  let rest := if names_compiler(split.rest) { split.rest } else {
+    match compiler_on_path() { Some(p) => List::append(split.rest, ["--compiler", p]), None => split.rest }
+  }
+  let out := match split.mode {
+    Headless => None
+    Default => Some(Window(None))
+    Windowed(wh) => Some(Window(Some(wh)))
+    Frames(dir) => Some(Offscreen(dir, split.size))
+  }
+  let result := match out {
+    None => headless(rest)
+    Some(o) => match game_render(rest) {
+      Err(e) => Err(e)
+      Ok(r) => match match split.pipeline { Some(n) => Some(n), None => r.pipeline } {
+        None => match split.mode {
+          Default => headless(rest)
+          _ => Err("the game names no rendering pipeline (render.pipeline in Thirsty.eure): pass --pipeline NAME or run it --headless")
+        }
+        Some(name) => match draw_with(name, o, rest) {
+          Some(done) => done
+          None => Err(Text::join("", ["unknown rendering pipeline \"", name, "\"; available: ", Text::join(", ", available())]))
+        }
+      }
+    }
+  }
+  match result { Err(e) => fail(e), Ok(_) => #() }
+}

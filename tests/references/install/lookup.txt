@@ -1,0 +1,43 @@
+@0.dump 395
+namespace main::main slot=0 tick=0 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v1 {n=1}
+  lookup::b id=1
+    lookup::spot v1 {x=2}
+    lookup::name v1 {n=2}
+  lookup::d id=3
+    lookup::spot v1 {x=1}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v1 {n=3}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v1 {n=0}
+
+@0.schedule 232
+node 13 lookup.systems::finder order=13
+node 17 lookup.systems::bumper order=17
+node 21 lookup.systems::clock order=21
+phase 0 lookup.systems::primary::Go par[13:-/- 17:-/- 21:-/- ]-/-
+members 0: 13,17,21
+batch 13
+batch 17
+batch 21
+
+@0.rules 173
+rule lookup.systems::finder query local=3 across=0 cells=
+rule lookup.systems::bumper query local=2 across=0 cells=
+rule lookup.systems::clock query local=1 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

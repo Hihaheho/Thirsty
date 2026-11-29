@@ -1,0 +1,30 @@
+// Written by `tauto lock` and `tauto update`: the exact commit and content
+// of each tote fetched from Git. Commit it with the project.
+format = 1
+
+@ totes[] {
+  name = "llvm"
+  git = "https://github.com/Hihaheho/tauto.git"
+  ref = "refs/heads/main"
+  dir = "totes/llvm"
+  rev = "sha1:d290fa6187c7a7140963ddacf87e6011cc60d00a"
+  source = "sha256:3caa8c8135ebe2e5bd608a199b0ed2565b2c33ffc6291968d441099fe8879384"
+}
+
+@ totes[] {
+  name = "nir"
+  git = "https://github.com/Hihaheho/tauto.git"
+  ref = "refs/heads/main"
+  dir = "totes/nir"
+  rev = "sha1:d290fa6187c7a7140963ddacf87e6011cc60d00a"
+  source = "sha256:3caa8c8135ebe2e5bd608a199b0ed2565b2c33ffc6291968d441099fe8879384"
+}
+
+@ totes[] {
+  name = "sha256"
+  git = "https://github.com/Hihaheho/tauto.git"
+  ref = "refs/heads/main"
+  dir = "totes/sha256"
+  rev = "sha1:d290fa6187c7a7140963ddacf87e6011cc60d00a"
+  source = "sha256:3caa8c8135ebe2e5bd608a199b0ed2565b2c33ffc6291968d441099fe8879384"
+}

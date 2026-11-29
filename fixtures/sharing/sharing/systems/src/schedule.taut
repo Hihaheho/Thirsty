@@ -1,0 +1,16 @@
+// One phase, Tick, in this order.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+fn at(name: Text): SystemPlacement ! {} {
+  SystemPlacement { phase: phase("sharing.systems::primary::Tick"), body: system(name) }
+}
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("sharing.systems::primary::Tick")],
+    systems: [
+      at("sharing.systems::count"), at("sharing.systems::age"), at("sharing.systems::step"), at("sharing.systems::whoami"),
+      at("sharing.systems::census"), at("sharing.systems::sleepy"), at("sharing.systems::bomb"), at("sharing.systems::nudge")
+    ],
+  }
+}

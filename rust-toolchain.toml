@@ -1,0 +1,5 @@
+# Cargo 1.100 enforces the publish-age cooldown in .cargo/config.toml.
+# Pinned so every machine builds the same way.
+[toolchain]
+channel = "1.100.0"
+targets = ["aarch64-apple-darwin"]

@@ -1,0 +1,240 @@
+import std::text_ops
+import std::base
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, first_word }
+import "../src/world.taut" { World, world_with_pool, bind_type, bind_state, catalog, branch, set_primary, primary_namespace, version_of, meta, claim_entity }
+import "../src/txn.taut" { Transaction, TypedValue, Mutation, txn_spawn, txn_insert, txn_update, txn_remove, txn_despawn, cell_set, cell_get, read_cell, tick_of, bump_tick, begin, abort }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/query.taut" { Hit, FieldValue, Filter, Clause, txn_query }
+import "../src/export.taut" { Saved, rev_export }
+import "../src/share.taut" { same_chunk }
+import "../src/version.taut" { location }
+import "trace_inputs.taut" { Action, Turn, line, label, sequence }
+import "trace_expected.taut" { expected_archetype_order, expected_seeded, expected_state_conflicts, expected_three_archetypes }
+
+// The recorded traces (`trace_expected.taut`) run through the store: every
+// action must give the recorded text.
+fn text(r: Result(Unit, Text)): Text { match r { Ok(_) => "ok", Err(e) => e } }
+fn events(xs: List(Mutation)): Text {
+  match xs {
+    Nil => ""
+    Cons(x, more) => {
+      let v := match x {
+        Spawned(id) => line("S", [id]), Despawned(id) => line("D", [id]), Added(id, t) => line("A", [id, t]),
+        Removed(id, t, c) => line("R", [id, t, first_word(&c)]),
+        Updated(id, t, n, c) => line("U", [id, t, n, first_word(&c)])
+      }
+      Text::join("", [v, ";", events(more)])
+    }
+  }
+}
+fn hits(xs: List(Hit)): Text {
+  match xs { Nil => "", Cons(x, more) => {
+    let vs := match x.fields { Cons(RequiredValue(r), _) => [r.version, first_word(&r.value)], _ => Nil }
+    Text::join("", [line("E", Cons(x.entity.id, vs)), ";", hits(more)])
+  } }
+}
+fn tag(key: TypeKey): u64 { match key.id { "0" => 0, "1" => 1, "2" => 2, _ => 99 } }
+fn tags(keys: List(TypeKey)): List(u64) { match keys { Nil => Nil, Cons(k, more) => Cons(tag(k), tags(more)) } }
+fn saved(xs: List(Saved(u64))): Text {
+  match xs {
+    Nil => ""
+    Cons(t, more) => {
+      let head := match t { SavedArchetype(types) => line("A", tags(types)), SavedEntity(id) => line("E", [id]), SavedComponent(k, version, v) => line("V", [tag(k), version, v]) }
+      Text::join("", [head, ";", saved(more)])
+    }
+  }
+}
+fn value(n: u64): TypedValue ! {div} { TypedValue { ty: 0, value: value_of([n], Nil) } }
+fn finish(w: &mut World, tx: &mut Transaction, journal: Bool): Text ! {div, overflow} {
+  match commit(&mut w, &mut tx) {
+    Err(e) => e, Ok(Conflict) => "conflict"
+    Ok(Published(_, log)) => if journal { Text::join("", ["published;", events(log)]) } else { "published" }
+  }
+}
+fn step(w: &mut World, tx: &mut Transaction, action: Action): Text ! {div, overflow} {
+  let ns := tx.namespace
+  match action {
+    Spawn => match txn_spawn(&mut w, &mut tx) { Err(e) => e, Ok(id) => line("id", [id]) }
+    Publish => finish(&mut w, &mut tx, true)
+    Abort => { abort(&mut tx); "abort" }
+    ChunkAt(a, t) => if same_chunk(&w, 0, 1, a, 0, t) { "shared" } else { "distinct" }
+    Chunk => if same_chunk(&w, 0, 1, 1, 0, 0) { "shared" } else { "distinct" }
+    Branch => text(branch(&mut w, U64::xor(1, ns), ns))
+    Primary => text(set_primary(&mut w, U64::xor(1, ns)))
+    Cross(n) => match begin(&w, ns) {
+      None => "unknown namespace"
+      Some(t) => {
+        var other := t
+        match cell_set(&catalog(&w), &mut other, 0, value(n)) { Err(_) => "State write failed", Ok(_) => finish(&mut w, &mut other, false) }
+      }
+    }
+    Despawn(id) => text(txn_despawn(&catalog(&w), &mut tx, id))
+    InsertTyped(id, t, n) => text(txn_insert(&catalog(&w), &mut tx, id, TypedValue { ty: t, value: value_of([n], Nil) }))
+    Insert(id, n) => text(txn_insert(&catalog(&w), &mut tx, id, value(n)))
+    Update(id, n) => text(txn_update(&catalog(&w), &mut tx, id, value(n)))
+    Remove(id) => text(txn_remove(&catalog(&w), &mut tx, id, 0))
+    StateGet(n) => match cell_get(&catalog(&w), &mut tx, 0, value(n)) { Err(e) => e, Ok(x) => line("state", [x.version, first_word(&x.value)]) }
+    StateSet(n) => match cell_set(&catalog(&w), &mut tx, 0, value(n)) { Err(e) => e, Ok(_) => "ok" }
+    OtherStateSet(n) => match cell_set(&catalog(&w), &mut tx, 1, value(n)) { Err(e) => e, Ok(_) => "ok" }
+    StateRead => match read_cell(&mut tx, 0) { None => "none", Some(x) => line("state", [x.version, first_word(&x.value)]) }
+    OtherStateRead => match read_cell(&mut tx, 1) { None => "none", Some(x) => line("state", [x.version, first_word(&x.value)]) }
+    Bump => { bump_tick(&mut tx); line("tick", [U64::of_i64(tick_of(&tx))]) }
+    QueryAll => match txn_query(&catalog(&w), &mut tx, Filter { clauses: Nil }) { Err(e) => e, Ok(xs) => hits(xs) }
+    QueryRequired => match txn_query(&catalog(&w), &mut tx, Filter { clauses: [Required(0)] }) { Err(e) => e, Ok(xs) => hits(xs) }
+    Save => match version_of(&w, ns) {
+      None => "unknown namespace"
+      Some(v) => match rev_export(&catalog(&w), &v, (ty: u64, x: &Value) => Ok(first_word(&x))) { Ok(records) => saved(records), Err(e) => e }
+    }
+  }
+}
+fn compare(w: &mut World, expected: List(Text), seed: u64, turns: List(Turn)): Result(Unit, Text) ! {div, overflow} {
+  var rounds := turns
+  var wanted := expected
+  var number: u64 := 0
+  var error: Option(Text) := None
+  var done := false
+  while not(done) && error == None {
+    match rounds {
+      Nil => { done := true }
+      Cons(turn, more) => {
+        match begin(&w, primary_namespace(&w)) {
+          None => { error := Some("failed to begin transaction") }
+          Some(initial) => {
+            var tx := initial
+            var acts := turn.actions
+            var end := false
+            while not(end) && error == None {
+              match acts {
+                Nil => { end := true }
+                Cons(a, tail) => {
+                  let old := match wanted { Cons(t, rest) => { wanted := rest; t }, Nil => "(no expected text is left)" }
+                  let new := step(&mut w, &mut tx, a)
+                  if old != new { error := Some(Text::join("", [line("seed/op", [seed, number]), " ", label(a), " expected=", old, " got=", new])) }
+                  acts := tail
+                  number := number + 1
+                }
+              }
+            }
+          }
+        }
+        rounds := more
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => match wanted { Nil => Ok(()), _ => Err("the trace ended before its expected texts did") } }
+}
+fn fresh_world(): Result(World, Text) ! {div, overflow} {
+  match world_with_pool(2, 0) {
+    None => Err("no world")
+    Some(w0) => {
+      var w := w0
+      let a := bind_type(&mut w, TypeKey { id: "0", version: 1 }, Layout { words: 1, boxed: false })
+      let b := bind_type(&mut w, TypeKey { id: "1", version: 1 }, Layout { words: 1, boxed: false })
+      let c := bind_type(&mut w, TypeKey { id: "2", version: 1 }, Layout { words: 1, boxed: false })
+      let s0 := bind_state(&mut w, "first", 0)
+      let s1 := bind_state(&mut w, "second", 0)
+      if a == Ok(0) && b == Ok(1) && c == Ok(2) && s0 == Some(0) && s1 == Some(1) { Ok(w) } else { Err("initialization failed") }
+    }
+  }
+}
+fn run(turns: List(Turn), seed: u64, expected: List(Text)): Result(Unit, Text) ! {div, overflow} {
+  match fresh_world() { Err(e) => Err(e), Ok(w0) => { var w := w0; compare(&mut w, expected, seed, turns) } }
+}
+perform test("480 fixed-seed operations give the recorded results, including conflicts, events, save order and query results", () => {
+  let result := handle { run(sequence(59473, 32), 59473, expected_seeded()) } with { overflow() => Err("overflow") }
+  match result { Ok(_) => expect(true, "agree"), Err(e) => expect(false, e) }
+})
+perform test("archetype order survives leaving and returning, the removal of its last row and a branch", () => {
+  let turns := [
+    Turn { actions: [Spawn, Insert(0,1), Spawn, Insert(1,2), Spawn, Insert(2,3), Publish, Save] },
+    Turn { actions: [Remove(1), Insert(1,20), QueryRequired, Publish, Save] },
+    Turn { actions: [QueryAll, Despawn(0), Despawn(2), Despawn(1), QueryAll, Publish, Save] },
+    Turn { actions: [Spawn, Insert(3,4), QueryRequired, Publish, Save, Branch, Chunk, Primary] },
+    Turn { actions: [QueryAll, Remove(3), Publish, Chunk, Save, Primary] },
+    Turn { actions: [QueryRequired, Update(3,33), Publish, Branch, Primary] },
+    Turn { actions: [QueryRequired, Save, Abort] }
+  ]
+  let result := handle { run(turns, 0, expected_archetype_order()) } with { overflow() => Err("overflow") }
+  match result { Ok(_) => expect(true, "agree"), Err(e) => expect(false, e) }
+})
+perform test("three archetypes preserve arrival order and only a branch's edited column stops sharing", () => {
+  let turns := [
+    Turn { actions: [Spawn,Insert(0,1),Spawn,Insert(1,2),InsertTyped(1,1,8),Spawn,Insert(2,3),Spawn,InsertTyped(3,2,4),Publish,Save,Branch,ChunkAt(2,0),ChunkAt(2,1),Primary] },
+    Turn { actions: [QueryAll,Update(1,52),Publish,ChunkAt(2,0),ChunkAt(2,1),Save,Primary] },
+    Turn { actions: [QueryRequired,Save,Abort] }
+  ]
+  let result := handle { run(turns, 1, expected_three_archetypes()) } with { overflow() => Err("overflow") }
+  match result { Ok(_) => expect(true, "agree"), Err(e) => expect(false, e) }
+})
+perform test("State commits conflict per key and a namespace's writes diverge after branching", () => {
+  let turns := [
+    Turn { actions: [StateSet(1),Publish] },
+    Turn { actions: [StateSet(2),Cross(3),Publish] },
+    Turn { actions: [OtherStateSet(4),Cross(5),Publish,Branch,Primary] },
+    Turn { actions: [StateRead,OtherStateRead,StateSet(9),Publish,Primary] },
+    Turn { actions: [StateRead,OtherStateRead,Abort,Primary] },
+    Turn { actions: [StateRead,OtherStateRead,Abort] }
+  ]
+  let result := handle { run(turns, 2, expected_state_conflicts()) } with { overflow() => Err("overflow") }
+  match result { Ok(_) => expect(true, "agree"), Err(e) => expect(false, e) }
+})
+fn concurrent_ids(): Text ! {div, overflow} {
+  match world_with_pool(2, 0) {
+    None => "no world"
+    Some(w0) => {
+      var w := w0
+      match #(begin(&w, 0), begin(&w, 0)) {
+        #(Some(a0), Some(b0)) => {
+          var a := a0
+          var b := b0
+          let ids := match #(txn_spawn(&mut w, &mut a), txn_spawn(&mut w, &mut b)) { #(Ok(0), Ok(1)) => true, _ => false }
+          let first := commit(&mut w, &mut a)
+          let second := commit(&mut w, &mut b)
+          let outcome := match first { Ok(Published(_, _)) => true, _ => false }
+          let published: u64 := match second { Ok(Published(_, _)) => 1, Ok(Conflict) => 0, _ => 2 }
+          match #(version_of(&w, 0), meta(&w, 0)) {
+            #(Some(v), Some(m)) => if ids && outcome && location(&v, 0) != 0 && m.next_id == 2 {
+              line("ids/published2/alive", [0, 1, published, if location(&v, 1) != 0 { 2 } else { 1 }])
+            } else { "incorrect namespace state" }
+            _ => "unknown ns"
+          }
+        }
+        _ => "no transaction"
+      }
+    }
+  }
+}
+perform test("concurrent spawns reserve distinct IDs immediately, and the second commit conflicts", () => {
+  let new := handle { concurrent_ids() } with { overflow() => "overflow" }
+  expect(new == "ids/published2/alive/0/1/0/1", concat("got ", new))
+})
+perform test("a branch inherits reserved IDs including an uncommitted spawn and abort leaves holes", () => {
+  let ok := handle {
+    match world_with_pool(2, 0) {
+      None => false
+      Some(w0) => {
+        var w := w0
+        match begin(&w, 0) {
+          None => false
+          Some(x) => {
+            var first := x
+            let initial := txn_spawn(&mut w, &mut first)
+            let branched := branch(&mut w, 1, 0)
+            abort(&mut first)
+            match #(begin(&w, 0), begin(&w, 1)) {
+              #(Some(t0), Some(t1)) => {
+                var a := t0
+                var b := t1
+                let parent := txn_spawn(&mut w, &mut a)
+                let child := txn_spawn(&mut w, &mut b)
+                initial == Ok(0) && branched == Ok(()) && parent == Ok(1) && child == Ok(1)
+              }
+              _ => false
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "both namespaces skip the uncommitted reservation")
+})

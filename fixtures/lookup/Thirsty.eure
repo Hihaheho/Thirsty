@@ -1,0 +1,11 @@
+// Fixture for cases/lookup.taut: an index kept by content (written by hand,
+// docs/users-guide/indexes.md).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: lookup.systems::primary::Go
+
+@ content
+mods = ["lookup"]

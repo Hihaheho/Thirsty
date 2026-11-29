@@ -1,0 +1,82 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Run from thirsty/ with read access to fixtures/ and permission to invoke
+// the compiler. fixtures/dice is one MOD whose member depends on the library
+// tote totes/random: `roll` draws twice with random() (State) and once with
+// random_in_world() (WorldState); `tick` moves RandomTick.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/dice/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/dice", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs {
+    Nil => perform scenario_failed(concat("missing namespace: ", name))
+    Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) }
+  }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `name` of main's WorldState Rolls; -9 if unset.
+fn rolls(e: &Engine, name: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == "Rolls", &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, name)
+    Nil => -9
+  }
+}
+
+fn draws(e: &Engine): List(i64) ! {scenario_failed, div, overflow} { [rolls(e, "first"), rolls(e, "second"), rolls(e, "stream"), rolls(e, "n")] }
+
+fn dice_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("dice.taut::a MOD member draws with the library tote random over state_get and world_state_get", () => {
+  handle {
+    let one := result(stepped(boot()))
+    let first := draws(&one)
+    expect(rolls(&one, "n") == 1, "roll ran once")
+    expect(rolls(&one, "first") != rolls(&one, "second"), "the second random() of a tick draws another value")
+    expect(rolls(&one, "first") > 0 && rolls(&one, "stream") > 0, "the draws are set")
+    let first_of_one := rolls(&one, "first")
+    let two := result(stepped(one))
+    expect(rolls(&two, "n") == 2 && rolls(&two, "first") != first_of_one, "the next tick draws again")
+    // The same content from the start draws the same numbers.
+    let again := result(stepped(boot()))
+    expect(draws(&again) == first, "the draws are deterministic")
+    expect(two.diagnostics == Nil, Text::join(" | ", two.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn dice_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  dice_test_1()
+}

@@ -1,0 +1,853 @@
+import "control_values.taut" { RelinkMemo, relocate, relink_memo, relink_row }
+
+import "fiber_control.taut" { ParkedControl, Pending, address, frame_name, empty_control, copy_control, work, begin_control, capture_more, refer_handler, parked_handler, encode_control, decode_control, allocate_controls, thaw_control }
+import sha256::sha256 { sha256_hex }
+import "image_codec.taut" { encode_image, decode_image }
+import std::base
+import "view.taut" { Handle, fits }
+import "build.taut" { construct }
+
+import api::codec { Tok, render, read_tokens, expect_tag }
+import "fiber_value.taut" { shape, encode_value, decode_value }
+import "compile.taut" { compile }
+
+import nir::model { NQuant, NTy }
+import "pages.taut" { Heap, allocate, mark, rewind }
+import "pool.taut" { Pool, fiber_pool, take, release_pool }
+import "transfer.taut" { External, References, retained_links, pop_borrow, copy_parked_local, references, copy_out, pop_control_ref, release_references }
+import "isa.taut" { image_name, Image, Body, Site, Local, Slot, EffectSite, Opcode, number }
+import "frames.taut" { Frames, frames, push_frame }
+import "fuel.taut" { Fuel, install, current }
+import "clone.taut" { clone_row }
+import "types.taut" { find }
+import "memory.taut" { read_word, write_word }
+import "interpreter.taut" { Machine, Cursor, suspended_cursor, restore_cursor, resume_value, control_roots, install_control, stop_site }
+
+// The first parked frame is the outermost. Each frame stores its inner
+// successor, body and site ordinals, the caller's steps/back, the independent
+// invocation flag, and one fiber-pool value box for each live logical local.
+pub struct Fiber {
+  registration: Text, borrow_links: List(u64), has_links: Bool, control: ParkedControl, contexts: List(u64 × u64), storage: Pool, refs: References, first: u64, fuel: Fuel, independent: u64,
+  ops: u64, quantity: NQuant, spent: Bool
+}
+
+fn word(h: &Heap, p: u64): u64 { match read_word(&h.mem, p) { Some(v) => v, None => 0 } }
+fn put(h: &mut Heap, p: u64, v: u64): Unit { let wrote := write_word(&mut h.mem, p, v) }
+fn instruction(img: &Image, p: u64): u64 { match Vec::get(&img.code, p) { Some(v) => v, None => 0 } }
+fn body(img: &Image, id: u64): Option(Body) {
+  match Vec::get(&img.bodies, id) { Some(b) => Some(b), None => None }
+}
+fn locate(sites: List(Site), pc: u64, n: u64): Option(u64 × Site) ! {div, overflow} {
+  match sites {
+    Nil => None
+    Cons(s, rest) => if s.pc == pc { Some(#(n, s)) } else { locate(rest, pc, n + 1) }
+  }
+}
+
+fn new_fiber(id: u64, fuel: Fuel, independent: u64, ops: u64, quantity: NQuant): Fiber {
+  Fiber { registration: "", borrow_links: Nil, has_links: false, control: empty_control(), contexts: Nil, storage: fiber_pool(id), refs: references(), first: 0, fuel: fuel,
+    independent: independent, ops: ops, quantity: quantity, spent: false }
+}
+
+pub fn release_fiber(h: &mut Heap, store: &mut Pool, img: &Image, f: &mut Fiber): Bool ! {div, overflow} {
+  let ok := release_references(&mut h, &mut store, &img.types, &mut f.refs)
+  release_pool(&mut h, &mut f.storage)
+  f.borrow_links := Nil
+  f.first := 0
+  f.contexts := Nil
+  f.control := empty_control()
+  ok
+}
+
+fn make_frame(h: &mut Heap, f: &mut Fiber, body_id: u64, site_id: u64, locals: List(Local), caller: Fuel, independent: u64, identity: u64): u64 ! {div, overflow} {
+  let row := take(&mut h, &mut f.storage, 7 + U64::of_nat(List::length(locals)))
+  put(&mut h, row, f.first)
+  put(&mut h, row + 1, body_id)
+  put(&mut h, row + 2, site_id)
+  put(&mut h, row + 3, caller.steps)
+  put(&mut h, row + 4, caller.back)
+  put(&mut h, row + 5, independent)
+  put(&mut h, row + 6, identity)
+  f.first := row
+  row
+}
+
+struct Borrow { depth: u64, local: Nat, offset: u64 }
+fn borrowed(ty: NTy): Bool { match ty { NRef(_) => true, NRefMut(_) => true, _ => false } }
+fn owning_local(locals: List(Local), base: u64, target: u64, depth: u64): Option(Borrow) ! {div, overflow} {
+  match locals {
+    Nil => None
+    Cons(l, rest) => {
+      let start := base + l.slot.offset
+      if target >= start && (target - start < l.slot.width || (l.slot.width == 0 && target == start)) {
+        Some(Borrow { depth: depth, local: l.id, offset: target - start })
+      } else { owning_local(rest, base, target, depth) }
+    }
+  }
+}
+fn locate_borrow(h: &Heap, img: &Image, target: u64, frame: u64, id: u64, pc: u64, depth: u64): Option(Borrow) ! {div, overflow} {
+  match body(&img, id) {
+    None => None
+    Some(b) => match locate(b.sites, pc, 0) {
+      None => None
+      Some(site) => match owning_local(site.snd.bound, frame + 3, target, depth) {
+        Some(found) => Some(found)
+        None => {
+          let parent := word(&h, frame)
+          if parent == 0 { None } else {
+            locate_borrow(&h, &img, target, parent, word(&h, frame + 3 + b.slots), word(&h, frame + 1) - 4, depth + 1)
+          }
+        }
+      }
+    }
+  }
+}
+fn store_borrow(h: &mut Heap, f: &mut Fiber, v: Borrow): u64 ! {div, overflow} {
+  let addr := take(&mut h, &mut f.storage, 3)
+  put(&mut h, addr, v.depth)
+  put(&mut h, addr + 1, U64::of_nat(v.local))
+  put(&mut h, addr + 2, v.offset)
+  addr
+}
+
+// Capture starts with a run address. Fork and load start with logical
+// coordinates whose storage belongs to the source and must be copied.
+fn local_copy(h: &mut Heap, f: &mut Fiber, img: &Image, l: Local, src: u64, top: Option(Cursor)): Result(u64, Text) ! {div, overflow} {
+  match copy_parked_local(&mut h, &mut f.storage, &img.types, l.slot.ty, src, &mut f.refs) {
+    Err(e) => Err(e)
+    Ok(boxed) => {
+      var ok := true
+      var more := true
+      while more {
+        match pop_borrow(&mut f.refs) {
+          None => { more := false }
+          Some(slot) => {
+            let p := word(&h, slot)
+            let coord := match top {
+              Some(c) => locate_borrow(&h, &img, p, c.frame, c.body, c.pc, 0)
+              None => Some(Borrow { depth: word(&h, p), local: Nat::of_u64(word(&h, p + 1)), offset: word(&h, p + 2) })
+            }
+            match coord {
+              None => { ok := false }
+              Some(v) => {
+                let link := store_borrow(&mut h, &mut f, v)
+                put(&mut h, slot, link)
+                f.borrow_links := Cons(link, f.borrow_links)
+              }
+            }
+          }
+        }
+      }
+      if ok { Ok(boxed) } else { Err(borrow_error(&img, &f, l)) }
+    }
+  }
+}
+fn borrow_error(img:&Image, f:&Fiber, l:Local):Text {
+  let name := match l.name { Some(n) => image_name(&img, n), None => "?" }
+  concat(concat(concat(f.registration, ": "), name), ": box の中や Vec の要素を指す借用は、止まる fiber に持てない")
+}
+pub fn fiber_registration(f:&Fiber):Text { f.registration }
+// The store links the parked frames and the wake value hold (transfer.taut `retained_links`).
+pub fn fiber_links(f: &Fiber): List(External) ! {div, overflow} { retained_links(&f.refs) }
+fn capture_locals(h: &mut Heap, img: &Image, f: &mut Fiber, frame: u64, out: u64, locals: List(Local), top: Cursor): Result(Unit, Text) ! {div, overflow} {
+  match locals {
+    Nil => Ok(())
+    Cons(l, rest) => if borrowed(l.slot.ty) {
+      let target := word(&h, frame + 3 + l.slot.offset)
+      match locate_borrow(&h, &img, target, top.frame, top.body, top.pc, 0) {
+        None => Err(borrow_error(&img, &f, l))
+        Some(v) => {
+          let link := store_borrow(&mut h, &mut f, v)
+          put(&mut h, out, link)
+          capture_locals(&mut h, &img, &mut f, frame, out + 1, rest, top)
+        }
+      }
+    } else { match local_copy(&mut h, &mut f, &img, l, frame + 3 + l.slot.offset, Some(top)) {
+      Err(e) => Err(e)
+      Ok(boxed) => { put(&mut h, out, boxed); capture_locals(&mut h, &img, &mut f, frame, out + 1, rest, top) }
+    } }
+  }
+}
+
+fn capture_stack(h: &mut Heap, img: &Image, f: &mut Fiber, frame: u64, body_id: u64, pc: u64, top: Cursor, names: &mut List(u64 × u64)): Result(Unit, Text) ! {div, overflow} {
+  match body(&img, body_id) {
+    None => Err("missing suspended body")
+    Some(b) => match locate(b.sites, pc, 0) {
+      None => Err("missing suspended site")
+      Some(loc) => {
+        let parent := word(&h, frame)
+        let meta := frame + 3 + b.slots
+        let saved := Fuel { steps: word(&h, meta + 2), back: word(&h, meta + 3) }
+        let identity := frame_name(&mut names, frame)
+        let parked := make_frame(&mut h, &mut f, body_id, loc.fst, loc.snd.bound, saved, word(&h, meta + 1), identity)
+        match capture_locals(&mut h, &img, &mut f, frame, parked + 7, loc.snd.bound, top) {
+          Err(e) => Err(e)
+          Ok(_) => if parent == 0 { Ok(()) } else {
+            capture_stack(&mut h, &img, &mut f, parent, word(&h, meta), word(&h, frame + 1) - 4, top, &mut names)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn capture_contexts(h: &mut Heap, img: &Image, f: &mut Fiber, todo: List(Pending), names: &mut List(u64 × u64)): Result(Unit, Text) ! {div, overflow} {
+  match todo {
+    Nil => Ok(())
+    Cons(p, rest) => {
+      let main := f.first
+      f.first := 0
+      let c := p.cursor
+      let result := capture_stack(&mut h, &img, &mut f, c.frame, c.body, c.pc, c, &mut names)
+      f.contexts := Cons(#(p.id, f.first), f.contexts)
+      f.first := main
+      match result { Err(e) => Err(e), Ok(_) => capture_contexts(&mut h, &img, &mut f, rest, &mut names) }
+    }
+  }
+}
+
+fn capture_graph(h: &mut Heap, img: &Image, f: &mut Fiber, m: &Machine, names: &mut List(u64 × u64)): Result(Unit, Text) ! {div, overflow} {
+  var graph_work := work()
+  begin_control(&mut graph_work, &mut f.control, control_roots(&m))
+  var done := false
+  var result: Result(Unit, Text) := Ok(())
+  while not(done) && result == Ok(()) {
+    var pending: List(u64 × u64) := Nil
+    var more := true
+    while more { match pop_control_ref(&mut f.refs) {
+      None => { more := false }
+      Some(slot) => {
+        f.has_links := true
+        let id := refer_handler(&mut graph_work, word(&h, slot))
+        pending := Cons(#(slot, id), pending)
+      }
+    } }
+    let contexts := capture_more(&mut h, &mut f.storage, &mut graph_work, &mut f.control, &mut names)
+    var links := pending
+    var linking := true
+    while linking && result == Ok(()) { match links {
+      Nil => { linking := false }
+      Cons(pair, tail) => {
+        match parked_handler(&h, &f.control, pair.snd) {
+          None => { result := Err("invalid continuation reference") }
+          Some(node) => put(&mut h, pair.fst, node)
+        }
+        links := tail
+      }
+    } }
+    match contexts {
+      Nil => { done := true }
+      _ => if result == Ok(()) { result := capture_contexts(&mut h, &img, &mut f, contexts, &mut names) }
+    }
+  }
+  result
+}
+
+// Decoding supplies logical node numbers. Forking supplies pointers into the
+// old graph. Rebind both forms to records owned by the destination fiber.
+fn bind_parked(h: &mut Heap, f: &mut Fiber, forked: Bool): Bool ! {div, overflow} {
+  var ok := true
+  var more := true
+  while more && ok { match pop_control_ref(&mut f.refs) {
+    None => { more := false }
+    Some(slot) => {
+      f.has_links := true
+      let value := word(&h, slot)
+      let id := if forked { word(&h, value + 1) } else { value }
+      match parked_handler(&h, &f.control, id) { None => { ok := false }, Some(node) => put(&mut h, slot, node) }
+    }
+  } }
+  ok
+}
+
+pub fn park(h: &mut Heap, store: &mut Pool, img: &Image, m: &Machine, id: u64): Result(Fiber, Text) ! {div, overflow} {
+  park_registered(&mut h, &mut store, &img, &m, id, "")
+}
+pub fn park_registered(h: &mut Heap, store: &mut Pool, img: &Image, m: &Machine, id: u64, registration: Text): Result(Fiber, Text) ! {div, overflow} {
+  match #(suspended_cursor(&m), current(&h.mem)) {
+    #(Some(c), Some(fuel)) => match stop_operation(&img, c.pc) {
+      None => Err("missing suspended operation")
+      Some(op) => {
+        var f := new_fiber(id, fuel, c.independent, c.ops, op.quantity)
+        f.registration := registration
+        var names: List(u64 × u64) := Nil
+        let result := match capture_stack(&mut h, &img, &mut f, c.frame, c.body, c.pc, c, &mut names) {
+          Err(e) => Err(e)
+          Ok(_) => {
+            capture_graph(&mut h, &img, &mut f, &m, &mut names)
+          }
+        }
+        match result { Ok(_) => Ok(f), Err(e) => { let freed := release_fiber(&mut h, &mut store, &img, &mut f); Err(e) } }
+      }
+    }
+    _ => Err("machine is not suspended")
+  }
+}
+
+struct Thaw { enabled: Bool, links: List(u64 × u64), memo: RelinkMemo }
+fn unpack_locals(h: &mut Heap, img: &Image, data: u64, frame: u64, locals: List(Local), thaw: &mut Thaw): Bool ! {div, overflow} {
+  match locals {
+    Nil => true
+    Cons(l, rest) => match find(&img.types, l.slot.ty) {
+      None => false
+      Some(d) => {
+        let src := word(&h, data) + 1
+        let dst := frame + 3 + l.slot.offset
+        (borrowed(l.slot.ty) || (clone_row(&mut h, &img.types, &d, src, dst) &&
+          (not(thaw.enabled) || relink_row(&mut h, &img.types, d, dst, thaw.links, &mut thaw.memo)))) &&
+          unpack_locals(&mut h, &img, data + 1, frame, rest, &mut thaw)
+      }
+    }
+  }
+}
+
+struct RestoredFrame { body: u64, address: u64, saved: u64, bound: List(Local) }
+fn local_addr(ls: List(Local), id: Nat, offset: u64, base: u64): Option(u64) ! {div, overflow} {
+  match ls {
+    Nil => None
+    Cons(l, rest) => if l.id == id {
+      if offset < l.slot.width || (l.slot.width == 0 && offset == 0) { Some(base + l.slot.offset + offset) } else { None }
+    } else { local_addr(rest, id, offset, base) }
+  }
+}
+// Resolve links only after the full frame chain has its new addresses. A
+// zero target makes thaw reject a link if this stack actually uses it.
+fn targets(h:&Heap, links:List(u64), stack:List(RestoredFrame)):List(u64 × u64) ! {div, overflow} {
+  match links {
+    Nil => Nil
+    Cons(link, tail) => {
+      let rest := targets(&h, tail, stack)
+      match List::nth(&stack, Nat::of_u64(word(&h, link))) {
+        None => Cons(#(link, 0), rest)
+        Some(f) => match local_addr(f.bound, Nat::of_u64(word(&h, link+1)), word(&h, link+2), f.address+3) {
+          None => Cons(#(link, 0), rest), Some(addr) => Cons(#(link, addr), rest)
+        }
+      }
+    }
+  }
+}
+fn fix_locals(h: &mut Heap, ls: List(Local), data: u64, frame: u64, stack: List(RestoredFrame), img:&Image, links:List(u64 × u64), memo:&mut RelinkMemo): Bool ! {div, overflow} {
+  match ls {
+    Nil => true
+    Cons(l, rest) => {
+      let ok := if borrowed(l.slot.ty) {
+        let link := word(&h, data)
+        match List::nth(&stack, Nat::of_u64(word(&h, link))) {
+          None => false
+          Some(target) => match local_addr(target.bound, Nat::of_u64(word(&h, link + 1)), word(&h, link + 2), target.address + 3) {
+            None => false
+            Some(addr) => write_word(&mut h.mem, frame + 3 + l.slot.offset, addr)
+          }
+        }
+      } else { match links { Nil => true, _ => match find(&img.types, l.slot.ty) {
+        None => false, Some(d) => relocate(&mut h, &img.types, d, frame+3+l.slot.offset, links, &mut memo, true)
+      } } }
+      ok && fix_locals(&mut h, rest, data + 1, frame, stack, &img, links, &mut memo)
+    }
+  }
+}
+fn fix_stack(h: &mut Heap, todo: List(RestoredFrame), stack: List(RestoredFrame), img:&Image, links:List(u64 × u64), memo:&mut RelinkMemo): Bool ! {div, overflow} {
+  match todo {
+    Nil => true
+    Cons(f, rest) => fix_locals(&mut h, f.bound, f.saved + 7, f.address, stack, &img, links, &mut memo) && fix_stack(&mut h, rest, stack, &img, links, &mut memo)
+  }
+}
+
+fn restore_stack(h: &mut Heap, img: &Image, f: &Fiber, row: u64, parent: u64, parent_body: u64, return_pc: u64, return_addr: u64, outer: List(RestoredFrame), names: &mut List(u64 × u64), thaw: &mut Thaw): Result(Cursor, Text) ! {div, overflow, divzero} {
+  let id := word(&h, row + 1)
+  match body(&img, id) {
+    None => Err("missing continuation body")
+    Some(b) => match List::nth(&b.sites, Nat::of_u64(word(&h, row + 2))) {
+      None => Err("missing continuation site")
+      Some(site) => {
+        var free := frames()
+        let identity := word(&h, row + 6)
+        let frame := match address(names, identity) {
+          Some(existing) => existing
+          None => {
+            let fresh := push_frame(&mut h, &mut free, b.slots + 4, parent, return_pc, return_addr)
+            *names := Cons(#(identity, fresh), names)
+            fresh
+          }
+        }
+        let meta := frame + 3 + b.slots
+        put(&mut h, meta, parent_body)
+        put(&mut h, meta + 1, word(&h, row + 5))
+        put(&mut h, meta + 2, word(&h, row + 3))
+        put(&mut h, meta + 3, word(&h, row + 4))
+        if not(unpack_locals(&mut h, &img, row + 7, frame, site.bound, &mut thaw)) { Err("invalid parked local") } else {
+          let stack := Cons(RestoredFrame { body: id, address: frame, saved: row, bound: site.bound }, outer)
+          let next := word(&h, row)
+          let op := instruction(&img, site.pc)
+          let a := instruction(&img, site.pc + 1)
+          if next != 0 && (op == number(CallBody) || op == number(CallClosure)) {
+            restore_stack(&mut h, &img, &f, next, frame, id, site.pc + 4, frame + 3 + a, stack, &mut names, &mut thaw)
+          } else if next == 0 && (op == number(Perform) || op == number(CallClosure) || (op == number(ResumeLocal) || op == number(ResumeCapture))) {
+            let c := Cursor { frame: frame, body: id, pc: site.pc, independent: f.independent, ops: f.ops }
+            let links := targets(&h, f.borrow_links, stack)
+            var memo := relink_memo()
+            if fix_stack(&mut h, stack, stack, &img, links, &mut memo) { Ok(c) } else { Err("invalid parked borrow target") }
+          } else { Err("invalid continuation site") }
+        }
+      }
+    }
+  }
+}
+
+fn restore_contexts(h: &mut Heap, img: &Image, f: &Fiber, contexts: List(u64 × u64), dst: u64, names: &mut List(u64 × u64), thaw: &mut Thaw): Result(List(u64 × Cursor), Text) ! {div, overflow, divzero} {
+  match contexts {
+    Nil => Ok(Nil)
+    Cons(context, rest) => match restore_stack(&mut h, &img, &f, context.snd, 0, 0, 0, dst, Nil, &mut names, &mut thaw) {
+      Err(e) => Err(e)
+      Ok(c) => match restore_contexts(&mut h, &img, &f, rest, dst, &mut names, &mut thaw) {
+        Err(e) => Err(e)
+        Ok(xs) => Ok(Cons(#(context.fst, c), xs))
+      }
+    }
+  }
+}
+
+fn restore_machine(h: &mut Heap, img: &Image, f: &Fiber, dst: u64): Result(Machine, Text) ! {div, overflow, divzero} {
+  var names: List(u64 × u64) := Nil
+  match allocate_controls(&mut h, &f.control) {
+  None => Err("invalid parked control graph")
+  Some(links) => {
+  var thaw := Thaw { enabled: f.has_links, links: links, memo: relink_memo() }
+  match restore_stack(&mut h, &img, &f, f.first, 0, 0, 0, dst, Nil, &mut names, &mut thaw) {
+    Err(e) => Err(e)
+    Ok(c) => match stop_site(&img, c.pc) { None => Err("invalid host continuation"), Some(op_id) =>
+      match restore_contexts(&mut h, &img, &f, f.contexts, dst, &mut names, &mut thaw) {
+        Err(e) => Err(e)
+        Ok(contexts) => match thaw_control(&mut h, &img, &f.control, names, contexts, thaw.links) {
+          None => Err("invalid parked handler")
+          Some(roots) => {
+            var m := restore_cursor(&mut h, &img, c, op_id)
+            install_control(&mut m, roots)
+            Ok(m)
+          }
+        }
+      }
+    }
+  }
+  }
+  }
+}
+
+// The fiber remains live throughout the resumed run. Shared values point
+// into its pages until the run finishes or parks into a new fiber.
+pub fn resume_fiber(h: &mut Heap, img: &Image, f: &mut Fiber, ty: NTy, src: u64, dst: u64): Result(Machine, Text) ! {div, overflow, divzero} {
+  let refuses := match f.quantity { NQZero => true, NQOne => f.spent, NQAtMostOne => f.spent, _ => false }
+  if refuses { Err("resume") } else if f.first == 0 { Err("released fiber") } else {
+    let checkpoint := mark(&h)
+    match restore_machine(&mut h, &img, &f, dst) {
+      Err(e) => { rewind(&mut h, checkpoint); Err(e) }
+      Ok(restored) => {
+        var machine := restored
+        match resume_value(&mut h, &img, &mut machine, ty, src) {
+          Ok(_) => {
+            f.spent := true
+            let ready := install(&mut h.mem, f.fuel)
+            Ok(machine)
+          }
+          Err(e) => { rewind(&mut h, checkpoint); Err(e) }
+        }
+      }
+    }
+  }
+}
+
+fn token(n: u64): Tok { TN(Nat::of_u64(n)) }
+// The typed operation that the innermost parked instruction waits on.
+fn stop_operation(img: &Image, pc: u64): Option(EffectSite) ! {overflow} {
+  match stop_site(&img, pc) { Some(id) => Vec::get(&img.effects, id), None => None }
+}
+fn frame_site(img: &Image, id: u64, pos: u64): Option(Site) {
+  match body(&img, id) { None => None, Some(b) => List::nth(&b.sites, Nat::of_u64(pos)) }
+}
+
+fn encode_locals(h: &Heap, img: &Image, slots: List(Local), at: u64, acc: &mut List(Tok)): Bool ! {div, overflow} {
+  match slots {
+    Nil => true
+    Cons(l, rest) => match #(find(&img.types, l.slot.ty), shape(&img.types, l.slot.ty)) {
+      #(Some(d), Some(hash)) => {
+        *acc := Cons(TT(hash), Cons(TN(l.id), acc))
+        let addr := word(&h, at)
+        let ok := if borrowed(d.ty) {
+          *acc := Cons(token(word(&h, addr + 2)), Cons(token(word(&h, addr + 1)), Cons(token(word(&h, addr)), Cons(TK("borrow"), acc))))
+          true
+        } else { encode_value(&h, &img.types, d, addr + 1, &mut acc) }
+        ok &&
+          encode_locals(&h, &img, rest, at + 1, &mut acc)
+      }
+      _ => false
+    }
+  }
+}
+
+fn encode_stack(h: &Heap, img: &Image, row: u64, acc: &mut List(Tok)): Result(u64, Text) ! {div, overflow} {
+  let body_id := word(&h, row + 1)
+  let site_id := word(&h, row + 2)
+  match frame_site(&img, body_id, site_id) {
+    None => Err("missing continuation site")
+    Some(site) => {
+      *acc := Cons(token(word(&h, row + 6)), Cons(token(word(&h, row + 5)), Cons(token(word(&h, row + 4)),
+        Cons(token(word(&h, row + 3)), Cons(token(site_id), Cons(token(body_id), Cons(TK("frame"), acc)))))))
+      if not(encode_locals(&h, &img, site.bound, row + 7, &mut acc)) { Err("unsaveable local") } else {
+        let child := word(&h, row)
+        if child != 0 { encode_stack(&h, &img, child, &mut acc) } else { Ok(site.pc) }
+      }
+    }
+  }
+}
+
+fn encode_contexts(h: &Heap, img: &Image, contexts: List(u64 × u64), acc: &mut List(Tok)): Result(Unit, Text) ! {div, overflow} {
+  match contexts {
+    Nil => Ok(())
+    Cons(c, more) => {
+      *acc := Cons(token(c.fst), Cons(TK("context"), acc))
+      match encode_stack(&h, &img, c.snd, &mut acc) {
+        Err(e) => Err(e)
+        Ok(_) => encode_contexts(&h, &img, more, &mut acc)
+      }
+    }
+  }
+}
+// The saving caller stores Loaded in its file and continues with Saved. For
+// wait, the caller supplies the value due at the wake-up tick. `wake` is that
+// value where it lies in the heap, of the result type of the operation the
+// fiber is stopped in.
+pub fn save_fiber(h: &mut Heap, img: &Image, source: Text, f: &Fiber, wake: Handle): Result(Text, Text) ! {div, overflow, divzero} {
+  match encode_image(&img) {
+    Err(e) => Err(e)
+    Ok(code) => save_record(&mut h, &img, &f, Given(wake), [TT(sha256_hex([Bytes::of_text(code)])), TT(code), TT(source), TK("repr-fiber-1")])
+  }
+}
+
+enum WakeSource { Given(Handle), Stored(u64) }
+pub fn save_body(h: &mut Heap, img: &Image, f: &Fiber, wake_addr: u64): Result(Text, Text) ! {div, overflow, divzero} {
+  save_record(&mut h, &img, &f, Stored(wake_addr), Nil)
+}
+fn save_record(h: &mut Heap, img: &Image, f: &Fiber, wake: WakeSource, prefix: List(Tok)): Result(Text, Text) ! {div, overflow, divzero} {
+  if f.first == 0 { Err("released fiber") } else {
+    var tokens := [token(if f.spent { 1 } else { 0 }), token(f.ops), token(f.independent), token(f.fuel.back),
+      token(f.fuel.steps)]
+    tokens := List::append(tokens, prefix)
+    if f.registration != "" { tokens := Cons(TT(f.registration), Cons(TK("registration"), tokens)) }
+    encode_control(&h, &f.control, &mut tokens)
+    let operation := match encode_contexts(&h, &img, f.contexts, &mut tokens) {
+      Err(e) => Err(e)
+      Ok(_) => match encode_stack(&h, &img, f.first, &mut tokens) {
+        Err(e) => Err(e)
+        Ok(pc) => match stop_operation(&img, pc) { Some(op) => Ok(op), None => Err("missing operation") }
+      }
+    }
+    match operation {
+      Err(e) => Err(e)
+      Ok(op) => match #(find(&img.types, op.result.ty), shape(&img.types, op.result.ty)) {
+        #(Some(d), Some(hash)) => {
+          tokens := Cons(TT(hash), Cons(TT(image_name(&img, op.name)), Cons(TK("wake"), tokens)))
+          let valid := match wake {
+            Stored(at) => encode_value(&h, &img.types, d, at, &mut tokens)
+            Given(x) => fits(d.ty, x.ty) && encode_value(&h, &img.types, d, x.addr, &mut tokens)
+          }
+          if valid { Ok(render(&List::reverse(tokens))) } else { Err("wake value type mismatch") }
+        }
+        _ => Err("missing operation result type")
+      }
+    }
+  }
+}
+
+fn load_locals(h: &mut Heap, img: &Image, f: &mut Fiber, slots: List(Local), out: u64, xs: List(Tok)): Result(List(Tok), Text) ! {div, overflow, divzero} {
+  match slots {
+    Nil => Ok(xs)
+    Cons(l, rest) => match #(xs, find(&img.types, l.slot.ty), shape(&img.types, l.slot.ty)) {
+      #(Cons(TN(id), Cons(TT(hash), tail)), Some(d), Some(expected)) => if id != l.id || hash != expected { Err("saved local shape") } else {
+        let checkpoint := mark(&h)
+        let at := allocate(&mut h, d.words)
+        let result := if borrowed(d.ty) {
+          match tail {
+            Cons(TK("borrow"), Cons(TN(depth), Cons(TN(local), Cons(TN(offset), more)))) => {
+              let link := store_borrow(&mut h, &mut f, Borrow { depth: U64::of_nat(depth), local: local, offset: U64::of_nat(offset) })
+              put(&mut h, out, link)
+              Ok(more)
+            }
+            _ => Err("invalid saved borrow")
+          }
+        } else { match decode_value(&mut h, &img.types, d, at, tail) {
+          None => Err("saved local value")
+          Some(more) => match local_copy(&mut h, &mut f, &img, l, at, None) {
+            Err(e) => Err(e)
+            Ok(boxed) => if bind_parked(&mut h, &mut f, false) { put(&mut h, out, boxed); Ok(more) } else { Err("invalid saved continuation number") }
+          }
+        }
+        }
+        rewind(&mut h, checkpoint)
+        match result { Err(e) => Err(e), Ok(more) => load_locals(&mut h, &img, &mut f, rest, out + 1, more) }
+      }
+      _ => Err("saved local")
+    }
+  }
+}
+
+struct Wake { ty: NTy, box_addr: u64 }
+pub(open) enum CodeOrigin { ReusedIsa, RebuiltNir }
+pub struct LoadedFiber { image: Image, origin: CodeOrigin, fiber: Fiber, wake: Wake }
+pub fn code_origin(saved: &LoadedFiber): CodeOrigin { saved.origin }
+pub fn read_code(source: Text, code: Text, hash: Text): Result(CodeOrigin × Image, Text) ! {div, overflow} {
+  let decoded := if sha256_hex([Bytes::of_text(code)]) == hash { decode_image(code) } else { Err("image checksum") }
+  match decoded {
+    Ok(img) => Ok(#(ReusedIsa, img))
+    Err(_) => match compile(source) { Ok(img) => Ok(#(RebuiltNir, img)), Err(_) => Err("missing continuation code") }
+  }
+}
+
+struct End { pc: u64, rest: List(Tok) }
+// A closure call is the innermost frame when it stopped in a host function.
+fn inner_frame(xs: List(Tok)): Bool { match xs { Cons(TK("frame"), _) => true, _ => false } }
+fn load_frames(h: &mut Heap, img: &Image, f: &mut Fiber, parent: u64, xs: List(Tok)): Result(End, Text) ! {div, overflow, divzero} {
+  match xs {
+    Cons(TK("frame"), Cons(TN(id), Cons(TN(pos), Cons(TN(steps), Cons(TN(back), Cons(TN(mode), Cons(TN(identity), tail))))))) => {
+      let body_id := U64::of_nat(id)
+      let site_id := U64::of_nat(pos)
+      match frame_site(&img, body_id, site_id) {
+        None => Err("missing continuation site")
+        Some(site) => if identity == 0 || mode > 1 { Err("invalid saved frame") } else {
+          let first := f.first
+          let caller := Fuel { steps: U64::of_nat(steps), back: U64::of_nat(back) }
+          let row := make_frame(&mut h, &mut f, body_id, site_id, site.bound, caller, U64::of_nat(mode), U64::of_nat(identity))
+          put(&mut h, row, 0)
+          if parent != 0 { f.first := first; put(&mut h, parent, row) }
+          let op := instruction(&img, site.pc)
+          match load_locals(&mut h, &img, &mut f, site.bound, row + 7, tail) {
+            Err(e) => Err(e)
+            Ok(more) => if op == number(CallBody) || (op == number(CallClosure) && inner_frame(more)) {
+              load_frames(&mut h, &img, &mut f, row, more)
+            } else if op == number(Perform) || op == number(CallClosure) || (op == number(ResumeLocal) || op == number(ResumeCapture)) {
+              Ok(End { pc: site.pc, rest: more })
+            } else { Err("invalid continuation instruction") }
+          }
+        }
+      }
+    }
+    _ => Err("missing saved frame")
+  }
+}
+fn load_stacks(h: &mut Heap, img: &Image, f: &mut Fiber, xs: List(Tok)): Result(Wake, Text) ! {div, overflow, divzero} {
+  match xs {
+    Cons(TK("context"), Cons(TN(id), rest)) => {
+      f.first := 0
+      match load_frames(&mut h, &img, &mut f, 0, rest) {
+        Err(e) => Err(e)
+        Ok(frame) => {
+          f.contexts := Cons(#(U64::of_nat(id), f.first), f.contexts)
+          f.first := 0
+          load_stacks(&mut h, &img, &mut f, frame.rest)
+        }
+      }
+    }
+    _ => match load_frames(&mut h, &img, &mut f, 0, xs) {
+      Err(e) => Err(e)
+      Ok(frame) => {
+        match #(stop_operation(&img, frame.pc), frame.rest) {
+          #(None, _) => Err("invalid host continuation")
+          #(Some(e), Cons(TK("wake"), Cons(TT(name), Cons(TT(hash), value)))) => match #(find(&img.types, e.result.ty), shape(&img.types, e.result.ty)) {
+            #(Some(d), Some(expected)) => if image_name(&img, e.name) != name || hash != expected { Err("wake shape") } else {
+              let checkpoint := mark(&h)
+              let at := allocate(&mut h, d.words)
+              let result := match decode_value(&mut h, &img.types, d, at, value) {
+                Some(Nil) => match copy_out(&mut h, &mut f.storage, &img.types, d.ty, at, &mut f.refs, true) {
+                  Ok(boxed) => Ok(Wake { ty: d.ty, box_addr: boxed })
+                  Err(reason) => Err(reason)
+                }
+                _ => Err("wake value")
+              }
+              rewind(&mut h, checkpoint)
+              f.quantity := e.quantity
+              result
+            }
+            _ => Err("missing wake type")
+          }
+          _ => Err("missing wake value")
+        }
+      }
+    }
+  }
+}
+
+pub(open) struct RestoredBody { fiber: Fiber, ty: NTy, wake_type: NTy, wake_box: u64 }
+
+pub fn load_body(h: &mut Heap, store: &mut Pool, img: &Image, id: u64, text: Text): Result(RestoredBody, Text) ! {div, overflow, divzero} {
+  match read_tokens(text) {
+    Some(ts) => load_tokens(&mut h, &mut store, &img, id, ts)
+    None => Err("invalid saved fiber")
+  }
+}
+fn load_tokens(h: &mut Heap, store: &mut Pool, img: &Image, id: u64, ts: List(Tok)): Result(RestoredBody, Text) ! {div, overflow, divzero} {
+  match ts {
+    Cons(TN(steps), Cons(TN(back), Cons(TN(depth), Cons(TN(ops), Cons(TN(spent), tail))))) => {
+      let fuel := Fuel { steps: U64::of_nat(steps), back: U64::of_nat(back) }
+      var f := new_fiber(id, fuel, U64::of_nat(depth), U64::of_nat(ops), NQZero)
+      f.spent := spent != 0
+      let controls := match tail { Cons(TK("registration"), Cons(TT(name), rest)) => { f.registration := name; rest }, _ => tail }
+      let loaded := match decode_control(&mut h, &mut f.storage, controls) {
+        None => Err("invalid parked handler table")
+        Some(pair) => { f.control := pair.fst; load_stacks(&mut h, &img, &mut f, pair.snd) }
+      }
+      match loaded {
+        Ok(wake) => match body(&img, word(&h, f.first + 1)) {
+          Some(b) => Ok(RestoredBody { fiber: f, ty: b.result.ty, wake_type: wake.ty, wake_box: wake.box_addr })
+          None => { let freed := release_fiber(&mut h, &mut store, &img, &mut f); Err("missing continuation body") }
+        }
+        Err(e) => { let freed := release_fiber(&mut h, &mut store, &img, &mut f); Err(e) }
+      }
+    }
+    _ => Err("invalid fiber save")
+  }
+}
+
+pub fn load_fiber(h: &mut Heap, store: &mut Pool, id: u64, text: Text): Result(LoadedFiber, Text) ! {div, overflow, divzero} {
+  match read_tokens(text) {
+    Some(Cons(TK("repr-fiber-1"), Cons(TT(source), Cons(TT(code), Cons(TT(hash), ts))))) => match read_code(source, code, hash) {
+      Err(e) => Err(e)
+      Ok(pair) => {
+        let img := pair.snd
+        match load_tokens(&mut h, &mut store, &img, id, ts) {
+          Err(e) => Err(e)
+          Ok(b) => Ok(LoadedFiber { image: img, origin: pair.fst, fiber: b.fiber, wake: Wake { ty: b.wake_type, box_addr: b.wake_box } })
+        }
+      }
+    }
+    Some(Cons(TK(_), _)) => Err("fiber save format version")
+    _ => Err("invalid fiber save")
+  }
+}
+
+pub fn resume_loaded(h: &mut Heap, saved: &mut LoadedFiber, dst: u64): Result(Machine, Text) ! {div, overflow, divzero} {
+  resume_fiber(&mut h, &saved.image, &mut saved.fiber, saved.wake.ty, saved.wake.box_addr + 1, dst)
+}
+pub fn loaded_image(saved: &LoadedFiber): &Image { &saved.image }
+pub fn release_loaded(h: &mut Heap, store: &mut Pool, saved: &mut LoadedFiber): Bool ! {div, overflow} {
+  release_fiber(&mut h, &mut store, &saved.image, &mut saved.fiber)
+}
+
+fn last(h: &Heap, row: u64): u64 ! {div} {
+  let next := word(&h, row)
+  if next == 0 { row } else { last(&h, next) }
+}
+
+// The declared result type of the save operation the fiber is stopped in.
+pub fn save_result_type(h: &Heap, img: &Image, f: &Fiber): Result(NTy, Text) ! {div, overflow} {
+  if f.first == 0 { Err("released fiber") } else {
+    let row := last(&h, f.first)
+    match frame_site(&img, word(&h, row + 1), word(&h, row + 2)) {
+      None => Err("missing save site")
+      Some(s) => match stop_operation(&img, s.pc) {
+        None => Err("missing save operation")
+        Some(op) => if image_name(&img, op.name) != "save" && image_name(&img, op.name) != "api::src::world::save" { Err("not a save operation") } else {
+          Ok(op.result.ty)
+        }
+      }
+    }
+  }
+}
+// A fiber stopped in a save call: its file, which will wake with `Loaded`,
+// and the machine that goes on with `Saved`.
+pub fn save_call(h: &mut Heap, img: &Image, source: Text, fiber: &mut Fiber, dst: u64): Result(Text × Machine, Text) ! {div, overflow, divzero} {
+  match save_result_type(&h, &img, &fiber) {
+    Err(e) => Err(e)
+    Ok(ty) => match #(construct(&mut h, &img.types, ty, "Saved", Nil), construct(&mut h, &img.types, ty, "Loaded", Nil)) {
+      #(Ok(now), Ok(later)) => match save_fiber(&mut h, &img, source, &fiber, later) {
+        Err(e) => Err(e)
+        Ok(file) => match resume_fiber(&mut h, &img, &mut fiber, ty, now.addr, dst) { Ok(m) => Ok(#(file, m)), Err(e) => Err(e) }
+      }
+      _ => Err("save return constructors")
+    }
+  }
+}
+
+fn fork_locals(h: &mut Heap, img: &Image, f: &mut Fiber, src: u64, dst: u64, ls: List(Local)): Result(Unit, Text) ! {div, overflow} {
+  match ls {
+    Nil => Ok(())
+    Cons(l, rest) => {
+      let addr := word(&h, src)
+      let new_value := if borrowed(l.slot.ty) {
+        Ok(store_borrow(&mut h, &mut f, Borrow { depth: word(&h, addr), local: Nat::of_u64(word(&h, addr + 1)), offset: word(&h, addr + 2) }))
+      } else { local_copy(&mut h, &mut f, &img, l, addr + 1, None) }
+      match new_value {
+        Err(e) => Err(e)
+        Ok(boxed) => { put(&mut h, dst, boxed); fork_locals(&mut h, &img, &mut f, src + 1, dst + 1, rest) }
+      }
+    }
+  }
+}
+
+fn fork_stack(h: &mut Heap, img: &Image, f: &mut Fiber, src: u64): Result(u64, Text) ! {div, overflow} {
+  if src == 0 { Ok(0) } else {
+    let id := word(&h, src + 1)
+    let site_id := word(&h, src + 2)
+    match frame_site(&img, id, site_id) {
+      None => Err("missing continuation site")
+      Some(site) => {
+        let caller := Fuel { steps: word(&h, src + 3), back: word(&h, src + 4) }
+        let mode := word(&h, src + 5)
+        let identity := word(&h, src + 6)
+        let dst := make_frame(&mut h, &mut f, id, site_id, site.bound, caller, mode, identity)
+        match fork_locals(&mut h, &img, &mut f, src + 7, dst + 7, site.bound) {
+          Err(e) => Err(e)
+          Ok(_) => match fork_stack(&mut h, &img, &mut f, word(&h, src)) {
+            Err(e) => Err(e)
+            Ok(inner) => { put(&mut h, dst, inner); Ok(dst) }
+          }
+        }
+      }
+    }
+  }
+}
+fn fork_contexts(h: &mut Heap, img: &Image, f: &mut Fiber, xs: List(u64 × u64)): Result(Unit, Text) ! {div, overflow} {
+  match xs {
+    Nil => Ok(())
+    Cons(c, rest) => match fork_stack(&mut h, &img, &mut f, c.snd) {
+      Err(e) => Err(e)
+      Ok(frame) => { f.contexts := Cons(#(c.fst, frame), f.contexts); fork_contexts(&mut h, &img, &mut f, rest) }
+    }
+  }
+}
+pub fn fork_fiber(h: &mut Heap, store: &mut Pool, img: &Image, source: &Fiber, id: u64): Result(Fiber, Text) ! {div, overflow} {
+  if source.first == 0 { Err("released fiber") } else {
+    var f := new_fiber(id, source.fuel, source.independent, source.ops, source.quantity)
+    f.registration := source.registration
+    f.control := copy_control(&mut h, &mut f.storage, &source.control)
+    let copied := match fork_contexts(&mut h, &img, &mut f, source.contexts) {
+      Err(e) => Err(e)
+      Ok(_) => fork_stack(&mut h, &img, &mut f, source.first)
+    }
+    match copied {
+      Err(e) => { let released := release_fiber(&mut h, &mut store, &img, &mut f); Err(e) }
+      Ok(frame) => if bind_parked(&mut h, &mut f, true) { f.first := frame; Ok(f) } else { let freed := release_fiber(&mut h, &mut store, &img, &mut f); Err("invalid forked continuation") }
+    }
+  }
+}
+
+// A parked wake value belongs to the same fiber as its frame chain: the
+// words of type `ty` in the heap, starting at `src`, are copied into it.
+pub fn hold_row(h: &mut Heap, img: &Image, fiber: &mut Fiber, ty: NTy, src: u64): Result(u64, Text) ! {div, overflow} {
+  copy_out(&mut h, &mut fiber.storage, &img.types, ty, src, &mut fiber.refs, true)
+}
+pub fn fork_value(h: &mut Heap, img: &Image, fiber: &mut Fiber, ty: NTy, box_addr: u64): Result(u64, Text) ! {div, overflow} {
+  hold_row(&mut h, &img, &mut fiber, ty, box_addr + 1)
+}
+// The body the fiber was entered through: that of its outermost frame.
+pub fn fiber_entry_body(h: &Heap, f: &Fiber): Option(u64) ! {overflow} {
+  if f.first == 0 { None } else { Some(word(&h, f.first + 1)) }
+}
+
+pub fn restore_for_raise(h: &mut Heap, img: &Image, f: &mut Fiber, dst: u64): Result(Machine, Text) ! {div, overflow, divzero} {
+  if f.first == 0 { Err("released fiber") } else {
+    f.spent := true
+    match restore_machine(&mut h, &img, &f, dst) {
+      Err(e) => Err(e)
+      Ok(m) => { let set := install(&mut h.mem, f.fuel); Ok(m) }
+    }
+  }
+}

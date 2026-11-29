@@ -1,0 +1,181 @@
+import std::base
+import std::list
+import std::map
+import "value.taut" { Value, Registry, layout_of, state_type }
+import "chunk.taut" { Row }
+import "version.taut" { Version, Component, Cell, pin, location, unpacked, record_at, component_at, cell_at }
+import "conflict.taut" { Reads, ColumnKey }
+import "world.taut" { World, claim_entity, meta, version_of, catalog }
+
+// A run's private write log over a pinned version (parallel.md §3): the
+// entities it changed (their whole new records), the archetype moves in
+// order, the State cells it set, the tick, and the reads it made. Reads
+// see the pinned version with the log laid over it.
+pub(open) struct TypedValue { ty: u64, value: Value }
+pub(open) enum Move { Enter(u64, List(Component)), Leave(u64) }
+pub(open) enum Mutation {
+  Spawned(u64), Despawned(u64), Added(u64, u64),
+  Updated(u64, u64, u64, Value), Removed(u64, u64, Value)
+}
+pub(open) struct StateValue { version: u64, value: Value }
+pub(open) struct Transaction {
+  namespace: u64, number: u64, epoch: u64, base: Version, reads: Reads,
+  entities: Ordmap(u64, Option(List(Component))), membership: List(Move),
+  states: Ordmap(u64, StateValue), tick: Option(i64),
+  // The State slots this transaction set, the latest first set first: a
+  // commit applies them in the order they were first set.
+  set_order: List(u64),
+  events: List(Mutation)
+}
+pub fn cmp(a: u64, b: u64): Ordering { if a < b { Less } else if a == b { Equal } else { Greater } }
+fn no_reads(): Reads { Reads { columns: Nil, absent: Nil, queries: Nil, states: Nil, tick: false } }
+fn blank(ns: u64, number: u64, epoch: u64, base: Version): Transaction {
+  Transaction { namespace: ns, number: number, epoch: epoch, base: base, reads: no_reads(),
+    entities: Ordmap::empty(), membership: Nil, states: Ordmap::empty(), tick: None, set_order: Nil, events: Nil }
+}
+pub fn begin(w: &World, ns: u64): Option(Transaction) {
+  match #(meta(&w, ns), version_of(&w, ns)) { #(Some(m), Some(v)) => Some(blank(ns, m.number, m.epoch, v)), _ => None }
+}
+pub fn abort(tx: &mut Transaction): Unit { *tx := blank(tx.namespace, tx.number, tx.epoch, pin(&tx.base)) }
+
+pub fn txn_record(r: &Registry, tx: &Transaction, id: u64): Result(Option(List(Component)), Text) ! {div, overflow} {
+  match Ordmap::get(tx.entities, id, cmp) { Some(v) => Ok(v), None => record_at(&r, &tx.base, id) }
+}
+pub fn component(xs: List(Component), ty: u64): Option(Row) {
+  match xs { Nil => None, Cons(v, rest) => if v.ty == ty { Some(v.value) } else { component(rest, ty) } }
+}
+pub fn shape(xs: List(Component)): List(u64) { match xs { Nil => Nil, Cons(x, more) => Cons(x.ty, shape(more)) } }
+fn replace(xs: List(Component), ty: u64, v: Option(Component)): List(Component) {
+  match xs {
+    Nil => match v { Some(item) => [item], None => Nil }
+    Cons(x, more) => if x.ty == ty {
+      match v { Some(item) => Cons(item, more), None => more }
+    } else if x.ty > ty { match v { Some(item) => Cons(item, xs), None => xs } } else {
+      Cons(x, replace(more, ty, v))
+    }
+  }
+}
+fn check_value(r: &Registry, v: &TypedValue): Result(Unit, Text) ! {div, overflow} {
+  match layout_of(&r, v.ty) {
+    None => Err("missing value descriptor")
+    Some(l) => if Vec::len(&v.value.words) != l.words { Err("value has the wrong number of row words") } else if not(l.boxed) && Vec::len(&v.value.blob) != 0 { Err("a plain value carries boxes") } else { Ok(()) }
+  }
+}
+
+pub fn read_component(r: &Registry, tx: &mut Transaction, id: u64, ty: u64): Result(Option(Row), Text) ! {div, overflow} {
+  match layout_of(&r, ty) {
+    None => Err("missing component descriptor")
+    Some(_) => {
+      match unpacked(location(&tx.base, id)) {
+        None => { tx.reads.absent := Cons(id, tx.reads.absent) }
+        Some(pos) => { tx.reads.columns := Cons(ColumnKey { arch: pos.arch, ty: ty }, tx.reads.columns) }
+      }
+      Ok(match Ordmap::get(tx.entities, id, cmp) {
+        Some(Some(xs)) => component(xs, ty), Some(None) => None, None => component_at(&r, &tx.base, id, ty)
+      })
+    }
+  }
+}
+pub fn txn_spawn(w: &mut World, tx: &mut Transaction): Result(u64, Text) ! {div, overflow} {
+  let epoch := match meta(&w, tx.namespace) { Some(m) => m.epoch, None => 18446744073709551615 }
+  if epoch != tx.epoch { Err("transaction namespace was replaced") } else {
+    match claim_entity(&mut w, tx.namespace) {
+      Err(e) => Err(e)
+      Ok(id) => {
+        tx.entities := Ordmap::insert(tx.entities, id, Some(Nil), cmp)
+        tx.membership := Cons(Enter(id, Nil), tx.membership)
+        tx.events := Cons(Spawned(id), tx.events)
+        Ok(id)
+      }
+    }
+  }
+}
+
+enum Change { Insert, Update, Delete }
+fn change(r: &Registry, tx: &mut Transaction, id: u64, v: TypedValue, op: Change): Result(Unit, Text) ! {div, overflow} {
+  match txn_record(&r, &tx, id) {
+    Err(e) => Err(e)
+    Ok(None) => Err("entity not found")
+    Ok(Some(xs)) => {
+      let old := component(xs, v.ty)
+      match #(op, old) {
+        #(Insert, Some(_)) => Err("component already exists")
+        #(Update, None) => Err("component not found")
+        #(Delete, None) => Err("component not found")
+        _ => {
+          let checked := match op { Delete => Ok(()), _ => check_value(&r, &v) }
+          match checked {
+            Err(e) => Err(e)
+            Ok(_) => {
+              let version := match #(op, old) { #(Update, Some(prev)) => prev.version + 1, _ => 1 }
+              let item := match op { Delete => None, _ => Some(Component { ty: v.ty, value: Row { version: version, value: v.value } }) }
+              let next := replace(xs, v.ty, item)
+              let event := match old {
+                None => Added(id, v.ty)
+                Some(prev) => match op { Delete => Removed(id, v.ty, prev.value), _ => Updated(id, v.ty, version, prev.value) }
+              }
+              tx.entities := Ordmap::insert(tx.entities, id, Some(next), cmp)
+              match op { Update => {}, _ => { tx.membership := Cons(Enter(id, next), tx.membership) } }
+              tx.events := Cons(event, tx.events)
+              Ok(())
+            }
+          }
+        }
+      }
+    }
+  }
+}
+pub fn txn_insert(r: &Registry, tx: &mut Transaction, id: u64, v: TypedValue): Result(Unit, Text) ! {div, overflow} { change(&r, &mut tx, id, v, Insert) }
+pub fn txn_update(r: &Registry, tx: &mut Transaction, id: u64, v: TypedValue): Result(Unit, Text) ! {div, overflow} { change(&r, &mut tx, id, v, Update) }
+pub fn txn_remove(r: &Registry, tx: &mut Transaction, id: u64, ty: u64): Result(Unit, Text) ! {div, overflow} {
+  change(&r, &mut tx, id, TypedValue { ty: ty, value: Value { words: &rc Vec::new(), blob: &rc Vec::new() } }, Delete)
+}
+fn removed_events(id: u64, xs: List(Component), acc: List(Mutation)): List(Mutation) {
+  match xs { Nil => acc, Cons(x, more) => removed_events(id, more, Cons(Removed(id, x.ty, x.value.value), acc)) }
+}
+pub fn txn_despawn(r: &Registry, tx: &mut Transaction, id: u64): Result(Unit, Text) ! {div, overflow} {
+  match txn_record(&r, &tx, id) {
+    Err(e) => Err(e), Ok(None) => Err("entity not found")
+    Ok(Some(xs)) => {
+      // Newest first: the removals (last component first), then Despawned.
+      tx.events := List::append(removed_events(id, xs, [Despawned(id)]), tx.events)
+      tx.entities := Ordmap::insert(tx.entities, id, None, cmp)
+      tx.membership := Cons(Leave(id), tx.membership)
+      Ok(())
+    }
+  }
+}
+
+fn state_value(tx: &Transaction, key: u64): Option(StateValue) {
+  match Ordmap::get(tx.states, key, cmp) {
+    Some(v) => Some(v)
+    None => match cell_at(&tx.base, key) { Some(c) => match c.value { Some(v) => Some(StateValue { version: c.version, value: v }), None => None }, None => None }
+  }
+}
+pub fn read_cell(tx: &mut Transaction, key: u64): Option(StateValue) {
+  let value := state_value(&tx, key)
+  tx.reads.states := Cons(key, tx.reads.states)
+  value
+}
+pub fn cell_set(r: &Registry, tx: &mut Transaction, key: u64, v: TypedValue): Result(StateValue, Text) ! {div, overflow} {
+  let valid := match state_type(&r, key) { Some(expected) => expected == v.ty, None => false }
+  if not(valid) { Err("State value type mismatch") } else {
+    match check_value(&r, &v) {
+      Err(e) => Err(e)
+      Ok(_) => {
+        let version := match state_value(&tx, key) { Some(published) => published.version + 1, None => 1 }
+        let row := StateValue { version: version, value: v.value }
+        match Ordmap::get(tx.states, key, cmp) { None => { tx.set_order := Cons(key, tx.set_order) }, Some(_) => {} }
+        tx.states := Ordmap::insert(tx.states, key, row, cmp)
+        Ok(row)
+      }
+    }
+  }
+}
+pub fn cell_get(r: &Registry, tx: &mut Transaction, key: u64, default_value: TypedValue): Result(StateValue, Text) ! {div, overflow} {
+  match read_cell(&mut tx, key) { Some(v) => Ok(v), None => cell_set(&r, &mut tx, key, default_value) }
+}
+pub fn tick_of(tx: &Transaction): i64 { match tx.tick { Some(v) => v, None => I64::of_u64(tx.base.tick) } }
+pub fn read_tick(tx: &mut Transaction): i64 { let value := tick_of(&tx); tx.reads.tick := true; value }
+pub fn set_tick(tx: &mut Transaction, value: i64): Unit { tx.tick := Some(value) }
+pub fn bump_tick(tx: &mut Transaction): Unit ! {overflow} { let n := tick_of(&tx); set_tick(&mut tx, n + 1) }

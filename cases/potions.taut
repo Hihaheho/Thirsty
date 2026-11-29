@@ -1,0 +1,136 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Action effects in a running game. Run from thirsty/ with read access to
+// fixtures/ and permission to invoke the compiler. fixtures/potions: `arena`
+// strikes every hero for 5 in the phase Attack; the MOD `flask` adds `drink`,
+// which heals a hero below the maximum by 4 in the phase Drink before it. Both
+// are actions declared with @effect! and performed by systems; the engine
+// answers each with Execute. The same fixture is booted with and without
+// `flask`. The engine does not run @middleware! (see docs/design/declarations.md).
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project, with_packages }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+// The fixture with the given MODs.
+fn boot(mods: List(Text)): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/potions/Thirsty.eure")))
+    let chosen := with_packages(project, mods)
+    result(started(chosen, result(compile_content_cached("fixtures/potions", mods))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// The Trace: the digits of the effects in the order they ran; 0 if unset.
+fn trace(e: &Engine): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == "Trace", &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, "digits")
+    Nil => 0
+  }
+}
+
+fn health_in(cs: List(ObservedComponent)): i64 ! {scenario_failed, div, overflow} {
+  match cs {
+    Nil => -1
+    Cons(c, rest) => if c.name == "arena::health" {
+      int_field(c.value.fields, "current")
+    } else { health_in(rest) }
+  }
+}
+
+// The current Health of the authored entity `key`; -1 if there is none.
+fn health(e: &Engine, key: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, "main"), "main::main")
+  health_of(seen.entities, key)
+}
+
+fn health_of(es: List(ObservedEntity), key: Text): i64 ! {scenario_failed, div, overflow} {
+  match es {
+    Nil => -1
+    Cons(x, rest) => match x.key {
+      Some(name) => if name == key { health_in(x.components) } else { health_of(rest, key) }
+      None => health_of(rest, key)
+    }
+  }
+}
+
+fn potions_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("potions.taut::an action performed by a system runs its body; a second MOD's action in an earlier phase runs first", () => {
+  handle {
+    let withf := steps(boot(["arena", "flask"]), 1)
+    expect(trace(&withf) == 122, concat("one heal (1), then two strikes (2): ", Text::of_i64(trace(&withf))))
+    expect(health(&withf, "arena::wounded") == 5, concat("drank before the strike: 6 + 4 capped at 10, minus 5: ", Text::of_i64(health(&withf, "arena::wounded"))))
+    expect(health(&withf, "arena::whole") == 5, "the whole hero did not drink, and was struck")
+    expect(withf.diagnostics == Nil, Text::join(" | ", withf.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn potions_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("potions.taut::without the second MOD only its action is missing, and the result differs", () => {
+  handle {
+    let bare := steps(boot(["arena"]), 1)
+    expect(trace(&bare) == 22, concat("two strikes, no heal: ", Text::of_i64(trace(&bare))))
+    expect(health(&bare, "arena::wounded") == 1, concat("struck without a drink: ", Text::of_i64(health(&bare, "arena::wounded"))))
+    expect(health(&bare, "arena::whole") == 5, "the whole hero is the same with or without the flask")
+    expect(bare.diagnostics == Nil, Text::join(" | ", bare.diagnostics))
+    let two := steps(bare, 1)
+    expect(health(&two, "arena::wounded") == 0, "health stops at 0")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn potions_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("potions.taut::the effects go on over ticks, each phase before the next", () => {
+  handle {
+    let two := steps(boot(["arena", "flask"]), 2)
+    // Tick 1: heal (wounded), strike, strike. Tick 2: both heroes are at 5,
+    // below the maximum, so both drink (9) and are struck (4).
+    expect(trace(&two) == 1221122, concat("trace over two ticks: ", Text::of_i64(trace(&two))))
+    expect(health(&two, "arena::wounded") == 4 && health(&two, "arena::whole") == 4, "both ended at 4")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn potions_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  potions_test_1()
+  potions_test_2()
+  potions_test_3()
+}

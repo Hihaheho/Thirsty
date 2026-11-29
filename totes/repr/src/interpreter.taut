@@ -1,0 +1,896 @@
+import "detached.taut" { Detached, detached, capture_detached, close_detached, keep_result }
+import "pool.taut" { Pool, store_pool }
+import nir::model { NTy, NQuant, NArmKind, n_ty_eq }
+import "clone.taut" { clone_row }
+import "builtins.taut" { apply_builtin }
+import std::base
+import "isa.taut" { Image, image_name, Opcode, number, Body, Argument, Slot, Local, Site, CallSite, EffectSite, HandlerArm, HandlerTable }
+import "pages.taut" { Heap, allocate, constant_text }
+import "frames.taut" { Frames, frames, push_frame, pop_frame }
+import "memory.taut" { read_word, write_word, copy_words }
+import "fuel.taut" { Fuel, Entry, install, initial, current, enter }
+import "numeric.taut" { compute }
+import "text.taut" { text_words, write_text }
+import "inspect.taut" { equal }
+import "types.taut" { Types, HostFunction, at, find, host_base, host_function }
+import "descriptor.taut" { Descriptor }
+
+pub(open) enum Halt { Value(u64), Stuck(Text), Trapped(Text), OutOfFuel, Performed(u64) }
+pub(open) struct Outcome { halt: Halt, ops: u64 }
+pub struct Machine {
+  continuations: Detached,
+  handlers: u64, scope: u64, returns: u64,
+  independent_depth: u64,
+  literals: Vec(u64),
+  frame: u64,
+  body: u64,
+  pc: u64,
+  ops: u64,
+  free: Frames,
+  halt: Option(Halt)
+}
+
+fn read(h: &Heap, a: u64): u64 { match read_word(&h.mem, a) { Some(w) => w, None => 0 } }
+fn write(h: &mut Heap, a: u64, w: u64): Unit { let wrote := write_word(&mut h.mem, a, w) }
+fn fetch(img: &Image, pc: u64): u64 { match Vec::get(&img.code, pc) { Some(w) => w, None => 0 } }
+fn stuck(m: &mut Machine, why: Text): Unit { m.halt := Some(Stuck(why)) }
+
+fn body_at(
+  img: &Image,
+  id: u64
+): Option(Body) { match Vec::get(&img.bodies, id) { Some(b) => Some(b), None => None } }
+fn site_at(
+  img: &Image,
+  id: u64
+): Option(CallSite) { match Vec::get(&img.calls, id) { Some(s) => Some(s), None => None } }
+
+fn pass(
+  h: &mut Heap,
+  source_base: u64,
+  target_base: u64,
+  args: &List(Argument),
+  params: &List(Slot)
+): Bool ! {div, overflow} {
+  match #(args, params) {
+    #(Nil, Nil) => true
+    #(Cons(a, ar), Cons(p, pr)) => a.words == p.width && copy_words(
+      &mut h.mem,
+      target_base + p.offset,
+      source_base + a.src,
+      a.words
+    ) && pass(&mut h, source_base, target_base, ar, pr)
+    _ => false
+  }
+}
+
+fn capture(h: &mut Heap, frame: u64, start: u64, args: List(Argument)): Unit ! {div, overflow} {
+  match args {
+    Nil => {}
+    Cons(a, rest) => {
+      let ok := copy_words(&mut h.mem, start, frame + a.src, a.words)
+      capture(&mut h, frame, start + a.words, rest)
+    }
+  }
+}
+fn capture_words(xs: List(Argument)): u64 ! {overflow} {
+  match xs { Nil => 0, Cons(a, rest) => a.words + capture_words(rest) }
+}
+
+fn call(
+  h: &mut Heap,
+  img: &Image,
+  m: &mut Machine,
+  id: u64,
+  env: Option(u64),
+  dst: u64,
+  site: u64
+): Unit ! {div, overflow} {
+  // The body and the call site are read where they are: a copy of either is
+  // a copy of its lists and of the types in them, for every call.
+  let now := current(&h.mem)
+  match #(Vec::get(&img.bodies, id), Vec::get(&img.calls, site), now) {
+    #(Some(b), Some(s), Some(fuel)) => {
+      let parent := m.frame
+      let child := push_frame(&mut h, &mut m.free, b.slots + 4, parent, m.pc, dst)
+      let base := child + 3
+      let meta := base + b.slots
+      write(&mut h, meta, m.body)
+      write(&mut h, meta + 1, if s.independent { 1 } else { 0 })
+      write(&mut h, meta + 2, fuel.steps)
+      write(&mut h, meta + 3, fuel.back)
+      if pass(&mut h, parent + 3, base, &s.args, &b.params) {
+        match env { Some(boxed) => {
+            // Captures occupy the first slots, before the parameters.
+            let words := match b.params { Cons(p, _) => p.offset, Nil => b.result.offset }
+            let ok := copy_words(&mut h.mem, base, boxed + 2, words)
+          }, None => {} }
+        if s.independent {
+          m.independent_depth := m.independent_depth + 1
+          let ok := install(&mut h.mem, Fuel { steps: 10000000000, back: fuel.back })
+        }
+        m.frame := child
+        m.body := id
+        m.pc := b.entry
+      } else { stuck(&mut m, "call arguments") }
+    }
+    _ => stuck(&mut m, "missing function")
+  }
+}
+
+// A host function is not a body. Its call stops the run at the call site as an
+// operation that no content handler sees, and the answer continues after it.
+fn call_host(img: &Image, m: &mut Machine, id: u64, site: u64): Unit {
+  match #(host_function(&img.types, id), site_at(&img, site)) {
+    #(None, _) => stuck(&mut m, "missing host function")
+    #(Some(_), Some(s)) => match s.host { Some(op) => unhandled(&mut m, op), None => stuck(&mut m, "host call site") }
+    _ => stuck(&mut m, "host call site")
+  }
+}
+
+fn finish(
+  h: &mut Heap,
+  img: &Image,
+  m: &mut Machine,
+  src: u64,
+  width: u64
+): Unit ! {div, overflow} {
+  let f := m.frame
+  var owed := false
+  while m.scope != 0 && read(&h, m.scope + 3) == f {
+    owed := owed || owes_resume(&h, &img, m.scope)
+    m.handlers := read(&h, m.scope)
+    m.scope := read(&h, m.scope + 1)
+  }
+  if owed { m.halt := Some(Trapped("drop")) } else { finish_frame(&mut h, &img, &mut m, f, src, width) }
+}
+fn finish_frame(h: &mut Heap, img: &Image, m: &mut Machine, f: u64, src: u64, width: u64): Unit ! {div, overflow} {
+  let parent := read(&h, f)
+  let dst := read(&h, f + 2)
+  let ok := copy_words(&mut h.mem, dst, src, width)
+  match Vec::get(&img.bodies, m.body) {
+    Some(b) => {
+      let meta := f + 3 + b.slots
+      m.body := read(&h, meta)
+      if parent != 0 && read(&h, meta + 1) == 1 {
+        m.independent_depth := m.independent_depth - 1
+        let saved := Fuel { steps: read(&h, meta + 2), back: read(&h, meta + 3) }
+        let restored := install(&mut h.mem, saved)
+      }
+      m.pc := read(&h, f + 1)
+      m.frame := parent
+      pop_frame(&mut h, &mut m.free, b.slots + 4, f)
+      if parent == 0 { m.halt := Some(Value(dst)) }
+    }
+    None => stuck(&mut m, "missing body")
+  }
+}
+
+// The instructions from `m.pc` until the machine halts. The loop is here, not
+// around a function of one instruction: that would be one more call for
+// every instruction. The arms are the numbers of isa.taut `number`, as
+// literals: a comparison with `number(…)` is a call for every opcode tried.
+fn dispatch(h: &mut Heap, img: &Image, m: &mut Machine): Unit ! {div, overflow, divzero} {
+  var running := true
+  while running {
+    match m.halt {
+      Some(_) => { running := false }
+      None => {
+        let pc := m.pc
+        let op := fetch(&img, pc)
+        let a := fetch(&img, pc + 1)
+        let b := fetch(&img, pc + 2)
+        let c := fetch(&img, pc + 3)
+        m.pc := pc + 4
+        m.ops := m.ops + 1
+        let base := m.frame + 3
+        match op {
+          // Literal
+          1 => write(&mut h, base + a, b)
+          // CopyRow
+          2 => { let ok := copy_words(&mut h.mem, base + a, base + b, c) }
+          // Addr
+          3 => write(&mut h, base + a, base + b)
+          // OffsetAddr
+          4 => { let p := read(&h, base + b); write(&mut h, base + a, p + c) }
+          // LoadRow
+          5 => { let p := read(&h, base + b); let ok := copy_words(&mut h.mem, base + a, p, c) }
+          // StoreRow
+          6 => { let p := read(&h, base + a); let ok := copy_words(&mut h.mem, p, base + b, c) }
+          // BoxRow
+          7 => {
+            let p := allocate(&mut h, 1 + c)
+            write(&mut h, p, 18446744073709551615)
+            let ok := copy_words(&mut h.mem, p + 1, base + b, c)
+            write(&mut h, base + a, p)
+          }
+          // ClearRow
+          8 => {
+            var i: u64 := 0
+            while i < b { write(&mut h, base + a + i, 0); i := i + 1 }
+          }
+          // CloneRow
+          9 => match at(&img.types, c) {
+            Some(d) => if not(
+              clone_row(&mut h, &img.types, &d, base + b, base + a)
+            ) { stuck(&mut m, "invalid clone") }
+            None => stuck(&mut m, "missing clone descriptor")
+          }
+          // TextLit: the constant is found (and written, the first time in this
+          // heap) when a run first reaches the literal, then kept by the machine.
+          10 => {
+            let known := match Vec::get(&m.literals, b) { Some(p) => p, None => 0 }
+            if known != 0 { write(&mut h, base + a, known) } else {
+              match Vec::get(&img.literals, b) {
+                None => stuck(&mut m, "missing literal")
+                Some(t) => {
+                  let p := constant_text(&mut h, t)
+                  while Vec::len(&m.literals) <= b { Vec::push(&mut m.literals, 0) }
+                  match Vec::get_mut(&mut m.literals, b) { Some(slot) => { *slot := p }, None => {} }
+                  write(&mut h, base + a, p)
+                }
+              }
+            }
+          }
+          // TypedEq
+          33 => match #(at(&img.types, b), site_at(&img, c)) {
+            #(Some(d), Some(s)) => match s.args {
+              Cons(x, Cons(y, Nil)) => {
+                let same := equal(&h.mem, &img.types, d.ty, base + x.src, base + y.src)
+                write(&mut h, base + a, if same { 1 } else { 0 })
+              }
+              _ => stuck(&mut m, "equality operands")
+            }
+            _ => stuck(&mut m, "equality descriptor")
+          }
+          // Jump
+          34 => { m.pc := a }
+          // JumpZero
+          35 => if read(&h, base + a) == 0 { m.pc := b }
+          // BlockEntry
+          36 => match enter(&mut h.mem, false) { Entered => {}, _ => stuck(&mut m, "step limit") }
+          // BackEdge
+          37 => match current(&h.mem) {
+            Some(f) => if f.back == 0 {
+              m.halt := Some(if m.independent_depth == 0 { OutOfFuel } else { Stuck("exceeded") })
+            } else { let ok := install(&mut h.mem, Fuel { steps: f.steps, back: f.back - 1 }) },
+            None => stuck(&mut m, "fuel")
+          }
+          // CallBody
+          38 => call(&mut h, &img, &mut m, b, None, base + a, c)
+          // CallClosure
+          39 => {
+            let env := read(&h, base + b)
+            let id := read(&h, env + 1)
+            if id >= host_base() { call_host(&img, &mut m, id, c) } else { call(&mut h, &img, &mut m, id, Some(env), base + a, c) }
+          }
+          // MakeClosure
+          40 => match Vec::get(&img.captures, c) {
+            None => stuck(&mut m, "missing captures")
+            Some(xs) => {
+              let env := allocate(&mut h, 2 + capture_words(xs))
+              write(&mut h, env, 18446744073709551615)
+              write(&mut h, env + 1, b)
+              capture(&mut h, base, env + 2, xs)
+              write(&mut h, base + a, env)
+            }
+          }
+          // ReturnRow
+          41 => finish(&mut h, &img, &mut m, base + a, b)
+          // Builtin
+          42 => match #(Vec::get(&img.texts, b), site_at(&img, c)) {
+            #(Some(name), Some(s)) => {
+              let out := handle { apply_builtin(&mut h, base, base + a, name, s.args) } with {
+                overflow() => Err("overflow"),
+                divzero() => Err("div0")
+              }
+              match out { Ok(w) => write(&mut h, base + a, w), Err(e) => stuck(&mut m, e) }
+            }
+            _ => stuck(&mut m, "builtin")
+          }
+          // Fail
+          43 => match Vec::get(&img.texts, a) { Some(e) => stuck(&mut m, e), None => stuck(&mut m, "trap") }
+          // Perform
+          44 => if m.handlers == 0 { unhandled(&mut m, a) } else {
+            let k := save_context(&mut h, &m, a)
+            let head := m.handlers
+            deliver_operation(&mut h, &img, &mut m, k, head, 0)
+          }
+          // PushHandler
+          45 => {
+            let node := push_handler(&mut h, m.handlers, m.scope, a, m.frame, m.body, 0, 0, 0)
+            m.handlers := node
+            m.scope := node
+          }
+          // LeaveHandler
+          46 => { m.handlers := read(&h, m.scope) }
+          // FinishHandler
+          47 => finish_handler(&mut h, &img, &mut m, base + a, b)
+          // DeclineArm
+          48 => decline_arm(&mut h, &img, &mut m)
+          // ResumeLocal
+          49 => resume_local(&mut h, &img, &mut m, a, None)
+          // CaptureContinuation
+          50 => match capture_detached(&mut h, &img, &mut m.continuations, m.scope) {
+            None => stuck(&mut m, "invalid detached continuation")
+            Some(node) => { write(&mut h, base + a, node); write(&mut h, m.scope + 5, read(&h, node + 5)) }
+          }
+          // ResumeCapture
+          51 => resume_local(&mut h, &img, &mut m, a, Some(read(&h, base + b)))
+          // AddI64 … NotBool (11 … 32), and the typed integers (`WidthOp`, from 64).
+          other => if (op >= 11 && op <= 32) || op >= 64 {
+            let x := read(&h, base + b)
+            let y := read(&h, base + c)
+            let v := handle { compute(op, x, y) } with {
+              overflow() => Err("overflow"),
+              divzero() => Err("div0")
+            }
+            match v { Ok(w) => write(&mut h, base + a, w), Err(e) => stuck(&mut m, e) }
+          } else { stuck(&mut m, "unknown instruction") }
+        }
+      }
+    }
+  }
+}
+
+pub fn execute(
+  h: &mut Heap,
+  img: &Image,
+  id: u64,
+  args: List(Argument),
+  source_base: u64,
+  dst: u64,
+  back: i64
+): Outcome ! {div, overflow, divzero} {
+  match start(&mut h, &img, id, args, source_base, dst, back) {
+    Err(e) => Outcome { halt: Stuck(e), ops: 0 }
+    Ok(state) => {
+      var m := state
+      let result := drive(&mut h, &img, &mut m)
+      var store := store_pool()
+      if keep_result(&mut h, &mut store, &img, &mut m.continuations) { result } else { Outcome { halt: Stuck("detached result lifetime"), ops: result.ops } }
+    }
+  }
+}
+
+pub fn start(h: &mut Heap, img: &Image, id: u64, args: List(Argument), source_base: u64, dst: u64, back: i64): Result(Machine, Text) ! {div, overflow, divzero} {
+  match body_at(&img, id) {
+    None => Err("missing function")
+    Some(body) => {
+      var m := Machine {
+        continuations: detached(), handlers: 0, scope: 0, returns: 0, independent_depth: 0,
+        literals: Vec::new(),
+        frame: 0,
+        body: id,
+        pc: body.entry,
+        ops: 0,
+        free: frames(),
+        halt: None
+      }
+      m.frame := push_frame(&mut h, &mut m.free, body.slots + 4, 0, 0, dst)
+      let ready := install(&mut h.mem, initial(back))
+      let bound := pass(&mut h, source_base, m.frame + 3, &args, &body.params)
+      if not(bound) { stuck(&mut m, "too few arguments") }
+      Ok(m)
+    }
+  }
+}
+
+pub fn drive(h: &mut Heap, img: &Image, m: &mut Machine): Outcome ! {div, overflow, divzero} {
+  dispatch(&mut h, &img, &mut m)
+  Outcome { halt: match m.halt { Some(v) => v, None => Stuck("running") }, ops: m.ops }
+}
+
+pub fn active_frame(m: &Machine): u64 { m.frame }
+pub fn machine_ops(m: &Machine): u64 { m.ops }
+// The effect site a stopped machine waits on.
+pub fn performed_site(m: &Machine): Option(u64) {
+  match m.halt { Some(Performed(id)) => Some(id), _ => None }
+}
+pub fn resume_value(h: &mut Heap, img: &Image, m: &mut Machine, ty: NTy, src: u64): Result(Unit, Text) ! {div, overflow} {
+  match m.halt {
+    Some(Performed(id)) => match Vec::get(&img.effects, id) {
+      Some(e) => if n_ty_eq(ty, e.result.ty) {
+        if copy_words(&mut h.mem, m.frame + 3 + e.result.offset, src, e.result.width) {
+          m.halt := None
+          Ok(())
+        } else { Err("invalid resume row") }
+      } else { Err("resume value type mismatch") }
+      None => Err("missing perform site")
+    }
+    _ => Err("machine is not suspended")
+  }
+}
+
+// A host suspension names the perform instruction (before the already
+// advanced program counter) and the innermost frame in the current run.
+pub(open) struct Cursor { frame: u64, body: u64, pc: u64, ops: u64, independent: u64 }
+pub fn suspended_cursor(m: &Machine): Option(Cursor) ! {overflow} {
+  match m.halt {
+    Some(Performed(_)) => Some(Cursor { frame: m.frame, body: m.body, pc: m.pc - 4, ops: m.ops, independent: m.independent_depth })
+    _ => None
+  }
+}
+
+// The operation a stopped instruction waits on. A perform names its site. A
+// closure call names the site that its host function answers through.
+pub fn stop_site(img: &Image, pc: u64): Option(u64) ! {overflow} {
+  let op := fetch(&img, pc)
+  if op == number(Perform) { Some(fetch(&img, pc + 1)) } else if op == number(CallClosure) {
+    match site_at(&img, fetch(&img, pc + 3)) { Some(s) => s.host, None => None }
+  } else { None }
+}
+
+// The host function a live machine stopped in, and the address of its captured
+// words. The operation's arguments follow the captures.
+pub(open) struct HostCall { function: HostFunction, captures: u64 }
+pub fn host_call(h: &Heap, img: &Image, m: &Machine): Option(HostCall) ! {overflow} {
+  match m.halt {
+    Some(Performed(_)) => if fetch(&img, m.pc - 4) != number(CallClosure) { None } else {
+      let env := read(&h, m.frame + 3 + fetch(&img, m.pc - 2))
+      match host_function(&img.types, read(&h, env + 1)) {
+        Some(f) => Some(HostCall { function: f, captures: env + 2 })
+        None => None
+      }
+    }
+    _ => None
+  }
+}
+
+pub fn restore_cursor(h: &mut Heap, img: &Image, cursor: Cursor, op_id: u64): Machine ! {div, overflow, divzero} {
+  Machine {
+    continuations: detached(), handlers: 0, scope: 0, returns: 0, independent_depth: cursor.independent, literals: Vec::new(), frame: cursor.frame,
+    body: cursor.body, pc: cursor.pc + 4, ops: cursor.ops, free: frames(), halt: Some(Performed(op_id))
+  }
+}
+
+// A handler node names the live frame that installed it. An arm node also
+// keeps the operation's context and its arm index, for guards and resumption.
+// Words 0..7: outer handler, outer scope, table, frame, body, context, arm,
+// and the identity of the dynamic handle this activation answers.
+fn push_handler(h: &mut Heap, outer: u64, scope: u64, table: u64, frame: u64, body: u64, context: u64, arm: u64, delimiter: u64): u64 ! {div, overflow} {
+  let p := allocate(&mut h, 8)
+  write(&mut h, p, outer)
+  write(&mut h, p + 1, scope)
+  write(&mut h, p + 2, table)
+  write(&mut h, p + 3, frame)
+  write(&mut h, p + 4, body)
+  write(&mut h, p + 5, context)
+  write(&mut h, p + 6, arm)
+  write(&mut h, p + 7, if delimiter == 0 { p } else { delimiter })
+  p
+}
+
+// Context words: frame, body, next pc, handlers, scopes, resume returns,
+// independent call depth, perform site (or resume result address), spent.
+fn save_context(h: &mut Heap, m: &Machine, payload: u64): u64 ! {div, overflow} {
+  let p := allocate(&mut h, 9)
+  write(&mut h, p, m.frame)
+  write(&mut h, p + 1, m.body)
+  write(&mut h, p + 2, m.pc)
+  write(&mut h, p + 3, m.handlers)
+  write(&mut h, p + 4, m.scope)
+  write(&mut h, p + 5, m.returns)
+  write(&mut h, p + 6, m.independent_depth)
+  write(&mut h, p + 7, payload)
+  write(&mut h, p + 8, 0)
+  p
+}
+fn restore_context(h: &Heap, m: &mut Machine, p: u64): Unit ! {overflow} {
+  m.frame := read(&h, p)
+  m.body := read(&h, p + 1)
+  m.pc := read(&h, p + 2)
+  m.handlers := read(&h, p + 3)
+  m.scope := read(&h, p + 4)
+  m.returns := read(&h, p + 5)
+  m.independent_depth := read(&h, p + 6)
+}
+fn pass_effect(h: &mut Heap, src: u64, dst: u64, args: List(Slot), params: List(Slot)): Bool ! {div, overflow} {
+  match #(args, params) {
+    #(Nil, Nil) => true
+    #(Cons(a, ar), Cons(p, pr)) => n_ty_eq(a.ty, p.ty) && copy_words(&mut h.mem, dst + p.offset, src + a.offset, p.width) && pass_effect(&mut h, src, dst, ar, pr)
+    _ => false
+  }
+}
+fn deliver_operation(h: &mut Heap, img: &Image, m: &mut Machine, k: u64, head: u64, skip: u64): Unit ! {div, overflow} {
+  let id := read(&h, k + 7)
+  match Vec::get(&img.effects, id) {
+    None => stuck(&mut m, "missing perform site")
+    Some(site) => {
+      var node := head
+      var index := skip
+      var searching := true
+      while node != 0 && searching {
+        let table_id := read(&h, node + 2)
+        if m.independent_depth != 0 && not(same_invocation(&h, &img, read(&h, k), read(&h, k + 1), read(&h, node + 3))) {
+          node := 0
+        } else { match Vec::get(&img.handlers, table_id) {
+          None => { stuck(&mut m, "missing handler"); searching := false }
+          Some(table) => {
+            var arms := List::drop(Nat::of_u64(index), table.arms)
+            var walking := true
+            while walking && searching {
+              match arms {
+                Nil => { walking := false }
+                Cons(a, rest) => if a.name == site.name {
+                  let frame := read(&h, node + 3)
+                  let body := read(&h, node + 4)
+                  let outer := read(&h, node)
+                  let boundary := read(&h, node + 1)
+                  let delimiter := read(&h, node + 7)
+                  let src := read(&h, k) + 3
+                  if pass_effect(&mut h, src, frame + 3, site.args, a.params) {
+                    m.scope := push_handler(&mut h, outer, boundary, table_id, frame, body, k, index, delimiter)
+                    m.handlers := outer
+                    m.body := body
+                    m.frame := frame
+                    m.pc := a.entry
+                  } else { stuck(&mut m, "handler argument type") }
+                  searching := false
+                } else { index := index + 1; arms := rest }
+              }
+            }
+          }
+        }
+        node := read(&h, node)
+        index := 0
+        }
+      }
+      if searching {
+        restore_context(&h, &mut m, k)
+        unhandled(&mut m, id)
+      }
+    }
+  }
+}
+fn decline_arm(h: &mut Heap, img: &Image, m: &mut Machine): Unit ! {div, overflow} {
+  let node := m.scope
+  let k := read(&h, node + 5)
+  let next := read(&h, node + 6) + 1
+  restore_context(&h, &mut m, k)
+  deliver_operation(&mut h, &img, &mut m, k, node, next)
+}
+fn owes_resume(h: &Heap, img: &Image, node: u64): Bool ! {overflow} {
+  let k := read(&h, node + 5)
+  if k == 0 || read(&h, k + 8) != 0 { false } else {
+    match Vec::get(&img.effects, read(&h, k + 7)) {
+      Some(p) => match p.quantity { NQOne => true, _ => false }
+      None => false
+    }
+  }
+}
+
+fn finish_handler(h: &mut Heap, img: &Image, m: &mut Machine, src: u64, words: u64): Unit ! {div, overflow} {
+  let node := m.scope
+  let k := read(&h, node + 5)
+  let table_id := read(&h, node + 2)
+  match Vec::get(&img.handlers, table_id) {
+    None => stuck(&mut m, "missing handler")
+    Some(table) => {
+      var finished := true
+      if k != 0 {
+        let id := read(&h, k + 7)
+        match #(Vec::get(&img.effects, id), List::nth(&table.arms, Nat::of_u64(read(&h, node + 6)))) {
+          #(Some(perf), Some(a)) => match a.kind {
+            NArmDirect => {
+              restore_context(&h, &mut m, k)
+              let ok := copy_words(&mut h.mem, m.frame + 3 + perf.result.offset, src, words)
+              finished := false
+            }
+            _ => if owes_resume(&h, &img, node) { m.halt := Some(Trapped("drop")); finished := false }
+          }
+          _ => { stuck(&mut m, "missing arm"); finished := false }
+        }
+      }
+      if finished {
+        if m.returns != 0 && read(&h, m.returns) == read(&h, node + 7) {
+          let caller := read(&h, m.returns + 1)
+          let dst := read(&h, caller + 7)
+          let ok := copy_words(&mut h.mem, dst, src, words)
+          restore_context(&h, &mut m, caller)
+        } else {
+          m.handlers := read(&h, node)
+          m.scope := read(&h, node + 1)
+          m.pc := table.join
+        }
+      }
+    }
+  }
+}
+fn resume_local(h: &mut Heap, img: &Image, m: &mut Machine, id: u64, captured: Option(u64)): Unit ! {div, overflow} {
+  match Vec::get(&img.resumes, id) {
+    None => stuck(&mut m, "missing resume site")
+    Some(site) => {
+      var node := match captured { Some(n) => n, None => m.scope }
+      var found := false
+      while node != 0 && not(found) {
+        let k := read(&h, node + 5)
+        if k != 0 {
+          match Vec::get(&img.handlers, read(&h, node + 2)) {
+            None => {}
+            Some(table) => match List::nth(&table.arms, Nat::of_u64(read(&h, node + 6))) {
+              Some(a) => if a.k == Some(site.k) && (captured != None || m.frame == read(&h, node + 3)) {
+                found := true
+                match Vec::get(&img.effects, read(&h, k + 7)) {
+                  None => stuck(&mut m, "missing perform site")
+                  Some(perf) => {
+                    let permitted := match perf.quantity {
+                      NQZero => false
+                      NQMany => true
+                      _ => read(&h, k + 8) == 0
+                    }
+                    if not(permitted) { m.halt := Some(Trapped("resume")) } else if not(n_ty_eq(perf.result.ty, site.argument.ty) && n_ty_eq(table.result.ty, site.result.ty)) {
+                      stuck(&mut m, "resume value type mismatch")
+                    } else {
+                      let caller := save_context(&mut h, &m, m.frame + 3 + site.result.offset)
+                      let target := allocate(&mut h, 2)
+                      let delimiter := read(&h, node + 7)
+                      write(&mut h, target, delimiter)
+                      write(&mut h, target + 1, caller)
+                      let value := m.frame + 3 + site.argument.offset
+                      write(&mut h, k + 8, 1)
+                      restore_context(&h, &mut m, k)
+                      let anchor := read(&h, node + 3)
+                      let ready := match perf.quantity {
+                        NQMany => copy_continuation(&mut h, &img, &mut m, anchor)
+                        _ => true
+                      }
+                      if ready {
+                        m.returns := target
+                        let ok := copy_words(&mut h.mem, m.frame + 3 + perf.result.offset, value, site.argument.width)
+                      } else { stuck(&mut m, "invalid captured frame") }
+                    }
+                  }
+                }
+              }
+              None => {}
+            }
+          }
+        }
+        node := read(&h, node + 1)
+      }
+      if not(found) { stuck(&mut m, "unbound continuation") }
+    }
+  }
+}
+
+// A multi-shot resume duplicates only the delimited frame segment. The
+// compiler's site table supplies the owned values in each frame; copying the
+// frame header translates parent and return-destination addresses separately.
+struct FrameCopy { old: u64, fresh: u64, size: u64, bound: List(Local) }
+fn bound_at(sites: List(Site), pc: u64): Option(List(Local)) {
+  match sites { Nil => None, Cons(s, rest) => if s.pc == pc { Some(s.bound) } else { bound_at(rest, pc) } }
+}
+fn new_segment(h: &mut Heap, img: &Image, free: &mut Frames, old: u64, body: u64, pc: u64, anchor: u64): Option(List(FrameCopy)) ! {div, overflow} {
+  match body_at(&img, body) {
+    None => None
+    Some(b) => match bound_at(b.sites, pc - 4) {
+      None => None
+      Some(bound) => {
+        let meta := old + 3 + b.slots
+        let parent := read(&h, old)
+        let return_pc := read(&h, old + 1)
+        let caller := read(&h, meta)
+        let parents := if old == anchor { Some(Nil) } else if parent == 0 { None } else {
+          new_segment(&mut h, &img, &mut free, parent, caller, return_pc, anchor)
+        }
+        match parents {
+          None => None
+          Some(rest) => {
+            let dst := remap_address(rest, read(&h, old + 2))
+            let parent_copy := remap_address(rest, parent)
+            let fresh := push_frame(&mut h, &mut free, b.slots + 4, parent_copy, return_pc, dst)
+            let copied := copy_words(&mut h.mem, fresh + 3 + b.slots, meta, 4)
+            Some(Cons(FrameCopy { old: old, fresh: fresh, size: b.slots + 7, bound: bound }, rest))
+          }
+        }
+      }
+    }
+  }
+}
+fn remap_address(xs: List(FrameCopy), ptr: u64): u64 ! {overflow} {
+  match xs { Nil => ptr, Cons(x, more) => if ptr >= x.old && ptr - x.old < x.size { x.fresh + (ptr - x.old) } else { remap_address(more, ptr) } }
+}
+fn copy_live(h: &mut Heap, img: &Image, all: List(FrameCopy), f: FrameCopy, locals: List(Local)): Bool ! {div, overflow} {
+  match locals {
+    Nil => true
+    Cons(l, rest) => match find(&img.types, l.slot.ty) {
+      None => false
+      Some(d) => {
+        let src := f.old + 3 + l.slot.offset
+        let dst := f.fresh + 3 + l.slot.offset
+        let ok := match l.slot.ty {
+          NRef(_) | NRefMut(_) => {
+            let pointer := remap_address(all, read(&h, src))
+            write(&mut h, dst, pointer)
+            true
+          }
+          _ => clone_row(&mut h, &img.types, &d, src, dst)
+        }
+        ok && copy_live(&mut h, &img, all, f, rest)
+      }
+    }
+  }
+}
+fn fill_segment(h: &mut Heap, img: &Image, all: List(FrameCopy), xs: List(FrameCopy)): Bool ! {div, overflow} {
+  match xs {
+    Nil => true
+    Cons(f, rest) => copy_live(&mut h, &img, all, f, f.bound) && fill_segment(&mut h, &img, all, rest)
+  }
+}
+
+fn known_node(xs: List(u64 × u64), node: u64): Option(u64) {
+  match xs { Nil => None, Cons(x, more) => if x.fst == node { Some(x.snd) } else { known_node(more, node) } }
+}
+fn clone_scopes(h: &mut Heap, all: List(FrameCopy), known: &mut List(u64 × u64), node: u64): u64 ! {div, overflow} {
+  if node == 0 { 0 } else { match known_node(known, node) {
+    Some(n) => n
+    None => {
+      let old := read(&h, node + 3)
+      let frame := remap_address(all, old)
+      if frame == old { node } else {
+        let prev := read(&h, node)
+        let outer := read(&h, node + 1)
+        let next := clone_scopes(&mut h, all, &mut known, prev)
+        let scope := clone_scopes(&mut h, all, &mut known, outer)
+        let table := read(&h, node + 2)
+        let body := read(&h, node + 4)
+        let k := read(&h, node + 5)
+        let arm := read(&h, node + 6)
+        let delimiter := read(&h, node + 7)
+        let fresh := push_handler(&mut h, next, scope, table, frame, body, k, arm, delimiter)
+        *known := Cons(#(node, fresh), known)
+        fresh
+      }
+    }
+  } }
+}
+fn copy_continuation(h: &mut Heap, img: &Image, m: &mut Machine, anchor: u64): Bool ! {div, overflow} {
+  match new_segment(&mut h, &img, &mut m.free, m.frame, m.body, m.pc, anchor) {
+    None => false
+    Some(all) => if fill_segment(&mut h, &img, all, all) {
+      var scopes: List(u64 × u64) := Nil
+      m.handlers := clone_scopes(&mut h, all, &mut scopes, m.handlers)
+      m.scope := clone_scopes(&mut h, all, &mut scopes, m.scope)
+      m.frame := remap_address(all, m.frame)
+      true
+    } else { false }
+  }
+}
+
+fn unhandled(m: &mut Machine, id: u64): Unit {
+  if m.independent_depth == 0 { m.halt := Some(Performed(id)) } else { stuck(&mut m, "perform") }
+}
+fn same_invocation(h: &Heap, img: &Image, frame: u64, body: u64, owner: u64): Bool ! {div, overflow} {
+  if frame == owner { true } else if frame == 0 { false } else {
+    match body_at(&img, body) {
+      None => false
+      Some(b) => {
+        let meta := frame + 3 + b.slots
+        read(&h, meta + 1) == 0 && same_invocation(&h, &img, read(&h, frame), read(&h, meta), owner)
+      }
+    }
+  }
+}
+
+pub(open) struct ControlRoots { handlers: u64, scope: u64, returns: u64 }
+pub fn control_roots(m: &Machine): ControlRoots {
+  ControlRoots { handlers: m.handlers, scope: m.scope, returns: m.returns }
+}
+pub fn install_control(m: &mut Machine, roots: ControlRoots): Unit {
+  m.handlers := roots.handlers
+  m.scope := roots.scope
+  m.returns := roots.returns
+}
+
+// The host raises into the generation of the suspended frame. Numeric body
+// IDs in call frames already identify the two names needed for local unwind.
+pub fn body_name(img: &Image, body: u64): Option(Text) {
+  match Vec::get(&img.names, body) { Some(Some(i)) => Vec::get(&img.texts, i), _ => None }
+}
+fn unwind_raised(h: &mut Heap, img: &Image, m: &mut Machine, boundary: (Text, Text) -> Bool ! {div, overflow}): Result(Bool, Text) ! {div, overflow} {
+  var matched := false
+  var done := false
+  var valid := true
+  while not(done) && valid {
+    let frame := m.frame
+    let parent := read(&h, frame)
+    if parent == 0 { done := true } else { match body_at(&img, m.body) {
+      None => { valid := false }
+      Some(b) => {
+        let caller := read(&h, frame + 3 + b.slots)
+        // The entry function is invoked by the host and has no caller edge.
+        matched := read(&h, parent) != 0 && match #(body_name(&img, m.body), body_name(&img, caller)) {
+          #(Some(inside), Some(outside)) => boundary(inside, outside)
+          _ => false
+        }
+        if matched && not(n_ty_eq(b.result.ty, NUnit)) { valid := false } else {
+          while m.scope != 0 && read(&h, m.scope + 3) == frame {
+            m.handlers := read(&h, m.scope)
+            m.scope := read(&h, m.scope + 1)
+          }
+          finish_frame(&mut h, &img, &mut m, frame, frame, 0)
+          done := matched
+        }
+      }
+    } }
+  }
+  if valid { Ok(matched) } else { Err("abort boundary must return Unit") }
+}
+fn abort_name(img: &Image, name: Text): Option(u64) ! {div, overflow} {
+  var i: u64 := 0
+  var found: Option(u64) := None
+  while i < Vec::len(&img.declarations) && found == None {
+    match Vec::get(&img.declarations, i) {
+      Some(op) => if op.quantity == NQZero && image_name(&img, op.name) == name { found := Some(op.name) }
+      None => {}
+    }
+    i := i + 1
+  }
+  found
+}
+fn named_arm(arms: List(HandlerArm), name: u64): Option(HandlerArm) {
+  match arms { Nil => None, Cons(a, more) => if a.name == name { Some(a) } else { named_arm(more, name) } }
+}
+fn host_arm(h: &Heap, img: &Image, head: u64, name: u64): Option(HandlerArm) ! {overflow, div} {
+  var n := head
+  var arm: Option(HandlerArm) := None
+  while n != 0 && match arm { None => true, Some(_) => false } {
+    match Vec::get(&img.handlers, read(&h, n + 2)) { Some(t) => { arm := named_arm(t.arms, name) }, None => {} }
+    n := read(&h, n)
+  }
+  arm
+}
+fn slot_types(xs: List(Slot), ys: List(Slot)): Bool ! {div} {
+  match #(xs, ys) { #(Nil, Nil) => true, #(Cons(x, more), Cons(y, tail)) => n_ty_eq(x.ty, y.ty) && slot_types(more, tail), _ => false }
+}
+fn raised_body(img: &Image, arm: HandlerArm): Option(u64) ! {div, overflow} {
+  var i: u64 := 0
+  var id: Option(u64) := None
+  while i < Vec::len(&img.raises) && id == None {
+    match Vec::get(&img.raises, i) {
+      Some(b) => match body_at(&img, b) {
+        Some(info) => match Vec::get(&img.effects, fetch(&img, info.entry + 1)) {
+          Some(e) => if e.name == arm.name && slot_types(info.params, arm.params) { id := Some(b + 0) }
+          None => {}
+        }
+        None => {}
+      }
+      None => {}
+    }
+    i := i + 1
+  }
+  id
+}
+pub fn raise_operation(h: &mut Heap, img: &Image, m: &mut Machine, name: Text, write_args: (&mut Heap, &Types, u64, List(Slot)) -> Result(Unit, Text) ! {div, overflow, divzero}, boundary: (Text, Text) -> Bool ! {div, overflow}): Result(Bool, Text) ! {div, overflow, divzero} {
+  let arm := match abort_name(&img, name) { None => None, Some(symbol) => host_arm(&h, &img, m.handlers, symbol) }
+  m.halt := None
+  match arm {
+    None => unwind_raised(&mut h, &img, &mut m, boundary)
+    Some(a) => match raised_body(&img, a) {
+      None => Err("missing host raise body")
+      Some(id) => match body_at(&img, id) {
+        None => Err("missing host raise body")
+        Some(b) => {
+          let f := push_frame(&mut h, &mut m.free, b.slots + 4, 0, 0, 0)
+          match write_args(&mut h, &img.types, f + 3, b.params) {
+            Err(e) => Err(e)
+            Ok(_) => {
+              let op := fetch(&img, b.entry + 1)
+              m.body := id
+              m.frame := f
+              m.pc := b.entry + 4
+              let context := save_context(&mut h, &m, op)
+              let head := m.handlers
+              deliver_operation(&mut h, &img, &mut m, context, head, 0)
+              Ok(true)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn release_machine(h: &mut Heap, store: &mut Pool, img: &Image, m: &mut Machine): Bool ! {div, overflow} {
+  close_detached(&mut h, &mut store, &img, &mut m.continuations)
+}

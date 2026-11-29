@@ -1,0 +1,648 @@
+import std::builtin::macro
+
+// Shared syntax builders for the author-facing declaration macros.
+// A macro is usable only from a later file, so this file declares none.
+
+pub(open) struct AttrSpec { name: Text, omega: Bool }
+
+pub fn local_ident(name: Text, at: SynSpan): SynIdent {
+  SynIdent { declaration: None, name: name, ctx: SynCtx { scopes: Nil }, span: at }
+}
+
+pub fn bump(n: u64): u64 {
+  handle { n + 1 } with { overflow() => n }
+}
+
+fn find_byte(t: Text, b: u8, i: u64): Option(u64) ! {div} {
+  if i >= Text::len(t) {
+    None
+  } else {
+    match Text::byte(t, i) {
+      Some(x) => if x == b { Some(i) } else { find_byte(t, b, bump(i)) }
+      None => None
+    }
+  }
+}
+
+fn skip_space(t: Text, i: u64): u64 ! {div} {
+  if i >= Text::len(t) {
+    i
+  } else {
+    match Text::byte(t, i) {
+      Some(b) => if b == 32 { skip_space(t, bump(i)) } else { i }
+      None => i
+    }
+  }
+}
+
+fn trim_end(t: Text, i: u64): u64 ! {div} {
+  if i == 0 {
+    0
+  } else {
+    let prev := handle { i - 1 } with { overflow() => 0 }
+    match Text::byte(t, prev) {
+      Some(b) => if b == 32 { trim_end(t, prev) } else { i }
+      None => i
+    }
+  }
+}
+
+fn trim(t: Text): Text ! {div} {
+  let start := skip_space(t, 0)
+  let end := trim_end(t, Text::len(t))
+  if start >= end {
+    ""
+  } else {
+    match Text::slice(t, start, end) {
+      Some(s) => s
+      None => ""
+    }
+  }
+}
+
+fn is_start(b: u8): Bool {
+  (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn is_cont(b: u8): Bool {
+  is_start(b) || (b >= 48 && b <= 57)
+}
+
+fn ident_rest(t: Text, i: u64): Bool ! {div} {
+  if i >= Text::len(t) {
+    true
+  } else {
+    match Text::byte(t, i) {
+      Some(b) => if is_cont(b) { ident_rest(t, bump(i)) } else { false }
+      None => false
+    }
+  }
+}
+
+pub fn is_ident(t: Text): Bool ! {div} {
+  match Text::byte(t, 0) {
+    None => false
+    Some(b) => if is_start(b) { ident_rest(t, 1) } else { false }
+  }
+}
+
+pub fn parse_attr(e: SynExpr): AttrSpec ! {macro_error, div} {
+  match e {
+    ExText(t, at) => parse_text(t, at)
+    other => Syn::error(Syn::call_span(), "write the name as \"name\" or \"name, ω\"")
+  }
+}
+
+fn parse_text(t: Text, at: SynSpan): AttrSpec ! {macro_error, div} {
+  match find_byte(t, 44, 0) {
+    None => named(trim(t), false, at)
+    Some(i) => {
+      let name := match Text::slice(t, 0, i) {
+        Some(s) => trim(s)
+        None => ""
+      }
+      let rest := match Text::slice(t, bump(i), Text::len(t)) {
+        Some(s) => trim(s)
+        None => ""
+      }
+      if rest == "ω" || rest == "omega" {
+        named(name, true, at)
+      } else {
+        Syn::error(at, "the resume mark is ω or omega")
+      }
+    }
+  }
+}
+
+fn named(name: Text, omega: Bool, at: SynSpan): AttrSpec ! {macro_error, div} {
+  if is_ident(name) {
+    AttrSpec { name: name, omega: omega }
+  } else {
+    Syn::error(at, "the name must be an identifier")
+  }
+}
+
+pub fn count<T>(xs: List(T)): u64 ! {div} {
+  match xs {
+    Nil => 0
+    Cons(_, rest) => bump(count(rest))
+  }
+}
+
+pub fn types_of(ts: List(Option(SynExpr)), at: SynSpan): List(SynExpr) ! {macro_error, div} {
+  match ts {
+    Nil => Nil
+    Cons(t, rest) => match t {
+      Some(ty) => Cons(ty, types_of(rest, at))
+      None => Syn::error(at, "every parameter needs a type")
+    }
+  }
+}
+
+pub fn ctor_fields(ts: List(SynExpr)): List(Option(SynIdent) × SynExpr) ! {div} {
+  match ts {
+    Nil => Nil
+    Cons(t, rest) => Cons(#(None, t), ctor_fields(rest))
+  }
+}
+
+pub fn binders(n: u64, i: u64, at: SynSpan): List(SynPattern) ! {div} {
+  if i == n {
+    Nil
+  } else {
+    Cons(PtBind(local_ident(concat("p", Text::of_u64(i)), at), None), binders(n, bump(i), at))
+  }
+}
+
+pub fn vars_of(ps: List(SynPattern)): List(SynExpr) ! {div} {
+  match ps {
+    Nil => Nil
+    Cons(p, rest) => match p {
+      PtBind(id, _) => Cons(ExVar(id), vars_of(rest))
+      other => vars_of(rest)
+    }
+  }
+}
+
+pub fn execution_enum(
+  model: SynIdent,
+  fields: List(SynExpr),
+  result: SynExpr,
+  at: SynSpan
+): SynStmt ! {div} {
+  let en := Syn::decl_name(model, "Execution")
+  let execute := Syn::decl_name(model, "Execute")
+  let ret := Syn::decl_name(model, "Ret")
+  StEnum(SynData {
+    kind: None,
+    name: en,
+    generics: Nil,
+    ctors: Cons(
+      SynCtor { name: execute, fields: ctor_fields(fields) },
+      Cons(SynCtor { name: ret, fields: Cons(#(None, result), Nil) }, Nil)
+    ),
+    span: at,
+    unused_generics: Nil,
+  })
+}
+
+pub fn execution_match(
+  scrut: SynExpr,
+  model: SynIdent,
+  callee: SynIdent,
+  nparams: u64,
+  at: SynSpan
+): SynExpr ! {div} {
+  let execute := Syn::decl_name(model, "Execute")
+  let ret := Syn::decl_name(model, "Ret")
+  let bound := binders(nparams, 0, at)
+  let ret_name := local_ident("retv", at)
+  let exec_arm := SynArm {
+    pattern: PtCtor(execute, bound),
+    guard: None,
+    goal: None,
+    body: ExApp(ExVar(callee), vars_of(bound), at),
+  }
+  let ret_arm := SynArm {
+    pattern: PtCtor(ret, Cons(PtBind(ret_name, None), Nil)),
+    guard: None,
+    goal: None,
+    body: ExVar(ret_name),
+  }
+  ExMatch(scrut, None, Cons(exec_arm, Cons(ret_arm, Nil)), None, None, at)
+}
+
+pub fn require_result(f: SynFn): SynExpr ! {macro_error} {
+  match f.result {
+    Some(t) => t
+    None => Syn::error(f.span, "write the result type; Ret carries it")
+  }
+}
+
+pub fn require_params(f: SynFn): Unit ! {macro_error} {
+  match f.params {
+    Nil => Syn::error(f.span, "the declaration needs a parameter")
+    Cons(_, _) => #()
+  }
+}
+
+pub fn first_ident(xs: List(SynIdent), at: SynSpan, what: Text): SynIdent ! {macro_error} {
+  match xs {
+    Cons(x, _) => x
+    Nil => Syn::error(at, what)
+  }
+}
+
+pub fn first_type(xs: List(SynExpr), at: SynSpan): SynExpr ! {macro_error} {
+  match xs {
+    Cons(t, _) => t
+    Nil => Syn::error(at, "the declaration needs a parameter type")
+  }
+}
+
+pub fn first_borrow(xs: List(Option(Bool))): Option(Bool) {
+  match xs {
+    Cons(b, _) => b
+    Nil => None
+  }
+}
+
+pub fn only_stmt(xs: List(SynStmt), at: SynSpan): SynStmt ! {macro_error} {
+  match xs {
+    Cons(x, Nil) => x
+    other => Syn::error(at, "the quoted declaration was not one statement")
+  }
+}
+
+pub fn qual(model: SynIdent, path: Text): SynIdent {
+  Syn::decl_name(model, path)
+}
+
+pub fn call_qual(model: SynIdent, path: Text, arg: SynIdent, at: SynSpan): SynExpr {
+  ExApp(ExVar(qual(model, path)), Cons(ExVar(arg), Nil), at)
+}
+
+pub fn fn_shell(
+  name: SynIdent,
+  param: SynIdent,
+  borrowed: Option(Bool),
+  ty: SynExpr,
+  result: SynExpr,
+  body: SynExpr,
+  at: SynSpan
+): SynStmt {
+  StFn(SynFn {
+    name: name,
+    generics: Nil,
+    generic_types: Nil,
+    bounds: Nil,
+    params: Cons(param, Nil),
+    r#borrows: Cons(borrowed, Nil),
+    param_types: Cons(Some(ty), Nil),
+    result: Some(result),
+    effects: None,
+    where_: Nil,
+    body: body,
+    span: at,
+    unused: None,
+    unused_params: Nil,
+    unused_generics: Nil,
+  })
+}
+
+pub fn copy_fn(f: SynFn, name: SynIdent): SynStmt {
+  StFn(SynFn {
+    name: name,
+    generics: f.generics,
+    generic_types: f.generic_types,
+    bounds: f.bounds,
+    params: f.params,
+    r#borrows: f.r#borrows,
+    param_types: f.param_types,
+    result: f.result,
+    effects: f.effects,
+    where_: f.where_,
+    body: f.body,
+    span: f.span,
+    unused: f.unused,
+    unused_params: f.unused_params,
+    unused_generics: f.unused_generics,
+  })
+}
+
+// The same function with the row `{effect_name}` plus `rest`. A quoted row does not splice.
+pub fn with_row_of(target: SynStmt, effect_name: Text, rest: Option(List(SynRowEntry))): SynStmt {
+  match target {
+    StFn(f) => StFn(SynFn {
+      name: f.name,
+      generics: f.generics,
+      generic_types: f.generic_types,
+      bounds: f.bounds,
+      params: f.params,
+      r#borrows: f.r#borrows,
+      param_types: f.param_types,
+      result: f.result,
+      effects: Some(Cons(EffName(effect_name, None), match rest { None => Nil, Some(es) => es })),
+      where_: f.where_,
+      body: f.body,
+      span: f.span,
+      unused: f.unused,
+      unused_params: f.unused_params,
+      unused_generics: f.unused_generics,
+    })
+    _ => target
+  }
+}
+
+// `target` with the effect row `effects` (that of the function it wraps).
+pub fn with_effects(target: SynStmt, effects: Option(List(SynRowEntry))): SynStmt {
+  match target {
+    StFn(f) => StFn(SynFn {
+      name: f.name,
+      generics: f.generics,
+      generic_types: f.generic_types,
+      bounds: f.bounds,
+      params: f.params,
+      r#borrows: f.r#borrows,
+      param_types: f.param_types,
+      result: f.result,
+      effects: effects,
+      where_: f.where_,
+      body: f.body,
+      span: f.span,
+      unused: f.unused,
+      unused_params: f.unused_params,
+      unused_generics: f.unused_generics,
+    })
+    _ => target
+  }
+}
+
+// The last path segment of a row entry, such as `wait` from `api::src::world::wait`.
+fn row_name(t: Text): Text ! {div} { segment_from(t, 0, 0) }
+
+fn segment_from(t: Text, i: u64, start: u64): Text ! {div} {
+  if i >= Text::len(t) { match Text::slice(t, start, Text::len(t)) { Some(s) => s, None => t } } else {
+    match #(Text::byte(t, i), Text::byte(t, bump(i))) {
+      #(Some(58), Some(58)) => segment_from(t, bump(bump(i)), bump(bump(i)))
+      _ => segment_from(t, bump(i), start)
+    }
+  }
+}
+
+// `query_in_world(W, T)`, `sync_world(W)` and `send_to_world(W, T)` entries of an effect row, as the
+// world structs `W` (a world may appear more than once).
+fn read_worlds(row: List(SynRowEntry)): List(SynIdent) ! {macro_error, div} {
+  match row {
+    Nil => Nil
+    Cons(e, rest) => match e {
+      EffName(_, _) => read_worlds(rest)
+      EffApplied(full, args, _, _, _) => if row_name(full) == "query_in_world" || row_name(full) == "sync_world" || row_name(full) == "send_to_world" {
+        match args {
+          Cons(ExVar(w), _) => Cons(w, read_worlds(rest))
+          _ => Syn::error(Syn::call_span(), concat(row_name(full), " in the row names the world it reads by its struct (`Main` or a struct with `@world!`)"))
+        }
+      } else { read_worlds(rest) }
+    }
+  }
+}
+
+fn read_list(model: SynIdent, ws: List(SynIdent), at: SynSpan): SynExpr ! {div} {
+  match ws {
+    Nil => ExVar(Syn::decl_name(model, "Nil"))
+    Cons(w, rest) => {
+      let world_id := ExField(ExApp(ExVar(Syn::decl_name(w, concat(w.name, "::world"))), Nil, at), "id", at)
+      let read := ExRecord(Syn::decl_name(model, "WorldRead"), [#(world_id, "world"), #(ExText(w.name, at), "name")], at)
+      ExApp(ExVar(Syn::decl_name(model, "Cons")), [read, read_list(model, rest, at)], at)
+    }
+  }
+}
+
+// The `reads` of a registration: the worlds `f` reads with `query_in_world`,
+// `sync_world` or `send_to_world` (empty when its row names none). The
+// engine makes each one an edge of the world graph.
+pub fn world_reads(f: &SynFn): SynExpr ! {macro_error, div} {
+  read_list(f.name, match f.effects { None => Nil, Some(row) => read_worlds(row) }, f.span)
+}
+
+// `{fn}::{member}()` of `f`, of type `ty`, with the value `value`: the one
+// function `@system!` and `@trigger!` make. It takes the span and the
+// visibility of `f`.
+pub fn registration_fn(f: &SynFn, member: Text, ty: SynExpr, value: SynExpr): SynStmt {
+  let model := f.name
+  StFn(SynFn {
+    name: Syn::decl_name(model, concat(concat(model.name, "::"), member)),
+    generics: Nil,
+    generic_types: Nil,
+    bounds: Nil,
+    params: Nil,
+    r#borrows: Nil,
+    param_types: Nil,
+    result: Some(ty),
+    effects: Some(Nil),
+    where_: Nil,
+    body: value,
+    span: f.span,
+    unused: None,
+    unused_params: Nil,
+    unused_generics: Nil,
+  })
+}
+
+fn param_list(names: List(SynIdent), types: List(Option(SynExpr)), at: SynSpan): List(SynParam) {
+  match types {
+    Nil => Nil
+    Cons(t, rest) => Cons(SynParam { name: None, ty: match t { Some(ty) => ty, None => ExUnit(at) }, unused: None }, param_list(names, rest, at))
+  }
+}
+
+// The type of `f` as a value, with its row: `F` of a registration.
+pub fn fn_type(f: &SynFn): SynExpr {
+  let result := match f.result { Some(t) => t, None => ExVar(Syn::decl_name(f.name, "Unit")) }
+  ExPi(param_list(f.params, f.param_types, f.span), result, match f.effects { Some(row) => Some(row), None => Some(Nil) }, f.span)
+}
+
+// `f` named as a value at its declaration.
+pub fn fn_value(f: &SynFn): SynExpr { ExVar(Syn::decl_name(f.name, f.name.name)) }
+
+// `Some(x)` or `None`.
+pub fn optional(model: SynIdent, x: Option(SynExpr), at: SynSpan): SynExpr {
+  match x {
+    Some(e) => ExApp(ExVar(Syn::decl_name(model, "Some")), [e], at)
+    None => ExVar(Syn::decl_name(model, "None"))
+  }
+}
+
+// `@trigger!("name")` or `@trigger!("name, after_commit")` (declarations.md
+// 「trigger」): the second part says the trigger starts on its own, after the
+// execution that fired it has committed, instead of inheriting it.
+pub fn parse_trigger_attr(e: SynExpr): AttrSpec × Bool ! {macro_error, div} {
+  match e {
+    ExText(t, at) => match find_byte(t, 44, 0) {
+      None => #(named(trim(t), false, at), false)
+      Some(i) => {
+        let name := match Text::slice(t, 0, i) { Some(s) => trim(s), None => "" }
+        let rest := match Text::slice(t, bump(i), Text::len(t)) { Some(s) => trim(s), None => "" }
+        if rest == "after_commit" { #(named(name, false, at), true) } else {
+          Syn::error(at, "write the trigger as \"name\" or \"name, after_commit\"")
+        }
+      }
+    }
+    other => Syn::error(Syn::call_span(), "write the trigger as \"name\" or \"name, after_commit\"")
+  }
+}
+
+// `@component!("feature::name")`: the ID.
+pub fn parse_component_attr(e: SynExpr): AttrSpec ! {macro_error, div} {
+  match e {
+    ExText(t, at) => match find_byte(t, 44, 0) {
+      None => AttrSpec { name: trim(t), omega: false }
+      Some(_) => Syn::error(at, "write the component as \"feature::name\"")
+    }
+    other => Syn::error(Syn::call_span(), "write the component as \"feature::name\"")
+  }
+}
+
+// `#("name…", placement)`: the attribute text, and the `Placement` expression
+// of the namespaces the entry runs in (namespaces.md 「配置」). A bare
+// `"name…"` has no placement.
+pub fn split_placement(e: SynExpr): SynExpr × Option(SynExpr) {
+  match e {
+    ExRecord(_, Cons(#(name, "fst"), Cons(#(p, "snd"), Nil)), _) => #(name, Some(p))
+    _ => #(e, None)
+  }
+}
+
+fn row_names(row: List(SynRowEntry), name: Text): Bool ! {div} {
+  match row {
+    Nil => false
+    Cons(e, rest) => match e {
+      EffName(full, _) => row_name(full) == name || row_names(rest, name)
+      EffApplied(full, _, _, _, _) => row_name(full) == name || row_names(rest, name)
+    }
+  }
+}
+
+// Whether the effect row of `f` names `name`, with or without `^`.
+pub fn row_has(f: &SynFn, name: Text): Bool ! {div} {
+  match f.effects { None => false, Some(row) => row_names(row, name) }
+}
+
+fn placement_fn(f: &SynFn, name: Text, body: SynExpr): SynStmt {
+  let model := f.name
+  StFn(SynFn {
+    name: Syn::decl_name(model, name),
+    generics: Nil,
+    generic_types: Nil,
+    bounds: Nil,
+    params: Nil,
+    r#borrows: Nil,
+    param_types: Nil,
+    result: Some(ExVar(Syn::decl_name(model, "Placement"))),
+    effects: Some(Nil),
+    where_: Nil,
+    body: body,
+    span: f.span,
+    unused: None,
+    unused_params: Nil,
+    unused_generics: Nil,
+  })
+}
+
+fn primary_placement(f: &SynFn): SynExpr {
+  let model := f.name
+  let at := f.span
+  let primary := ExVar(Syn::decl_name(model, "NamespaceTarget::Primary"))
+  let one := ExApp(ExVar(Syn::decl_name(model, "Cons")), [primary, ExVar(Syn::decl_name(model, "Nil"))], at)
+  ExRecord(Syn::decl_name(model, "Placement"), [#(one, "namespaces")], at)
+}
+
+// The world `W` of a `^world(W)` entry of the row, if there is one.
+fn row_world(row: List(SynRowEntry)): Option(SynExpr) ! {div} {
+  match row {
+    Nil => None
+    Cons(e, rest) => match e {
+      EffApplied(full, args, _, _, _) => if row_name(full) == "world" {
+        match args { Cons(w, Nil) => Some(w), _ => row_world(rest) }
+      } else { row_world(rest) }
+      EffName(_, _) => row_world(rest)
+    }
+  }
+}
+
+fn world_of_fn(f: &SynFn): Option(SynExpr) ! {div} {
+  match f.effects { None => None, Some(row) => row_world(row) }
+}
+
+// `Placement { namespaces: [InWorld(W::world().id)] }`, with `Primary` too
+// when the row also names `^primary_only`.
+fn world_placement(f: &SynFn, w: SynExpr, primary: Bool): SynExpr ! {macro_error} {
+  let model := f.name
+  let at := f.span
+  let world_fn := match w {
+    ExVar(id) => Syn::decl_name(id, concat(id.name, "::world"))
+    _ => Syn::error(at, "write ^world(W) with the struct that carries @world! (or Main)")
+  }
+  let id := ExField(ExApp(ExVar(world_fn), Nil, at), "id", at)
+  let inside := ExApp(ExVar(Syn::decl_name(model, "NamespaceTarget::InWorld")), [id], at)
+  let nil := ExVar(Syn::decl_name(model, "Nil"))
+  let cons := ExVar(Syn::decl_name(model, "Cons"))
+  let tail := if primary { ExApp(cons, [ExVar(Syn::decl_name(model, "NamespaceTarget::Primary")), nil], at) } else { nil }
+  ExRecord(Syn::decl_name(model, "Placement"), [#(ExApp(cons, [inside, tail], at), "namespaces")], at)
+}
+
+// `thirsty_placement_<name>()` of an entry: the placement written in the
+// attribute; or from the row, `[Primary]` when it names `^primary_only`,
+// `[InWorld(W)]` when it names `^world(W)`, and `[InWorld(W), Primary]` with
+// both (namespaces.md 「配置」). An entry with none of these runs in every
+// active namespace of every world.
+pub fn placement_named(f: &SynFn, name: Text, given: Option(SynExpr)): List(SynStmt) ! {macro_error, div} {
+  match placement_of(f, given) {
+    Some(p) => [placement_fn(f, name, p)]
+    None => Nil
+  }
+}
+
+// The same placement as an expression, `None` for an entry that runs in every
+// active namespace of every world.
+pub fn placement_of(f: &SynFn, given: Option(SynExpr)): Option(SynExpr) ! {macro_error, div} {
+  let primary := row_has(f, "primary_only")
+  let world := world_of_fn(f)
+  match given {
+    Some(p) => if primary {
+      Syn::error(f.span, "an entry with primary_only in its row takes no placement in its attribute")
+    } else {
+      match world {
+        Some(_) => Syn::error(f.span, "an entry with ^world(W) in its row takes no placement in its attribute; its namespaces already name their world")
+        None => Some(p)
+      }
+    }
+    None => match world {
+      Some(w) => Some(world_placement(f, w, primary))
+      None => if primary { Some(primary_placement(f)) } else { None }
+    }
+  }
+}
+
+fn row_without(row: List(SynRowEntry), name: Text): List(SynRowEntry) ! {div} {
+  match row {
+    Nil => Nil
+    Cons(e, rest) => {
+      let named := match e { EffName(full, _) => row_name(full) == name, EffApplied(full, _, _, _, _) => row_name(full) == name }
+      if named { row_without(rest, name) } else { Cons(e, row_without(rest, name)) }
+    }
+  }
+}
+
+// `f` without the row entry `name` (`^primary_only`, once the macro has read it:
+// the functions an effect generates are called by content, whose rows do not name it).
+pub fn without_row_entry(f: SynFn, name: Text): SynFn ! {div} {
+  SynFn {
+    name: f.name, generics: f.generics, generic_types: f.generic_types, bounds: f.bounds,
+    params: f.params, r#borrows: f.r#borrows, param_types: f.param_types, result: f.result,
+    effects: match f.effects { None => None, Some(row) => Some(row_without(row, name)) },
+    where_: f.where_, body: f.body, span: f.span, unused: f.unused,
+    unused_params: f.unused_params, unused_generics: f.unused_generics,
+  }
+}
+
+// The marks of an attribute text `"name, mark, …"` that are among `marks`
+// (such as `always` and `while_paused` of `@system!`), and the text without
+// them: the name and the other parts, joined again by ", ".
+pub fn attr_marks(t: Text, marks: List(Text)): Text × List(Text) ! {div} {
+  match find_byte(t, 44, 0) {
+    None => if is_mark(trim(t), marks) { #("", [trim(t)]) } else { #(trim(t), Nil) }
+    Some(i) => {
+      let head := match Text::slice(t, 0, i) { Some(s) => trim(s), None => "" }
+      let rest := match Text::slice(t, bump(i), Text::len(t)) { Some(s) => s, None => "" }
+      let tail := attr_marks(rest, marks)
+      if is_mark(head, marks) { #(tail.fst, Cons(head, tail.snd)) } else if tail.fst == "" { #(head, tail.snd) } else {
+        #(concat(concat(head, ", "), tail.fst), tail.snd)
+      }
+    }
+  }
+}
+
+fn is_mark(p: Text, marks: List(Text)): Bool {
+  match marks { Nil => false, Cons(m, rest) => m == p || is_mark(p, rest) }
+}

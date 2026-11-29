@@ -1,0 +1,23 @@
+// Counts ticks twice: in this system's own State and in the world's
+// WorldState. Nothing else reads them; they show both cells at work.
+// Its gate is any entity with a Position, which every cell of the field has.
+
+import macros::system { system }
+import api::world { Entity, query, state_get, state_set, world_state_get, world_state_set }
+import world::position { Position }
+
+pub(open) struct Runs { count: i64 }
+
+pub(open) struct Ticks { count: i64 }
+
+pub(open) struct Placed { entity: Entity, position: &Position }
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {
+  ^query(Placed), state_get(Runs), state_set(Runs), world_state_get(Ticks), world_state_set(Ticks), overflow,
+} {
+  let mine := perform state_get(Runs { count: 0 })
+  perform state_set(Runs { count: mine.count + 1 })
+  let all := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: all.count + 1 })
+}

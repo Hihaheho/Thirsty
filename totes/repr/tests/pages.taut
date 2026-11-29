@@ -1,0 +1,21 @@
+import "../src/pages.taut" { heap, allocate, rewind, mark, Span, Owner, owner, take_pages }
+
+perform test("a nested run returns two pages without moving the store", () => {
+  let ok := handle {
+    var h := heap(true)
+    let root := mark(&h)
+    let first := allocate(&mut h, 4095)
+    let inner := mark(&h)
+    let store := take_pages(&mut h, 1, StorePage)
+    let large := allocate(&mut h, 4097)
+    let peak := h.used
+    rewind(&mut h, inner)
+    let again := allocate(&mut h, 4097)
+    rewind(&mut h, root)
+    match owner(&h, (store.first + 1) * 4096) {
+      Some(StorePage) => first == 4096 && large == again && peak == 3 && h.used == 0
+      _ => false
+    }
+  } with { overflow() => false }
+  expect(ok, "nested checkpoint and stable addresses")
+})

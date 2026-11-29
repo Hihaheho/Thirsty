@@ -1,0 +1,159 @@
+import std::builtin::macro
+import std::base
+import api::entries { SystemRegistration }
+import "common.taut" { AttrSpec, attr_marks, bump, fn_type, fn_value, optional, parse_attr, placement_of, registration_fn, split_placement, world_reads }
+
+// `@system!` on a function of no parameters registers it as a system of the
+// tote's package (eure.md 「content」). The engine compiles each MOD member with
+// `--export '<tote>::*'` and reads the entries from the exports by their type:
+//
+//   @system!("count") => fn tick_count::system
+//   pub fn tick_count(): Unit ! {query(Clocks), update(Clock)} { ... }
+//
+// `{fn}::system()` is the `SystemRegistration` (`api::entries`): the name, the
+// function itself (`run`), what decides where it starts (`runs`, from
+// `row_facts`, and the queries the registration performs in `starts`), the
+// worlds its row reads with `query_in_world`, `sync_world` or
+// `send_to_world` (`reads`), and where it runs (`placement`), when the
+// attribute is `#("name", placement)` (a `Placement` expression) or the row
+// names `^primary_only` or `^world(W)` (namespaces.md 「配置」).
+//
+// Tauto requires the attribute to list every name the macro makes, so the
+// `=>` list is the only place an author writes it. The function must be
+// `pub`: the generated function takes its visibility, and only `pub`
+// functions are exported.
+
+// Where a standing system starts (namespaces.md 「配置」). `runs` lists
+// the facts the engine decides it from that the compiled code does not show,
+// one text each:
+//   "s:T"          a `world_state_get(T)` entry of the row
+//   "always"       the attribute says `always`: it starts in every world and
+//                  active namespace
+// The `query(T)` and `query_across(T)` entries of the row are no facts: the
+// registration performs each of them in a closure it never calls (`starts`
+// below), so the compiled package has, for each, the operation with its
+// concrete row type, however the row names it (a struct, a record written in
+// place or a `def`), and the engine reads the queries from there
+// (src/starts.taut). A `^` on an entry makes no difference: it only tells
+// Tauto that the body does not perform that entry. Every other entry says
+// nothing about where the system starts.
+fn row_facts(row: List(SynRowEntry)): List(Text) ! {macro_error, div} {
+  match row {
+    Nil => Nil
+    Cons(e, rest) => {
+      let tail := row_facts(rest)
+      match e {
+        EffName(_, _) => tail
+        EffApplied(full, args, _, _, _) => if last_segment(full, 0, 0) == "world_state_get" {
+          match args {
+            Cons(ExVar(t), _) => Cons(concat("s:", last_segment(t.name, 0, 0)), tail)
+            _ => Syn::error(Syn::call_span(), "world_state_get in the row of a system names its WorldState struct")
+          }
+        } else { tail }
+      }
+    }
+  }
+}
+
+// `let ^rows := perform query(<T: T>)` for each `query(T)` and
+// `query_across(T)` entry of the row, the type arguments as the row writes
+// them.
+fn start_performs(model: SynIdent, row: List(SynRowEntry), at: SynSpan): List(SynStmt) ! {div} {
+  match row {
+    Nil => Nil
+    Cons(e, rest) => {
+      let tail := start_performs(model, rest, at)
+      match e {
+        EffName(_, _) => tail
+        EffApplied(full, args, every, _, _) => {
+          let n := last_segment(full, 0, 0)
+          let applied := match args { Nil => false, _ => true }
+          if (n == "query" || n == "query_across") && not(every) && applied {
+            Cons(StLet(Syn::decl_name(model, "rows"), None, ExPerform(Syn::decl_name(model, full), [implicit_t(model, args, at)], at), false, false, Some(at), at), tail)
+          } else { tail }
+        }
+      }
+    }
+  }
+}
+
+// `<T: X>` of the first type argument (the row's effects name it `T`).
+fn implicit_t(model: SynIdent, args: List(SynExpr), at: SynSpan): SynExpr {
+  match args { Cons(t, _) => ExRecord(Syn::decl_name(model, "@implicits"), [#(t, "T")], at), Nil => ExUnit(at) }
+}
+
+// `{ let ^starts := () => { … }; value }`: the closure is never called; it is
+// there for its performs (`row_facts`).
+fn with_starts(f: &SynFn, value: SynExpr): SynExpr ! {div} {
+  let at := f.span
+  match start_performs(f.name, match f.effects { None => Nil, Some(row) => row }, at) {
+    Nil => value
+    performs => {
+      let probe := ExLam(Nil, ExBlock(List::append(performs, [StExpr(ExUnit(at))]), at), at)
+      ExBlock([StLet(Syn::decl_name(f.name, "starts"), None, probe, false, false, Some(at), at), StExpr(value)], at)
+    }
+  }
+}
+
+fn text_list(model: SynIdent, xs: List(Text), at: SynSpan): SynExpr ! {div} {
+  match xs {
+    Nil => ExVar(Syn::decl_name(model, "Nil"))
+    Cons(x, rest) => ExApp(ExVar(Syn::decl_name(model, "Cons")), [ExText(x, at), text_list(model, rest, at)], at)
+  }
+}
+
+fn runs_of(f: &SynFn, gate: List(Text)): SynExpr ! {macro_error, div} {
+  text_list(f.name, List::append(gate, match f.effects { None => Nil, Some(row) => row_facts(row) }), f.span)
+}
+
+
+// `wait` from `api::src::world::wait`: a row may name an effect by its path.
+pub fn last_segment(t: Text, i: u64, start: u64): Text ! {div} {
+  if i >= Text::len(t) { match Text::slice(t, start, Text::len(t)) { Some(s) => s, None => t } } else {
+    match #(Text::byte(t, i), Text::byte(t, bump(i))) {
+      #(Some(58), Some(58)) => last_segment(t, bump(bump(i)), bump(bump(i)))
+      _ => last_segment(t, bump(i), start)
+    }
+  }
+}
+
+// `@system!("name")`, with the marks `always` and `while_paused` after a
+// comma in any order (`"name, always, while_paused"`): `always` starts the
+// system in every world and active namespace, whatever its row says;
+// `while_paused` lets it run while its world is paused (worlds.md
+// 「paused な world」). Each mark is a fact of `runs`.
+pub fn standing_attr(e: SynExpr): AttrSpec × List(Text) ! {macro_error, div} {
+  match e {
+    ExText(t, at) => {
+      let marked := attr_marks(t, ["always", "while_paused"])
+      #(parse_attr(ExText(marked.fst, at)), marked.snd)
+    }
+    other => #(parse_attr(other), Nil)
+  }
+}
+
+pub macro fn system(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  match s {
+    StFn(f) => match f.params {
+      Nil => {
+        let parts := split_placement(e)
+        let attr := standing_attr(parts.fst)
+        let name := attr.fst.name
+        if name == "" { Syn::error(f.span, "the system needs a name") } else {
+          let at := f.span
+          let reg := Syn::global("SystemRegistration")
+          let value := ExRecord(reg, [
+            #(ExText(name, at), "name"),
+            #(fn_value(&f), "run"),
+            #(runs_of(&f, attr.snd), "runs"),
+            #(world_reads(&f), "reads"),
+            #(optional(f.name, placement_of(&f, parts.snd), at), "placement"),
+          ], at)
+          [registration_fn(&f, "system", ExApp(ExVar(reg), [fn_type(&f)], at), with_starts(&f, value))]
+        }
+      }
+      Cons(_, _) => Syn::error(f.span, "a system takes no parameters")
+    }
+    other => Syn::error(Syn::call_span(), "system! goes on a fn")
+  }
+}

@@ -1,0 +1,71 @@
+import flock::components { Neighborhood, Position, Velocity }
+import api::entity_spec {
+  Declaration, EntitySpec, TemplateSpec, UpdatePolicy, TemplateRef, init,
+}
+import macros::entity { entity, entity_template }
+
+@entity_template!("flock::boid") => fn boid::template, fn boid::registration
+pub fn boid(): TemplateSpec {
+  TemplateSpec {
+    inherits: Nil,
+    components: [
+      init(Neighborhood { count: 0, sum_x: 0, sum_y: 0, sum_vx: 0, sum_vy: 0, apart_x: 0, apart_y: 0 })
+    ],
+  }
+}
+
+@entity!("flock::lead") => fn lead::registration
+pub fn lead(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: [boid::template()],
+      components: [
+        init(Position { x: 0, y: 0 }),
+        init(Velocity { x: 20, y: 0 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("flock::left") => fn left::registration
+pub fn left(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: [boid::template()],
+      components: [
+        init(Position { x: 200, y: 200 }),
+        init(Velocity { x: 0, y: 20 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("flock::right") => fn right::registration
+pub fn right(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: [boid::template()],
+      components: [
+        init(Position { x: 300, y: -100 }),
+        init(Velocity { x: 20, y: 0 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("flock::tail") => fn tail::registration
+pub fn tail(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: [boid::template()],
+      components: [
+        init(Position { x: 100, y: -300 }),
+        init(Velocity { x: 0, y: -20 })
+      ],
+    },
+    update: KeepDirty,
+  }
+}

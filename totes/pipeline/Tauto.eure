@@ -1,0 +1,13 @@
+package {
+  name = "pipeline"
+  version = "0.1.0"
+}
+
+dependencies {
+  repr { path = "../repr" }
+  wgpu {
+    git = "https://github.com/tauto-lang/draw.git"
+    ref = "refs/heads/main"
+    dir = "totes/wgpu"
+  }
+}

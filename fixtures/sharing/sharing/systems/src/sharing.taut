@@ -1,0 +1,119 @@
+// Systems for sharing one execution between namespaces (namespaces.md
+// 「namespace 間での実行の共有」). Each runs in both namespaces but `nudge`,
+// which runs in sharing::b only and so makes b's `Vel` its own.
+// - count (always): counts the ticks in WorldState Ticks.
+// - age: every `Age` grows by one; it reads and writes only `Age`.
+// - step: every mover moves by its `Vel`; it reads `Pos` and `Vel`, writes `Pos`.
+// - whoami: keeps the slot of its namespace (it reads `entity.namespace`).
+// - census: counts the movers of every active namespace (`query_across`).
+// - sleepy (always): keeps Ticks across `wait(2)`.
+// - bomb (always): overflows at the sixth tick, which stops the engine.
+// - nudge (sharing::b only): every `Vel` grows by one.
+import macros::system { system }
+import macros::world { namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Placement, System, named, query, query_across, update, wait, world_state_get, world_state_set }
+import api::worlds { Main, NamespaceDeclaration, namespace_registration }
+
+@namespace!(#(Main::world, "sharing::a", primary)) => fn A::namespace
+pub struct A {}
+
+@namespace!(#(Main::world, "sharing::b")) => fn B::namespace
+pub struct B {}
+
+@component!("sharing::pos") => instance Component
+pub(open) struct Pos { x: i64 }
+@component!("sharing::vel") => instance Component
+pub(open) struct Vel { v: i64 }
+@component!("sharing::age") => instance Component
+pub(open) struct Age { years: i64 }
+
+pub(open) struct Ticks { count: i64 }
+pub(open) struct Where { slot: i64 }
+pub(open) struct Census { movers: i64 }
+pub(open) struct Naps { started: i64, woke: i64 }
+
+pub(open) struct Movers { entity: Entity, pos: &Pos, vel: &Vel }
+pub(open) struct Aged { entity: Entity, age: &Age }
+
+fn each_aged(xs: List(Aged), f: (Aged) -> Unit ! {update(Age), System}): Unit ! {update(Age), System} {
+  match xs { Nil => #(), Cons(x, rest) => { f(x); each_aged(rest, f) } }
+}
+fn each_pos(xs: List(Movers), f: (Movers) -> Unit ! {update(Pos), System}): Unit ! {update(Pos), System} {
+  match xs { Nil => #(), Cons(x, rest) => { f(x); each_pos(rest, f) } }
+}
+fn each_vel(xs: List(Movers), f: (Movers) -> Unit ! {update(Vel), System}): Unit ! {update(Vel), System} {
+  match xs { Nil => #(), Cons(x, rest) => { f(x); each_vel(rest, f) } }
+}
+
+@system!("count, always") => fn count::system
+pub fn count(): Unit ! {world_state_get(Ticks), world_state_set(Ticks), overflow} {
+  perform world_state_set(Ticks { count: perform world_state_get(Ticks { count: 0 }).count + 1 })
+}
+
+@system!("age") => fn age::system
+pub fn age(): Unit ! {query(Aged), update(Age), System} {
+  let rows := perform query(<T: Aged>)
+  each_aged(rows.iter(), (a: Aged) => { perform update(a.entity, Age { years: a.age.years + 1 }) })
+}
+
+@system!("step") => fn step::system
+pub fn step(): Unit ! {query(Movers), update(Pos), System} {
+  let rows := perform query(<T: Movers>)
+  each_pos(rows.iter(), (m: Movers) => { perform update(m.entity, Pos { x: m.pos.x + m.vel.v }) })
+}
+
+@system!("whoami") => fn whoami::system
+pub fn whoami(): Unit ! {query(Movers), world_state_set(Where)} {
+  let rows := perform query(<T: Movers>)
+  match rows.iter() {
+    Nil => {}
+    Cons(m, _) => perform world_state_set(Where { slot: m.entity.namespace.slot })
+  }
+}
+
+fn size(xs: List(Movers)): i64 ! {overflow} { match xs { Nil => 0, Cons(_, rest) => 1 + size(rest) } }
+
+@system!("census") => fn census::system
+pub fn census(): Unit ! {query_across(Movers), world_state_set(Census), overflow} {
+  let rows := perform query_across(<T: Movers>)
+  perform world_state_set(Census { movers: size(rows.iter()) })
+}
+
+@system!("sleepy, always") => fn sleepy::system
+pub fn sleepy(): Unit ! {world_state_get(Ticks), world_state_set(Naps), wait} {
+  let before := perform world_state_get(Ticks { count: 0 })
+  perform wait(2)
+  let after := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Naps { started: before.count, woke: after.count })
+}
+
+@system!("bomb, always") => fn bomb::system
+pub fn bomb(): Unit ! {world_state_get(Ticks), overflow} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  if t.count >= 6 {
+    let big: i64 := 9223372036854775807
+    let boom := big + t.count
+  }
+}
+
+@system!(#("nudge", Placement { namespaces: [named(B::namespace())] })) => fn nudge::system
+pub fn nudge(): Unit ! {query(Movers), update(Vel), System} {
+  let rows := perform query(<T: Movers>)
+  each_vel(rows.iter(), (m: Movers) => { perform update(m.entity, Vel { v: m.vel.v + 1 }) })
+}
+
+@entity!("sharing::first") => fn first::registration
+pub fn first(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Pos { x: 0 }), init(Vel { v: 1 }), init(Age { years: 0 })] }, update: KeepDirty }
+}
+@entity!("sharing::second") => fn second::registration
+pub fn second(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Pos { x: 10 }), init(Vel { v: 2 }), init(Age { years: 5 })] }, update: KeepDirty }
+}
+@entity!("sharing::elder") => fn elder::registration
+pub fn elder(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Age { years: 70 })] }, update: KeepDirty }
+}

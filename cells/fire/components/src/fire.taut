@@ -1,0 +1,20 @@
+// The mark and the flame. Wood does not import this tote: the fire MOD
+// marks wood itself (fire/systems `burn`: new wood gets Flammable and a
+// Health of its own).
+
+import macros::component { component }
+
+@component!("fire::flammable") => instance Component
+pub(open) enum Flammable {
+  Dry,
+}
+
+@component!("fire::burning") => instance Component
+pub(open) enum Burning {
+  Flame,
+}
+
+// The request to light a fire: the view sends it to main when the player
+// presses F (cells/view), and `burn` lights one random dry wood cell on
+// main's next tick. Not a component; it travels through main's input queue.
+pub(open) struct Ignite { key: Text }

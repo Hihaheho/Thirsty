@@ -1,0 +1,274 @@
+import std::base
+import std::text_ops
+import std::list
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, word_at, words_list }
+import "../src/chunk.taut" { Row }
+import "../src/world.taut" { World, Savepoint, Kept, world_with_pool, world_sharing, bind_type, bind_state, catalog, branch, set_primary, set_active, primary_namespace, version_of, meta, savepoint, rollback }
+import "../src/txn.taut" { Transaction, TypedValue, Mutation, StateValue, begin, abort, txn_spawn, txn_insert, txn_update, txn_remove, txn_despawn, read_component, read_cell, cell_set, bump_tick, set_tick, tick_of, read_tick }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/query.taut" { Hit, FieldValue, Filter, Clause, Found, snapshot, hits_in, txn_query, txn_find, txn_query_across }
+import "../src/export.taut" { Saved, SavedState, rev_export, states_export }
+import "../src/sync.taut" { sync_from_primary }
+import "../src/audit.taut" { audit_world }
+import "random_ops.taut" { LV, Op, line, n, lv_text, lv_type, text_blob, letter, pool, filter_count, slot_of, world_of }
+
+// The store2 side of the random test: two worlds that share their type
+// numbering, two transaction slots per world, one savepoint per world.
+pub(open) struct Slot { open: Bool, tx: Transaction }
+// The worlds and what holds versions of them (transactions, savepoints) sit
+// in two structs, so a commit (the world taking a version the transaction
+// holds) does not make the world hold itself.
+pub(open) struct NewSide { w0: World, w1: World }
+pub(open) struct NewTx { t00: Slot, t01: Slot, t10: Slot, t11: Slot, sp0: Option(Savepoint), sp1: Option(Savepoint) }
+fn key(id: Text): TypeKey { TypeKey { id: id, version: 1 } }
+fn bound(w: &mut World): Bool ! {div, overflow} {
+  let a := bind_type(&mut w, key("num"), Layout { words: 1, boxed: false })
+  let b := bind_type(&mut w, key("pair"), Layout { words: 2, boxed: false })
+  let c := bind_type(&mut w, key("text"), Layout { words: 1, boxed: true })
+  let d := bind_type(&mut w, key("buff"), Layout { words: 2, boxed: true })
+  let s0 := bind_state(&mut w, "", 0)
+  let s1 := bind_state(&mut w, "sys", 2)
+  a == Ok(0) && b == Ok(1) && c == Ok(2) && d == Ok(3) && s0 == Some(0) && s1 == Some(1)
+}
+pub fn new_side(): Option(NewSide) ! {div, overflow} {
+  match world_with_pool(pool(), 0) {
+    None => None
+    Some(w) => {
+      var w0 := w
+      if not(bound(&mut w0)) { None } else {
+        match world_sharing(pool(), 0, &w0, 1) {
+          None => None
+          Some(x) => Some(NewSide { w0: w0, w1: x })
+        }
+      }
+    }
+  }
+}
+
+pub fn value_of_lv(v: &LV): Value ! {div, overflow} {
+  match v {
+    Num(x) => value_of([x], Nil)
+    Pair(a, b) => value_of([a, b], Nil)
+    Str(s) => value_of([0], text_blob(&s))
+    Buff(a, s) => value_of([a, 0], text_blob(&s))
+  }
+}
+fn blob_text(blob: &Vec(u64), at: u64): Text ! {div, overflow} {
+  let len := word_at(&blob, at)
+  var out: List(Text) := Nil
+  var i := len
+  while i > 0 { i := i - 1; out := Cons(letter(word_at(&blob, at + 1 + i)), out) }
+  Text::join("", out)
+}
+// The logical value a stored `Value` of world type `ty` holds.
+pub fn value_text(ty: u64, v: &Value): Text ! {div, overflow} {
+  let w0 := word_at(&v.words, 0)
+  let lv := if ty == 0 { Num(w0) } else if ty == 1 { Pair(w0, word_at(&v.words, 1)) } else if ty == 2 { Str(blob_text(&v.blob, w0)) } else { Buff(w0, blob_text(&v.blob, word_at(&v.words, 1))) }
+  let shape := if ty < 2 && Vec::len(&v.blob) != 0 { "!blob" } else { "" }
+  Text::join("", [lv_text(&lv), shape])
+}
+fn row_text(ty: u64, r: &Row): Text ! {div, overflow} { Text::join("", [line("v", [r.version]), ":", value_text(ty, &r.value)]) }
+
+pub fn filter_of(f: u64): Filter {
+  Filter { clauses: if f == 0 { [Required(0)] } else if f == 1 { [Required(2), Without(1)] } else if f == 2 { [Required(1), Optional(3)] } else if f == 3 { [Optional(2), With(0)] } else if f == 4 { [Has(3), Required(0), Optional(1)] } else { [Required(3), Required(2)] } }
+}
+fn fields_text(cs: List(Clause), fs: List(FieldValue)): Text ! {div, overflow} {
+  match cs {
+    Nil => match fs { Nil => "", _ => "!extra" }
+    Cons(c, crest) => match c {
+      Without(_) => fields_text(crest, fs)
+      _ => match fs {
+        Nil => "!short"
+        Cons(f, frest) => {
+          let t := match c { Required(x) | Optional(x) | With(x) | Has(x) => x, _ => 99 }
+          let here := match f {
+            RequiredValue(r) => row_text(t, &r)
+            OptionalValue(None) => "-"
+            OptionalValue(Some(r)) => Text::join("", ["?", row_text(t, &r)])
+            WithMark => "w"
+            HasMark(b) => if b { "h1" } else { "h0" }
+            WithAnyMark(x) => line("any", [x])
+          }
+          Text::join(",", [here, fields_text(crest, frest)])
+        }
+      }
+    }
+  }
+}
+fn hit_text(f: u64, h: &Hit): Text ! {div, overflow} { Text::join("", [line("E", [h.entity.namespace, h.entity.id]), "[", fields_text(filter_of(f).clauses, h.fields), "]"]) }
+fn hits_text(f: u64, xs: List(Hit)): Text ! {div, overflow} {
+  var out: List(Text) := Nil
+  var ys := xs
+  var more := true
+  while more { match ys { Nil => { more := false }, Cons(h, rest) => { out := Cons(";", Cons(hit_text(f, &h), out)); ys := rest } } }
+  Text::join("", List::reverse(out))
+}
+fn events_text(xs: List(Mutation)): Text ! {div, overflow} {
+  var out: List(Text) := Nil
+  var ys := xs
+  var more := true
+  while more { match ys { Nil => { more := false }, Cons(x, rest) => {
+      let v := match x {
+        Spawned(id) => line("S", [id]), Despawned(id) => line("D", [id]), Added(id, t) => line("A", [id, t])
+        Removed(id, t, c) => Text::join("", [line("R", [id, t]), "=", value_text(t, &c)])
+        Updated(id, t, k, c) => Text::join("", [line("U", [id, t, k]), "=", value_text(t, &c)])
+      }
+      out := Cons(";", Cons(v, out)); ys := rest
+  } } }
+  Text::join("", List::reverse(out))
+}
+fn unit_text(r: Result(Unit, Text)): Text { match r { Ok(_) => "ok", Err(e) => e } }
+fn state_type(k: u64): u64 { if k == 0 { 0 } else { 2 } }
+
+fn commit_text(w: &mut World, tx: &mut Transaction): Text ! {div, overflow} {
+  match commit(&mut w, &mut tx) {
+    Err(e) => Text::join("", ["error ", e])
+    Ok(Conflict) => "conflict"
+    Ok(Published(num, log)) => Text::join("", [line("published", [num]), " ", events_text(log)])
+  }
+}
+// One operation on an open transaction (or `Begin` on a closed slot).
+fn on_slot(w: &mut World, slot: &mut Slot, op: &Op): Text ! {div, overflow} {
+  match op {
+    Begin(_, _, ns) => if slot.open { "already open" } else { match begin(&w, ns) { None => "no transaction", Some(t) => { slot.tx := t; slot.open := true; "begun" } } }
+    _ => if not(slot.open) { "closed" } else {
+      match op {
+        Spawn(_, _) => match txn_spawn(&mut w, &mut slot.tx) { Err(e) => e, Ok(id) => line("id", [id]) }
+        Insert(_, _, id, v) => unit_text(txn_insert(&catalog(&w), &mut slot.tx, id, TypedValue { ty: lv_type(&v), value: value_of_lv(&v) }))
+        Update(_, _, id, v) => unit_text(txn_update(&catalog(&w), &mut slot.tx, id, TypedValue { ty: lv_type(&v), value: value_of_lv(&v) }))
+        Remove(_, _, id, t) => unit_text(txn_remove(&catalog(&w), &mut slot.tx, id, t))
+        Despawn(_, _, id) => unit_text(txn_despawn(&catalog(&w), &mut slot.tx, id))
+        StateSet(_, _, k, v) => match cell_set(&catalog(&w), &mut slot.tx, k, TypedValue { ty: lv_type(&v), value: value_of_lv(&v) }) { Err(e) => e, Ok(x) => line("set", [x.version]) }
+        StateRead(_, _, k) => match read_cell(&mut slot.tx, k) { None => "none", Some(x) => Text::join("", [line("v", [x.version]), ":", value_text(state_type(k), &x.value)]) }
+        Bump(_, _) => { bump_tick(&mut slot.tx); line("tick", [U64::of_i64(tick_of(&slot.tx))]) }
+        TickRead(_, _) => line("tick", [U64::of_i64(read_tick(&mut slot.tx))])
+        SetTick(_, _, t) => { set_tick(&mut slot.tx, I64::of_u64(t)); line("tick", [U64::of_i64(tick_of(&slot.tx))]) }
+        Read(_, _, id, t) => match read_component(&catalog(&w), &mut slot.tx, id, t) { Err(e) => e, Ok(None) => "none", Ok(Some(r)) => row_text(t, &r) }
+        Query(_, _, f) => match txn_query(&catalog(&w), &mut slot.tx, filter_of(f)) { Err(e) => e, Ok(xs) => hits_text(f, xs) }
+        Find(_, _, id, f) => match txn_find(&catalog(&w), &mut slot.tx, filter_of(f), id) { Err(e) => e, Ok(Missing) => "missing", Ok(Unmatched) => "unmatched", Ok(Matched(h)) => hit_text(f, &h) }
+        Across(_, _, f) => match txn_query_across(&w, &mut slot.tx, filter_of(f)) { Err(e) => e, Ok(xs) => hits_text(f, xs) }
+        Commit(_, _) => { slot.open := false; commit_text(&mut w, &mut slot.tx) }
+        Abort(_, _) => { abort(&mut slot.tx); slot.open := false; "aborted" }
+        _ => "not a transaction operation"
+      }
+    }
+  }
+}
+// After a namespace of `w` was replaced: the open transactions on it are
+// committed at once (they must conflict).
+fn close_on(w: &mut World, slot: &mut Slot, ns: u64, all: Bool): Text ! {div, overflow} {
+  if slot.open && (all || slot.tx.namespace == ns) { slot.open := false; commit_text(&mut w, &mut slot.tx) } else { "" }
+}
+fn world_op(w: &mut World, other: &World, a: &mut Slot, b: &mut Slot, sp: &mut Option(Savepoint), op: &Op): Text ! {div, overflow} {
+  match op {
+    Branch(_, t, s) => { let r := unit_text(branch(&mut w, t, s)); Text::join(" ", [r, close_on(&mut w, &mut a, t, false), close_on(&mut w, &mut b, t, false)]) }
+    Sync(_) => { let r := unit_text(sync_from_primary(&mut w, &other)); Text::join(" ", [r, close_on(&mut w, &mut a, 0, true), close_on(&mut w, &mut b, 0, true)]) }
+    Save(_) => { *sp := Some(savepoint(&w)); "saved" }
+    Rollback(_) => match sp {
+      None => "no savepoint"
+      Some(p) => { let r := unit_text(rollback(&mut w, &p)); *sp := None; Text::join(" ", [r, close_on(&mut w, &mut a, 0, true), close_on(&mut w, &mut b, 0, true)]) }
+    }
+    Primary(_, ns) => unit_text(set_primary(&mut w, ns))
+    Active(_, ns, on) => unit_text(set_active(&mut w, ns, on))
+    _ => "not a world operation"
+  }
+}
+pub fn new_do(s: &mut NewSide, x: &mut NewTx, op: &Op): Text ! {div, overflow} {
+  let wi := world_of(&op)
+  let k := slot_of(&op)
+  if k == 9 { if wi == 0 { world_op(&mut s.w0, &s.w1, &mut x.t00, &mut x.t01, &mut x.sp0, &op) } else { world_op(&mut s.w1, &s.w0, &mut x.t10, &mut x.t11, &mut x.sp1, &op) } } else if k == 0 { if wi == 0 { on_slot(&mut s.w0, &mut x.t00, &op) } else { on_slot(&mut s.w1, &mut x.t10, &op) } } else { if wi == 0 { on_slot(&mut s.w0, &mut x.t01, &op) } else { on_slot(&mut s.w1, &mut x.t11, &op) } }
+}
+
+fn saved_text(xs: List(Saved(Text))): Text ! {div, overflow} {
+  var out: List(Text) := Nil
+  var ys := xs
+  var more := true
+  while more { match ys { Nil => { more := false }, Cons(x, rest) => {
+      let head := match x {
+        SavedArchetype(keys) => Text::join("", ["A[", Text::join(",", List::map((k: TypeKey) => k.id, keys)), "]"])
+        SavedEntity(id) => line("E", [id])
+        SavedComponent(k, version, v) => Text::join("", [k.id, line("", [version]), "=", v])
+      }
+      out := Cons(";", Cons(head, out)); ys := rest
+  } } }
+  Text::join("", List::reverse(out))
+}
+fn states_text(xs: List(SavedState(Text))): Text ! {div, overflow} {
+  var out: List(Text) := Nil
+  var ys := xs
+  var more := true
+  while more { match ys { Nil => { more := false }, Cons(x, rest) => { out := Cons(Text::join("", [x.owner, "/", x.key.id, line("", [x.version]), "=", x.value, ";"]), out); ys := rest } } }
+  Text::join("", List::reverse(out))
+}
+// Everything that identifies the state of one world, as text.
+fn world_text(w: &World): List(Text) ! {div, overflow} {
+  var parts: List(Text) := [line("primary", [primary_namespace(&w)])]
+  var ns: u64 := 0
+  while ns < pool() {
+    match #(meta(&w, ns), version_of(&w, ns)) {
+      #(Some(m), Some(v)) => {
+        let saved := match rev_export(&catalog(&w), &v, (ty: u64, x: &Value) => Ok(value_text(ty, &x))) { Err(e) => e, Ok(xs) => saved_text(xs) }
+        let states := match states_export(&catalog(&w), &v, (slot: u64, x: &Value) => Ok(value_text(if slot == 0 { 0 } else { 2 }, &x))) { Err(e) => e, Ok(xs) => states_text(xs) }
+        parts := Cons(Text::join(" ", [line("ns", [ns, m.next_id, v.tick, if m.active { 1 } else { 0 }]), saved, "|", states]), parts)
+        var f: u64 := 0
+        while f < filter_count() {
+          let q := match hits_in(&catalog(&w), &snapshot(ns, v), filter_of(f)) { Err(e) => e, Ok(xs) => hits_text(f, xs) }
+          parts := Cons(Text::join("", [line("q", [f]), " ", q]), parts)
+          f := f + 1
+        }
+      }
+      _ => { parts := Cons("missing namespace", parts) }
+    }
+    ns := ns + 1
+  }
+  match audit_world(&w) { Nil => {}, problems => { parts := Cons(Text::join("; ", Cons("AUDIT", problems)), parts) } }
+  List::reverse(parts)
+}
+pub fn new_state(s: &NewSide): List(Text) ! {div, overflow} { List::append(Cons("world 0", world_text(&s.w0)), Cons("world 1", world_text(&s.w1))) }
+// The IDs living in a namespace now (export order), to pick from.
+fn entity_ids(xs: List(Saved(u64)), acc: List(u64)): List(u64) { match xs { Nil => acc, Cons(e, rest) => entity_ids(rest, match e { SavedEntity(id) => Cons(id, acc), _ => acc }) } }
+fn live_in(w: &World, ns: u64): List(u64) ! {div, overflow} {
+  match version_of(&w, ns) {
+    None => Nil
+    Some(x) => match rev_export(&catalog(&w), &x, (ty: u64, y: &Value) => Ok(0)) { Err(_) => Nil, Ok(xs) => entity_ids(xs, Nil) }
+  }
+}
+pub fn new_live(s: &NewSide, wi: u64, ns: u64): List(u64) ! {div, overflow} { if wi == 0 { live_in(&s.w0, ns) } else { live_in(&s.w1, ns) } }
+pub fn new_next_id(s: &NewSide, wi: u64, ns: u64): u64 {
+  match if wi == 0 { meta(&s.w0, ns) } else { meta(&s.w1, ns) } { Some(m) => m.next_id, None => 0 }
+}
+pub fn new_tx_ns(x: &NewTx, wi: u64, slot: u64): Option(u64) {
+  let t := if wi == 0 { if slot == 0 { &x.t00 } else { &x.t01 } } else { if slot == 0 { &x.t10 } else { &x.t11 } }
+  if t.open { Some(t.tx.namespace) } else { None }
+}
+// The slots (closed) of a side's worlds; kept apart from the worlds, see `NewSide`.
+pub fn new_tx(s: &NewSide): Option(NewTx) {
+  match #(#(begin(&s.w0, 0), begin(&s.w0, 0)), #(begin(&s.w1, 0), begin(&s.w1, 0))) {
+    #(#(Some(a), Some(a2)), #(Some(b), Some(b2))) => Some(NewTx { t00: Slot { open: false, tx: a }, t01: Slot { open: false, tx: a2 }, t10: Slot { open: false, tx: b }, t11: Slot { open: false, tx: b2 }, sp0: None, sp1: None })
+    _ => None
+  }
+}
+fn kept_at(xs: List(Kept), i: u64): Option(Kept) ! {overflow} { match xs { Nil => None, Cons(k, rest) => if i == 0 { Some(k) } else { kept_at(rest, i - 1) } } }
+fn rewinds_in(w: &World, sp: &Option(Savepoint), t: &Slot): Bool ! {overflow} {
+  if not(t.open) { false } else {
+    match sp {
+      None => false
+      Some(p) => match #(kept_at(p.kept, t.tx.namespace), meta(&w, t.tx.namespace)) { #(Some(k), Some(m)) => m.number == k.number && m.next_id > k.next_id, _ => false }
+    }
+  }
+}
+// Whether a rollback of world `wi` now would take back the counter of the
+// namespace slot `slot` is open on without replacing it (such a transaction
+// conflicts at commit, since it may hold a reissued ID).
+pub fn new_rewinds(s: &NewSide, x: &NewTx, wi: u64, slot: u64): Bool ! {overflow} {
+  if wi == 0 { rewinds_in(&s.w0, &x.sp0, if slot == 0 { &x.t00 } else { &x.t01 }) } else { rewinds_in(&s.w1, &x.sp1, if slot == 0 { &x.t10 } else { &x.t11 }) }
+}
+fn moved_in(w: &World, sp: &Option(Savepoint)): List(Bool) ! {overflow} {
+  match sp { None => Nil, Some(p) => moved_list(&w, p.kept, 0) }
+}
+fn moved_list(w: &World, xs: List(Kept), ns: u64): List(Bool) ! {overflow} {
+  match xs { Nil => Nil, Cons(k, rest) => Cons(match meta(&w, ns) { Some(m) => m.number != k.number, None => true }, moved_list(&w, rest, ns + 1)) }
+}
+// Per namespace of world `wi`: whether it moved since the savepoint (store2
+// tells by revision number).
+pub fn new_moved(s: &NewSide, x: &NewTx, wi: u64): List(Bool) ! {overflow} { if wi == 0 { moved_in(&s.w0, &x.sp0) } else { moved_in(&s.w1, &x.sp1) } }

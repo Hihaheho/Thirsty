@@ -1,0 +1,616 @@
+import "layout.taut" { type_name }
+// A world owns its generation table and parked fibers. Handles stay small;
+import "image_codec.taut" { encode_image }
+import sha256::sha256 { sha256_hex }
+
+// only the table owns the fiber pages. Generation numbers never get reused.
+import std::base
+import std::text
+import nir::model { NTy, NQuant }
+import "compile.taut" { compile_named }
+import "isa.taut" { image_name, Image, Slot, Body, EffectSite }
+import "pages.taut" { Heap, allocate, mark, rewind }
+import "pool.taut" { Pool }
+import "fiber.taut" { fiber_links, hold_row, fiber_entry_body, save_result_type, fiber_registration, park_registered, restore_for_raise, CodeOrigin, save_body, load_body, read_code, Fiber, park, fork_fiber, fork_value, resume_fiber, release_fiber }
+import "interpreter.taut" { machine_ops, performed_site, body_name, resume_value, release_machine, raise_operation, Machine, Outcome, Halt, HostCall, host_call, start, drive, active_frame }
+import "types.taut" { Types, HostFunction, find, at, register_host, intern, host_id, described, adopt }
+import "descriptor.taut" { Descriptor }
+import "view.taut" { Handle, fits, captures_at }
+import "build.taut" { arguments, owned_words, write_typed, construct }
+import "memory.taut" { read_word }
+import "fuel.taut" { Fuel, current, install }
+import "transfer.taut" { External }
+
+pub(open) struct Entry { registration: Text, function: Nat }
+struct Generation { source: Text, image: Image, entries: List(Text × u64) }
+pub(open) struct Ticket { generation: u64, id: u64 }
+struct Holding { fiber: Fiber, gen: u64, ty: NTy, wake: NTy, value: Option(u64), live: Bool }
+pub struct Host { functions: List(HostFunction), images: Vec(Option(Generation)), parked: Vec(Holding), active: Option(u64) }
+pub fn host_with_functions(functions: List(HostFunction)): Host {
+  Host { functions: functions, images: Vec::new(), parked: Vec::new(), active: None }
+}
+pub fn host_new(): Host { host_with_functions(Nil) }
+
+fn capture_descriptors(ts: &mut Types, caps: List(NTy)): Result(Unit, Text) ! {div, overflow} {
+  match caps {
+    Nil => Ok(())
+    Cons(t, rest) => match intern(Nil, &mut ts, t) {
+      Err(e) => Err(e)
+      Ok(_) => capture_descriptors(&mut ts, rest)
+    }
+  }
+}
+
+fn bind_functions(ts: &mut Types, functions: List(HostFunction)): Result(Unit, Text) ! {div, overflow} {
+  match functions {
+    Nil => Ok(())
+    Cons(f, rest) => match register_host(&mut ts, f) {
+      None => Err(concat("duplicate host function or unsupported capture: ", f.name))
+      Some(_) => match capture_descriptors(&mut ts, f.captures) {
+        Err(e) => Err(e)
+        Ok(_) => bind_functions(&mut ts, rest)
+      }
+    }
+  }
+}
+fn registration(bindings: List(Text × u64), name: Text): Option(u64) {
+  match bindings { Nil => None, Cons(b, rest) => if b.fst == name { Some(b.snd) } else { registration(rest, name) } }
+}
+fn body_id(map: List(Nat × u64), id: Nat): Option(u64) {
+  match map { Nil => None, Cons(p, rest) => if p.fst == id { Some(p.snd) } else { body_id(rest, id) } }
+}
+fn bind_entries(map: List(Nat × u64), entries: List(Entry), acc: List(Text × u64)): Result(List(Text × u64), Text) ! {div} {
+  match entries {
+    Nil => Ok(acc)
+    Cons(entry, rest) => if entry.registration == "" { Err("empty registration ID") } else {
+      match #(registration(acc, entry.registration), body_id(map, entry.function)) {
+        #(Some(_), _) => Err(concat("duplicate registration: ", entry.registration))
+        #(_, None) => Err(concat("missing compiled function for ", entry.registration))
+        #(None, Some(id)) => bind_entries(map, rest, Cons(#(entry.registration, id), acc))
+      }
+    }
+  }
+}
+pub fn install_generation(host: &mut Host, source: Text, entries: List(Entry)): Result(u64, Text) ! {div, overflow} {
+  install_with(&mut host, source, entries, Nil)
+}
+fn kept_types(ts: &Types, kept: List(NTy)): List(List(Descriptor × Text)) ! {div, overflow} {
+  match kept {
+    Nil => Nil
+    Cons(t, rest) => match described(&ts, t) {
+      Ok(items) => Cons(items, kept_types(&ts, rest))
+      Err(_) => kept_types(&ts, rest)
+    }
+  }
+}
+fn adopt_each(ts: &mut Types, kept: List(List(Descriptor × Text))): Unit ! {div, overflow} {
+  match kept { Nil => {}, Cons(items, rest) => { let taken := adopt(&mut ts, items); adopt_each(&mut ts, rest) } }
+}
+// The same for the content that replaces generation `previous` while its
+// worlds go on: the new image also describes the types `kept` (those the
+// worlds store) as `previous` did, where the new content has no type of that
+// name, so that their values stay readable. A kept type made of a type that
+// has another shape in the new content is not taken over: the new image then
+// has no descriptor of that name with the old shape, which the caller sees
+// when it binds the stored types.
+pub fn install_generation_keeping(host: &mut Host, source: Text, entries: List(Entry), previous: u64, kept: List(NTy)): Result(u64, Text) ! {div, overflow} {
+  let items := match Vec::get(&host.images, previous) {
+    Some(Some(g)) => kept_types(&g.image.types, kept)
+    _ => Nil
+  }
+  install_with(&mut host, source, entries, items)
+}
+// The generation new runs start in. A host that installed a generation and
+// then refuses it puts the earlier one in use again; `host_retain` then
+// gives the refused one up.
+pub fn activate_generation(host: &mut Host, id: u64): Bool {
+  match Vec::get(&host.images, id) {
+    Some(Some(_)) => { host.active := Some(id); true }
+    _ => false
+  }
+}
+fn install_with(host: &mut Host, source: Text, entries: List(Entry), kept: List(List(Descriptor × Text))): Result(u64, Text) ! {div, overflow} {
+  match compile_named(source) {
+    Err(e) => Err(e)
+    Ok(code) => match bind_entries(code.snd, entries, Nil) {
+      Err(e) => Err(e)
+      Ok(bindings) => {
+        var image := code.fst
+        adopt_each(&mut image.types, kept)
+        match bind_functions(&mut image.types, host.functions) {
+          Err(e) => Err(e)
+          Ok(_) => {
+            let id := Vec::len(&host.images)
+            Vec::push(&mut host.images, Some(Generation { source: source, image: image, entries: bindings }))
+            host.active := Some(id)
+            Ok(id)
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn release_ticket(h: &mut Heap, store: &mut Pool, host: &mut Host, t: Ticket): Bool ! {div, overflow} {
+  match #(Vec::get(&host.images, t.generation), Vec::get_mut(&mut host.parked, t.id)) {
+    #(Some(Some(g)), Some(f)) => if f.live && f.gen == t.generation {
+      let ok := release_fiber(&mut h, &mut store, &g.image, &mut f.fiber)
+      f.live := false
+      ok
+    } else { false }
+    _ => false
+  }
+}
+pub fn host_generations(host: &Host): u64 ! {div, overflow} {
+  var i: u64 := 0
+  var count: u64 := 0
+  while i < Vec::len(&host.images) {
+    match Vec::get(&host.images, i) { Some(Some(_)) => { count := count + 1 }, _ => {} }
+    i := i + 1
+  }
+  count
+}
+fn kept(ids: List(u64), id: u64): Bool {
+  match ids { Nil => false, Cons(x, rest) => x == id || kept(rest, id) }
+}
+pub fn host_retain(h: &mut Heap, store: &mut Pool, host: &mut Host, ids: List(u64)): Unit ! {div, overflow} {
+  var f: u64 := 0
+  while f < Vec::len(&host.parked) {
+    let ticket: Option(Ticket) := match Vec::get(&host.parked, f) {
+      Some(x) => if x.live && host.active != Some(x.gen) && not(kept(ids, x.gen)) {
+        Some(Ticket { id: f, generation: x.gen })
+      } else { None }
+      None => None
+    }
+    match ticket { None => {}, Some(t) => { let freed := release_ticket(&mut h, &mut store, &mut host, t) } }
+    f := f + 1
+  }
+  var i: u64 := 0
+  while i < Vec::len(&host.images) {
+    if host.active != Some(i) && not(kept(ids, i)) {
+      match Vec::get_mut(&mut host.images, i) { Some(g) => { *g := None }, None => {} }
+    }
+    i := i + 1
+  }
+}
+
+pub fn copy_ticket(h: &mut Heap, store: &mut Pool, host: &mut Host, source: Ticket): Result(Ticket, Text) ! {div, overflow} {
+  duplicate(&mut h, &mut store, &mut host, source, true)
+}
+
+fn duplicate(h: &mut Heap, store: &mut Pool, host: &mut Host, source: Ticket, keep_wake: Bool): Result(Ticket, Text) ! {div, overflow} {
+  let next := Vec::len(&host.parked)
+  let copied := match #(Vec::get(&host.images, source.generation), Vec::get(&host.parked, source.id)) {
+    #(Some(Some(g)), Some(k)) => if not(k.live) || k.gen != source.generation { Err("released fiber") } else {
+      match fork_fiber(&mut h, &mut store, &g.image, &k.fiber, next) {
+        Err(e) => Err(e)
+        Ok(f) => {
+          var fiber := f
+          let wake := match if keep_wake { k.value } else { None } {
+            None => Ok(None)
+            Some(old) => match fork_value(&mut h, &g.image, &mut fiber, k.wake, old) { Ok(n) => Ok(Some(n)), Err(e) => Err(e) }
+          }
+          match wake {
+            Ok(value) => Ok(Holding { gen: k.gen, ty: k.ty, wake: k.wake, value: value, live: true, fiber: fiber })
+            Err(e) => { let freed := release_fiber(&mut h, &mut store, &g.image, &mut fiber); Err(e) }
+          }
+        }
+      }
+    }
+    _ => Err("missing continuation code")
+  }
+  match copied {
+    Err(e) => Err(e)
+    Ok(k) => { Vec::push(&mut host.parked, k); Ok(Ticket { id: next, generation: source.generation }) }
+  }
+}
+
+fn wake_bound(host: &Host, t: Ticket): Bool {
+  match Vec::get(&host.parked, t.id) {
+    Some(k) => match k.value { Some(_) => true, None => false }
+    None => false
+  }
+}
+// The ticket that takes a wake value: `t` itself, or a copy when `t` has one.
+fn wake_target(h: &mut Heap, store: &mut Pool, host: &mut Host, t: Ticket, bound: Bool): Result(Ticket, Text) ! {div, overflow} {
+  if bound { duplicate(&mut h, &mut store, &mut host, t, false) } else { Ok(t) }
+}
+fn wake_settled(h: &mut Heap, store: &mut Pool, host: &mut Host, ticket: Ticket, bound: Bool, set: Result(Unit, Text)): Result(Ticket, Text) ! {div, overflow} {
+  match set {
+    Ok(_) => Ok(ticket)
+    Err(e) => { if bound { let freed := release_ticket(&mut h, &mut store, &mut host, ticket) }; Err(e) }
+  }
+}
+pub(open) struct SavedCode { source: Text, code: Text, hash: Text }
+pub fn save_generation(host: &Host, id: u64): Result(SavedCode, Text) ! {div, overflow} {
+  match Vec::get(&host.images, id) {
+    Some(Some(g)) => match encode_image(&g.image) {
+      Err(e) => Err(e)
+      Ok(code) => Ok(SavedCode { source: g.source, code: code, hash: sha256_hex([Bytes::of_text(code)]) })
+    }
+    _ => Err("missing continuation code")
+  }
+}
+pub fn save_ticket(h: &mut Heap, host: &Host, t: Ticket): Result(Text, Text) ! {div, overflow, divzero} {
+  match #(Vec::get(&host.images, t.generation), Vec::get(&host.parked, t.id)) {
+    #(Some(Some(g)), Some(k)) => if k.live && k.gen == t.generation {
+      match k.value { Some(boxed) => save_body(&mut h, &g.image, &k.fiber, boxed + 1), None => Err("missing wake value") }
+    } else { Err("released fiber") }
+    _ => Err("missing continuation code")
+  }
+}
+pub fn load_generation(host: &mut Host, data: SavedCode): Result(u64 × CodeOrigin, Text) ! {div, overflow} {
+  match read_code(data.source, data.code, data.hash) {
+    Err(e) => Err(e)
+    Ok(g) => {
+      var image := g.snd
+      match bind_functions(&mut image.types, host.functions) {
+        Err(e) => Err(e)
+        Ok(_) => {
+          let id := Vec::len(&host.images)
+          Vec::push(&mut host.images, Some(Generation { source: data.source, image: image, entries: Nil }))
+          Ok(#(id, g.fst))
+        }
+      }
+    }
+  }
+}
+pub fn load_ticket(h: &mut Heap, store: &mut Pool, host: &mut Host, gen: u64, text: Text): Result(Ticket, Text) ! {div, overflow, divzero} {
+  let id := Vec::len(&host.parked)
+  let read := match Vec::get(&host.images, gen) {
+    Some(Some(g)) => load_body(&mut h, &mut store, &g.image, id, text)
+    _ => Err("missing continuation code")
+  }
+  match read {
+    Err(e) => Err(e)
+    Ok(b) => {
+      Vec::push(&mut host.parked, Holding { gen: gen, ty: b.ty, wake: b.wake_type, value: Some(b.wake_box), live: true, fiber: b.fiber })
+      Ok(Ticket { generation: gen, id: id })
+    }
+  }
+}
+
+pub fn copy_for_wait(h: &mut Heap, store: &mut Pool, host: &mut Host, t: Ticket): Result(Ticket, Text) ! {div, overflow} {
+  duplicate(&mut h, &mut store, &mut host, t, false)
+}
+
+// ---- Driving ---------------------------------------------------------------
+// A host keeps a machine live between its operations with the functions
+// below. Values cross as handles (view.taut) built in the run area
+// (build.taut). The caller owns the run area: it takes `mark` before building
+// the arguments and rewinds after `close_run`, once it has read or copied out
+// whatever the run returned.
+
+pub fn active_generation(host: &Host): Option(u64) { host.active }
+// The image of a generation, with its descriptors in `types`.
+pub fn generation_image(host: &Host, gen: u64): Option(&Image) {
+  match Vec::get(&host.images, gen) { Some(Some(g)) => Some(&g.image), _ => None }
+}
+
+pub struct Run { gen: u64, registration: Text, entry: Option(Text), ret: NTy, outer: Option(Fuel), machine: Machine }
+pub(open) enum Step { RunValue(Handle), RunAsked(u64), RunFailed(Text), RunTrapped(Text), RunExhausted }
+
+pub fn run_generation(run: &Run): u64 { run.gen }
+pub fn run_registration(run: &Run): Text { run.registration }
+// The name of the body the run was entered through, for profiles.
+pub fn run_entry_body(run: &Run): Option(Text) { run.entry }
+pub fn run_result_type(run: &Run): NTy { run.ret }
+// Instructions executed so far, including those before a park.
+pub fn run_ops(run: &Run): u64 { machine_ops(&run.machine) }
+
+pub fn start_entry(h: &mut Heap, host: &Host, name: Text, args: List(Handle), back: i64): Result(Run, Text) ! {div, overflow, divzero} {
+  match host.active {
+    None => Err("no installed generation")
+    Some(gen) => match Vec::get(&host.images, gen) {
+      Some(Some(g)) => match registration(g.entries, name) {
+        None => Err(concat("unknown registration: ", name))
+        Some(id) => match Vec::get(&g.image.bodies, id) {
+          None => Err("missing function")
+          Some(b) => match arguments(&mut h, &g.image.types, b.params, args) {
+            Err(e) => Err(Text::concat_all([name, ": ", e]))
+            Ok(inputs) => {
+              let outer := current(&h.mem)
+              let dst := allocate(&mut h, b.result.width)
+              match start(&mut h, &g.image, id, inputs, 0, dst, back) {
+                Err(e) => Err(e)
+                Ok(m) => Ok(Run { gen: gen, registration: name, entry: body_name(&g.image, id), ret: b.result.ty, outer: outer, machine: m })
+              }
+            }
+          }
+        }
+      }
+      _ => Err("no installed generation")
+    }
+  }
+}
+
+// Run until the machine returns, asks the host, or cannot continue.
+pub fn run_step(h: &mut Heap, host: &Host, run: &mut Run): Step ! {div, overflow, divzero} {
+  match Vec::get(&host.images, run.gen) {
+    Some(Some(g)) => match drive(&mut h, &g.image, &mut run.machine).halt {
+      Value(addr) => RunValue(Handle { ty: run.ret, addr: addr })
+      Performed(id) => RunAsked(id)
+      Stuck(e) => RunFailed(e)
+      Trapped(e) => RunTrapped(e)
+      OutOfFuel => RunExhausted
+    }
+    _ => RunFailed("missing continuation code")
+  }
+}
+
+// What a stopped run asks. `name` is the operation, or the registered name of
+// the host function when the stop is a call of a host function value; then
+// `function` has its captures, which come before `args`.
+pub(open) struct HostAsk { name: Text, captures: List(Handle) }
+pub(open) struct Ask {
+  site: u64, name: Text, type_args: List(NTy), arg_types: List(NTy), args: List(Handle),
+  result: NTy, quantity: NQuant, function: Option(HostAsk)
+}
+fn slot_handles(base: u64, xs: List(Slot)): List(Handle) ! {overflow} {
+  match xs { Nil => Nil, Cons(s, rest) => Cons(Handle { ty: s.ty, addr: base + s.offset }, slot_handles(base, rest)) }
+}
+fn slot_types(xs: List(Slot)): List(NTy) {
+  match xs { Nil => Nil, Cons(s, rest) => Cons(s.ty, slot_types(rest)) }
+}
+fn asked_function(h: &Heap, img: &Image, m: &Machine): Result(Option(HostAsk), Text) ! {div, overflow} {
+  match host_call(&h, &img, &m) {
+    None => Ok(None)
+    Some(call) => match host_id(&img.types, call.function.name) {
+      None => Err("unregistered host function")
+      Some(id) => match captures_at(&img.types, id, call.captures) {
+        Err(e) => Err(e)
+        Ok(caps) => Ok(Some(HostAsk { name: call.function.name, captures: caps }))
+      }
+    }
+  }
+}
+pub fn run_ask(h: &Heap, host: &Host, run: &Run): Result(Ask, Text) ! {div, overflow} {
+  match #(Vec::get(&host.images, run.gen), performed_site(&run.machine)) {
+    #(Some(Some(g)), Some(id)) => match Vec::get(&g.image.effects, id) {
+      None => Err("missing operation")
+      Some(op) => match asked_function(&h, &g.image, &run.machine) {
+        Err(e) => Err(e)
+        Ok(function) => Ok(Ask {
+          site: id, name: match function { Some(f) => f.name, None => image_name(&g.image, op.name) },
+          type_args: op.type_args, arg_types: slot_types(op.args), args: slot_handles(active_frame(&run.machine) + 3, op.args),
+          result: op.result.ty, quantity: op.quantity, function: function
+        })
+      }
+    }
+    #(Some(Some(_)), None) => Err("machine is not suspended")
+    _ => Err("missing continuation code")
+  }
+}
+
+// Continue a stopped run with the result of what it asked. The value must
+// have the result type declared at the site.
+pub fn run_answer(h: &mut Heap, host: &Host, run: &mut Run, x: Handle): Result(Unit, Text) ! {div, overflow} {
+  match #(Vec::get(&host.images, run.gen), performed_site(&run.machine)) {
+    #(Some(Some(g)), Some(id)) => match Vec::get(&g.image.effects, id) {
+      None => Err("missing operation")
+      Some(op) => if op.quantity == NQZero { Err("no continuation") } else {
+        match owned_words(&mut h, &g.image.types, op.result.ty, x) {
+          Err(e) => Err(concat("answer: ", e))
+          Ok(src) => resume_value(&mut h, &g.image, &mut run.machine, op.result.ty, src)
+        }
+      }
+    }
+    #(Some(Some(_)), None) => Err("machine is not suspended")
+    _ => Err("missing continuation code")
+  }
+}
+
+fn raised_handles(h: &mut Heap, ts: &Types, base: u64, slots: List(Slot), args: List(Handle)): Result(Unit, Text) ! {div, overflow, divzero} {
+  match #(slots, args) {
+    #(Nil, Nil) => Ok(())
+    #(Cons(s, rest), Cons(x, tail)) => match write_typed(&mut h, ts, s.ty, base + s.offset, x) {
+      Ok(_) => raised_handles(&mut h, ts, base, rest, tail)
+      Err(e) => Err(concat("host raise value: ", e))
+    }
+    _ => Err("host raise argument arity")
+  }
+}
+// Raise an abortive operation in a stopped run. Ok(true): a handler arm took it and the run continues with
+// `run_step`. Ok(false): no arm took it and the frames were unwound to the
+// boundary, or to the entry, where the run is over.
+pub fn run_raise(h: &mut Heap, host: &Host, run: &mut Run, name: Text, args: List(Handle), boundary: (Text, Text) -> Bool ! {div, overflow}): Result(Bool, Text) ! {div, overflow, divzero} {
+  match #(Vec::get(&host.images, run.gen), performed_site(&run.machine)) {
+    #(Some(Some(g)), Some(_)) => {
+      let write_args := (heap: &mut Heap, ts: &Types, base: u64, slots: List(Slot)) => raised_handles(&mut heap, ts, base, slots, args)
+      raise_operation(&mut h, &g.image, &mut run.machine, name, write_args, boundary)
+    }
+    #(Some(Some(_)), None) => Err("machine is not suspended")
+    _ => Err("missing continuation code")
+  }
+}
+
+// Park a stopped run as a ticket. The run stays as it is: close it, and
+// answer the ticket later with `resume_run`, or give it a wake value and
+// start it with `wake_run`. A borrow that the fiber cannot keep is refused
+// with the registration and the local variable.
+pub fn park_run(h: &mut Heap, store: &mut Pool, host: &mut Host, run: &Run): Result(Ticket, Text) ! {div, overflow} {
+  let next := Vec::len(&host.parked)
+  let held := match #(Vec::get(&host.images, run.gen), performed_site(&run.machine)) {
+    #(Some(Some(g)), Some(id)) => match Vec::get(&g.image.effects, id) {
+      None => Err("missing operation")
+      Some(op) => if op.quantity == NQZero { Err("no continuation") } else {
+        match park_registered(&mut h, &mut store, &g.image, &run.machine, next, run.registration) {
+          Err(e) => Err(e)
+          Ok(f) => Ok(Holding { fiber: f, gen: run.gen, ty: run.ret, wake: op.result.ty, value: None, live: true })
+        }
+      }
+    }
+    #(Some(Some(_)), None) => Err("machine is not suspended")
+    _ => Err("missing continuation code")
+  }
+  match held {
+    Err(e) => Err(e)
+    Ok(k) => { Vec::push(&mut host.parked, k); Ok(Ticket { generation: run.gen, id: next }) }
+  }
+}
+
+// Release what the machine kept outside the run area and give the fuel back
+// to the run that was active before this one. A returned value is read first.
+pub fn close_run(h: &mut Heap, store: &mut Pool, host: &Host, run: &mut Run): Bool ! {div, overflow} {
+  let closed := match Vec::get(&host.images, run.gen) {
+    Some(Some(g)) => release_machine(&mut h, &mut store, &g.image, &mut run.machine)
+    _ => false
+  }
+  match run.outer { Some(fuel) => { let restored := install(&mut h.mem, fuel) }, None => {} }
+  closed
+}
+
+fn entry_name(h: &Heap, img: &Image, f: &Fiber): Option(Text) ! {overflow} {
+  match fiber_entry_body(&h, &f) { Some(id) => body_name(&img, id), None => None }
+}
+pub fn ticket_entry_body(h: &Heap, host: &Host, t: Ticket): Option(Text) ! {overflow} {
+  match #(Vec::get(&host.images, t.generation), Vec::get(&host.parked, t.id)) {
+    #(Some(Some(g)), Some(k)) => if k.live && k.gen == t.generation { entry_name(&h, &g.image, &k.fiber) } else { None }
+    _ => None
+  }
+}
+pub fn ticket_registration(host: &Host, t: Ticket): Option(Text) {
+  match Vec::get(&host.parked, t.id) {
+    Some(k) => if k.live && k.gen == t.generation { Some(fiber_registration(&k.fiber)) } else { None }
+    None => None
+  }
+}
+
+// Gives a ticket the value it wakes with: it is copied into the ticket's fiber.
+pub fn prepare_wake_value(h: &mut Heap, host: &mut Host, t: Ticket, x: Handle): Result(Unit, Text) ! {div, overflow} {
+  match #(Vec::get(&host.images, t.generation), Vec::get_mut(&mut host.parked, t.id)) {
+    #(Some(Some(g)), Some(k)) => if k.live && k.gen == t.generation {
+      match k.value {
+        Some(_) => Err("wake already set")
+        None => if not(fits(k.wake, x.ty)) {
+          Err(Text::concat_all(["wake value: expected ", type_name(k.wake), ", got ", type_name(x.ty)]))
+        } else {
+          match hold_row(&mut h, &g.image, &mut k.fiber, k.wake, x.addr) {
+            Err(e) => Err(e)
+            Ok(addr) => { k.value := Some(addr); Ok(()) }
+          }
+        }
+      }
+    } else { Err("released fiber") }
+    _ => Err("missing continuation code")
+  }
+}
+pub fn ticket_with_wake_value(h: &mut Heap, store: &mut Pool, host: &mut Host, t: Ticket, x: Handle): Result(Ticket, Text) ! {div, overflow} {
+  let bound := wake_bound(&host, t)
+  match wake_target(&mut h, &mut store, &mut host, t, bound) {
+    Err(e) => Err(e)
+    Ok(ticket) => {
+      let set := prepare_wake_value(&mut h, &mut host, ticket, x)
+      wake_settled(&mut h, &mut store, &mut host, ticket, bound, set)
+    }
+  }
+}
+
+// The fiber stays live while the run it resumed is live: release the ticket
+// after `close_run`. A spent one-shot fiber refuses with "resume".
+fn resumed(h: &mut Heap, host: &mut Host, t: Ticket, given: Option(Handle)): Result(Run, Text) ! {div, overflow, divzero} {
+  let outer := current(&h.mem)
+  match #(Vec::get(&host.images, t.generation), Vec::get_mut(&mut host.parked, t.id)) {
+    #(Some(Some(g)), Some(k)) => if k.live && k.gen == t.generation {
+      let source := match given {
+        Some(x) => match owned_words(&mut h, &g.image.types, k.wake, x) { Ok(src) => Ok(src), Err(e) => Err(concat("resume value: ", e)) }
+        None => match k.value { Some(boxed) => Ok(boxed + 1), None => Err("missing wake value") }
+      }
+      match #(source, find(&g.image.types, k.ty)) {
+        #(Err(e), _) => Err(e)
+        #(_, None) => Err("missing continuation type")
+        #(Ok(src), Some(ret)) => {
+          let entry := entry_name(&h, &g.image, &k.fiber)
+          let dst := allocate(&mut h, ret.words)
+          match resume_fiber(&mut h, &g.image, &mut k.fiber, k.wake, src, dst) {
+            Err(e) => Err(e)
+            Ok(m) => Ok(Run { gen: k.gen, registration: fiber_registration(&k.fiber), entry: entry, ret: k.ty, outer: outer, machine: m })
+          }
+        }
+      }
+    } else { Err("released fiber") }
+    _ => Err("missing continuation code")
+  }
+}
+// Continue with the wake value the ticket holds.
+pub fn wake_run(h: &mut Heap, host: &mut Host, t: Ticket): Result(Run, Text) ! {div, overflow, divzero} {
+  resumed(&mut h, &mut host, t, None)
+}
+// Continue with the answer of what the ticket asked.
+pub fn resume_run(h: &mut Heap, host: &mut Host, t: Ticket, x: Handle): Result(Run, Text) ! {div, overflow, divzero} {
+  resumed(&mut h, &mut host, t, Some(x))
+}
+// A ticket as a run stopped where it parked, to raise into with `run_raise`.
+pub fn reopen_run(h: &mut Heap, host: &mut Host, t: Ticket): Result(Run, Text) ! {div, overflow, divzero} {
+  let outer := current(&h.mem)
+  match #(Vec::get(&host.images, t.generation), Vec::get_mut(&mut host.parked, t.id)) {
+    #(Some(Some(g)), Some(k)) => if k.live && k.gen == t.generation {
+      match find(&g.image.types, k.ty) {
+        None => Err("missing result type")
+        Some(ret) => {
+          let entry := entry_name(&h, &g.image, &k.fiber)
+          let dst := allocate(&mut h, ret.words)
+          match restore_for_raise(&mut h, &g.image, &mut k.fiber, dst) {
+            Err(e) => Err(e)
+            Ok(m) => Ok(Run { gen: k.gen, registration: fiber_registration(&k.fiber), entry: entry, ret: k.ty, outer: outer, machine: m })
+          }
+        }
+      }
+    } else { Err("released fiber") }
+    _ => Err("missing continuation code")
+  }
+}
+
+// Ticket numbers grow by one per park, copy and load. A host that may roll
+// back remembers the mark and releases every ticket made after it.
+pub fn ticket_mark(host: &Host): u64 { Vec::len(&host.parked) }
+// Every live ticket, and the store links their fibers hold (each one counted
+// reference): a host gives the links to the heap audit as owners, and checks
+// the number of tickets against those it knows of.
+pub fn live_tickets(host: &Host): u64 ! {div, overflow} {
+  var id: u64 := 0
+  var n: u64 := 0
+  while id < Vec::len(&host.parked) {
+    match Vec::get(&host.parked, id) { Some(k) => { if k.live { n := n + 1 } }, None => {} }
+    id := id + 1
+  }
+  n
+}
+pub fn live_links(host: &Host): List(External) ! {div, overflow} {
+  var id := Vec::len(&host.parked)
+  var out: List(External) := Nil
+  while id > 0 {
+    id := id - 1
+    match Vec::get(&host.parked, id) { Some(k) => { if k.live { out := List::append(fiber_links(&k.fiber), out) } }, None => {} }
+  }
+  out
+}
+pub fn release_tickets_since(h: &mut Heap, store: &mut Pool, host: &mut Host, first: u64): Bool ! {div, overflow} {
+  var id := first
+  var ok := true
+  while id < Vec::len(&host.parked) {
+    let ticket: Option(Ticket) := match Vec::get(&host.parked, id) {
+      Some(k) => if k.live { Some(Ticket { generation: k.gen, id: id }) } else { None }
+      None => None
+    }
+    match ticket { None => {}, Some(t) => { ok := release_ticket(&mut h, &mut store, &mut host, t) && ok } }
+    id := id + 1
+  }
+  ok
+}
+
+// The values a save call returns now and after a load, built in the run area.
+pub fn save_answer_handles(h: &mut Heap, host: &Host, t: Ticket): Result(Handle × Handle, Text) ! {div, overflow, divzero} {
+  match #(Vec::get(&host.images, t.generation), Vec::get(&host.parked, t.id)) {
+    #(Some(Some(g)), Some(k)) => if k.live && k.gen == t.generation {
+      match save_result_type(&h, &g.image, &k.fiber) {
+        Err(e) => Err(e)
+        Ok(ty) => match #(construct(&mut h, &g.image.types, ty, "Saved", Nil), construct(&mut h, &g.image.types, ty, "Loaded", Nil)) {
+          #(Ok(now), Ok(later)) => Ok(#(now, later))
+          _ => Err("save return constructors")
+        }
+      }
+    } else { Err("released fiber") }
+    _ => Err("missing continuation code")
+  }
+}

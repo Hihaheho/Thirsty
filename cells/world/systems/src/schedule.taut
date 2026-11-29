@@ -1,0 +1,18 @@
+// Record order is phase order. Each feature places its own systems.
+// This file names no system.
+
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [
+      phase("world.systems::primary::Reset"),
+      phase("world.systems::primary::Fall"),
+      phase("world.systems::primary::Flow"),
+      phase("world.systems::primary::Fire")
+    ],
+    systems: [
+      SystemPlacement { phase: phase("world.systems::primary::Fall"), body: system("world.systems::clock") }
+    ],
+  }
+}

@@ -1,0 +1,360 @@
+import std::base
+import std::list
+import std::map
+import "value.taut" { same_value, word_at }
+import "chunk.taut" { Chunk, has }
+import "pages.taut" { Pages, Page, page_at, page_count, with_pages }
+import "nodes.taut" { at, size, array_rev }
+import "id_index.taut" { set_positions }
+import "version.taut" { Version, Arch, Cell, arch_at, arch_count, type_column, type_list, location, ids_of }
+import "conflict.taut" { Changes }
+import "query.taut" { Clause, Filter, matches }
+import "world.taut" { World, meta, meta_mut, version_of, records_of, put_version, put_records, record_limit }
+
+// The stamp of column `ty` of page `page` of archetype `arch`, or None.
+// Stamps are issued by commits and say whether two chunks are the same
+// without pointer identity (parallel.md §5).
+pub fn chunk_stamp(v: &Version, arch: u64, page: u64, ty: u64): Option(u64) ! {div, overflow} {
+  match arch_at(&v, arch) {
+    None => None
+    Some(x) => match #(type_column(&x.types, ty), page_at(&x.pages, page)) {
+      #(Some(c), Some(p)) => match at(&p.cols, c) { Some(ch) => if ch.stamp == 0 { None } else { Some(ch.stamp) }, None => None }
+      _ => None
+    }
+  }
+}
+// Both namespaces are of this world: stamps of two worlds that never
+// synced have no common meaning.
+pub fn same_chunk(w: &World, a: u64, b: u64, arch: u64, page: u64, ty: u64): Bool ! {div, overflow} {
+  match #(version_of(&w, a), version_of(&w, b)) {
+    #(Some(x), Some(y)) => match #(chunk_stamp(&x, arch, page, ty), chunk_stamp(&y, arch, page, ty)) { #(Some(s), Some(t)) => s == t, _ => false }
+    _ => false
+  }
+}
+
+// ---- sharing one run between namespaces ----------
+// Two versions of one world (or of worlds that synced) are compared by
+// chunk stamps: a chunk is the same version when its stamp is. A version a
+// namespace took by branch, sync or `share_commit` holds the source's
+// chunks, with their stamps, until one of them writes there. State cells
+// carry no stamp: a cell is the same when its version, its place in the
+// set order and its value are.
+
+// What a run can read of a version. `filters`: its queries; a matching
+// archetype is read in its shape, its rows (ID chunks) and the columns its
+// `Required` and `Optional` clauses name. `lookups`: it reaches entities by
+// ID (a mutation, `get`): the shape and the ID chunks of every archetype.
+// `states`: the State slots it reads or writes. The tick is always read.
+pub(open) struct Observe { filters: List(Filter), lookups: Bool, states: List(u64) }
+
+fn stamp_at(x: &Arch, page: u64, c: u64): u64 ! {div, overflow} {
+  match page_at(&x.pages, page) { Some(p) => match at(&p.cols, c) { Some(ch) => ch.stamp, None => 0 }, None => 0 }
+}
+fn read_types(cs: List(Clause)): List(u64) {
+  match cs { Nil => Nil, Cons(c, rest) => match c { Required(t) | Optional(t) => Cons(t, read_types(rest)), _ => read_types(rest) } }
+}
+// The columns of an archetype with `types` the filters read, and whether
+// any of them matches it.
+fn read_columns(types: List(u64), fs: &List(Filter)): Option(List(u64)) {
+  match fs {
+    Nil => None
+    Cons(f, rest) => {
+      let more := read_columns(types, &rest)
+      if matches(types, f.clauses) { let here := read_types(f.clauses); match more { Some(xs) => Some(List::append(here, xs)), None => Some(here) } } else { more }
+    }
+  }
+}
+fn same_shape(a: &Arch, b: &Arch): Bool ! {div, overflow} {
+  a.rows == b.rows && a.living == b.living && page_count(&a.pages) == page_count(&b.pages)
+}
+// Archetypes `a` and `b` (the same types) read alike: rows, ID chunks and
+// the columns `cols`.
+fn same_rows(a: &Arch, b: &Arch, cols: List(u64)): Bool ! {div, overflow} {
+  if not(same_shape(&a, &b)) { false } else {
+    let idc := Vec::len(&a.types)
+    let n := page_count(&a.pages)
+    var j: u64 := 0
+    var same := true
+    while same && j < n {
+      same := stamp_at(&a, j, idc) == stamp_at(&b, j, idc)
+      var rest := cols
+      while same && rest != Nil {
+        match rest { Cons(ty, tail) => { match type_column(&a.types, ty) { Some(c) => { same := stamp_at(&a, j, c) == stamp_at(&b, j, c) }, None => {} }; rest := tail }, Nil => {} }
+      }
+      j := j + 1
+    }
+    same
+  }
+}
+// Every chunk of `a` is `b`'s.
+fn same_arch(a: &Arch, b: &Arch): Bool ! {div, overflow} {
+  if not(same_shape(&a, &b)) { false } else {
+    let n := page_count(&a.pages)
+    let k := Vec::len(&a.types)
+    var j: u64 := 0
+    var same := true
+    while same && j < n { var c: u64 := 0; while same && c <= k { same := stamp_at(&a, j, c) == stamp_at(&b, j, c); c := c + 1 }; j := j + 1 }
+    same
+  }
+}
+fn cell_of(v: &Version, slot: u64): Cell { match at(&v.states, slot) { Some(c) => c, None => Cell { version: 0, order: 0, value: None } } }
+fn same_cell(x: &Cell, y: &Cell): Bool ! {div, overflow} {
+  x.version == y.version && match #(x.value, y.value) { #(None, None) => true, #(Some(a), Some(b)) => same_value(&a, &b), _ => false }
+}
+fn same_cells(a: &Version, b: &Version, slots: List(u64)): Bool ! {div, overflow} {
+  match slots { Nil => true, Cons(k, rest) => same_cell(&cell_of(&a, k), &cell_of(&b, k)) && same_cells(&a, &b, rest) }
+}
+// Whether everything `o` reads is the same version in `a` and `b`.
+pub fn same_reads(a: &Version, b: &Version, o: &Observe): Bool ! {div, overflow} {
+  if a.tick != b.tick || not(same_cells(&a, &b, o.states)) || arch_count(&a) != arch_count(&b) { false } else {
+    let n := arch_count(&a)
+    var i: u64 := 0
+    var same := true
+    while same && i < n {
+      match #(arch_at(&a, i), arch_at(&b, i)) {
+        #(Some(x), Some(y)) => {
+          let types := type_list(&x.types)
+          if types != type_list(&y.types) { same := false } else {
+            match read_columns(types, &o.filters) {
+              Some(cols) => { same := same_rows(&x, &y, cols) }
+              None => if o.lookups { same := same_rows(&x, &y, Nil) }
+            }
+          }
+        }
+        _ => { same := false }
+      }
+      i := i + 1
+    }
+    same
+  }
+}
+
+// The current version of `ns`, pinned: holding the value is the hold.
+pub fn hold_current(w: &World, ns: u64): Option(Version) { version_of(&w, ns) }
+pub fn current_root(w: &World, ns: u64): Option(Version) { version_of(&w, ns) }
+// Nothing to give back: the version goes when the last holder drops it.
+pub fn release_root(v: Version): Bool { true }
+
+// ---- taking what one run wrote ----------------------------------------------
+
+fn count_set(v: &Version): u64 ! {div, overflow} {
+  var n: u64 := 0
+  var i: u64 := 0
+  while i < size(&v.states) { match at(&v.states, i) { Some(c) => if c.order != 0 { n := n + 1 }, None => {} }; i := i + 1 }
+  n
+}
+// The IDs whose row (or no row) may differ between `a` and `b` in
+// archetype `i`: those of every ID chunk that differs (a moved, spawned or
+// despawned entity rewrites the ID chunk at its old or new place).
+fn ids_in(x: &Arch, j: u64, into: Ordmap(u64, Unit)): Ordmap(u64, Unit) ! {div, overflow} {
+  var m := into
+  match page_at(&x.pages, j) {
+    None => {}
+    Some(p) => match ids_of(&p) {
+      None => {}
+      Some(ch) => { var s: u64 := 0; while s < 64 { if has(ch.present, s) { m := Ordmap::insert(m, word_at(&ch.words, s * 2 + 1), (), cmp) }; s := s + 1 } }
+    }
+  }
+  m
+}
+fn cmp(a: u64, b: u64): Ordering { if a < b { Less } else if a == b { Equal } else { Greater } }
+fn max(a: u64, b: u64): u64 { if a > b { a } else { b } }
+
+// Archetype `t` (of the namespace that takes) with what `a` (after) wrote
+// over `b` (before); None when `t` is not `b` at a chunk `a` changed.
+fn take_arch(t: &Arch, a: &Arch, b: &Arch): Option(Arch) ! {div, overflow} {
+  if same_arch(&a, &b) { Some(Arch { types: t.types, layouts: t.layouts, rows: t.rows, living: t.living, pages: t.pages }) } else if a.rows != b.rows || page_count(&a.pages) != page_count(&b.pages) {
+    // Rows appended or compacted: the whole archetype, when `t` has it as `b`.
+    if same_arch(&t, &b) { Some(Arch { types: a.types, layouts: a.layouts, rows: a.rows, living: a.living, pages: a.pages }) } else { None }
+  } else if t.rows != b.rows || page_count(&t.pages) != page_count(&b.pages) { None } else {
+    let k := Vec::len(&a.types)
+    let n := page_count(&a.pages)
+    var changes: List(u64 × Page) := Nil
+    var ok := true
+    var j: u64 := 0
+    while ok && j < n {
+      var c: u64 := 0
+      var touched := false
+      while ok && c <= k { let sa := stamp_at(&a, j, c); let sb := stamp_at(&b, j, c); if sa != sb { touched := true; ok := stamp_at(&t, j, c) == sb }; c := c + 1 }
+      if ok && touched {
+        match #(page_at(&a.pages, j), page_at(&t.pages, j)) {
+          #(Some(pa), Some(pt)) => {
+            var cols: List(Chunk) := Nil
+            c := 0
+            while c <= k {
+              let pick := if stamp_at(&a, j, c) != stamp_at(&b, j, c) { at(&pa.cols, c) } else { at(&pt.cols, c) }
+              match pick { Some(ch) => { cols := Cons(ch, cols) }, None => { ok := false } }
+              c := c + 1
+            }
+            changes := Cons(#(j, Page { cols: array_rev(cols) }), changes)
+          }
+          _ => { ok := false }
+        }
+      }
+      j := j + 1
+    }
+    if not(ok) { None } else {
+      Some(Arch { types: t.types, layouts: t.layouts, rows: t.rows, living: t.living + a.living - b.living, pages: with_pages(&t.pages, List::reverse(changes)) })
+    }
+  }
+}
+struct Taken { arches: &rc Vec(Arch), ids: Ordmap(u64, Unit) }
+fn take_arches(t: &Version, a: &Version, b: &Version): Option(Taken) ! {div, overflow} {
+  let na := arch_count(&a)
+  let nb := arch_count(&b)
+  let nt := arch_count(&t)
+  if na < nb || (na > nb && nt != nb) || nt < nb { None } else {
+    var out: List(Arch) := Nil
+    var ids: Ordmap(u64, Unit) := Ordmap::empty()
+    var ok := true
+    var i: u64 := 0
+    while ok && i < nt {
+      match arch_at(&t, i) {
+        None => { ok := false }
+        Some(x) => if i >= nb { out := Cons(x, out) } else {
+          match #(arch_at(&a, i), arch_at(&b, i)) {
+            #(Some(y), Some(z)) => match take_arch(&x, &y, &z) {
+              None => { ok := false }
+              Some(made) => {
+                out := Cons(made, out)
+                let pages := max(page_count(&y.pages), page_count(&z.pages))
+                let idc := Vec::len(&y.types)
+                var j: u64 := 0
+                while j < pages { if stamp_at(&y, j, idc) != stamp_at(&z, j, idc) { ids := ids_in(&y, j, ids); ids := ids_in(&z, j, ids) }; j := j + 1 }
+              }
+            }
+            _ => { ok := false }
+          }
+        }
+      }
+      i := i + 1
+    }
+    // Archetypes `a` added after `b`'s, with every row they hold.
+    while ok && i < na {
+      match arch_at(&a, i) {
+        Some(y) => { out := Cons(y, out); var j: u64 := 0; while j < page_count(&y.pages) { ids := ids_in(&y, j, ids); j := j + 1 } }
+        None => { ok := false }
+      }
+      i := i + 1
+    }
+    if ok { Some(Taken { arches: array_rev(out), ids: ids }) } else { None }
+  }
+}
+// Positions of the candidate IDs that `a` moved from `b`'s, where `t`
+// still has `b`'s; None when `t` moved one of them itself.
+fn take_positions(t: &Version, a: &Version, b: &Version, ids: List(u64)): Option(List(u64 × u64)) ! {div, overflow} {
+  var rest := ids
+  var out: List(u64 × u64) := Nil
+  var ok := true
+  while ok && rest != Nil {
+    match rest {
+      Cons(id, tail) => {
+        let la := location(&a, id)
+        let lb := location(&b, id)
+        if la != lb { if location(&t, id) == lb { out := Cons(#(id, la), out) } else { ok := false } }
+        rest := tail
+      }
+      Nil => {}
+    }
+  }
+  if ok { Some(List::reverse(out)) } else { None }
+}
+// The cells of `t` with every cell `a` changed from `b`; None when `t`
+// changed one of them itself. A cell set for the first time comes after
+// the cells `t` already set, in the order `a` set them after `b`'s.
+fn take_cells(t: &Version, a: &Version, b: &Version): Option(&rc Vec(Cell)) ! {div, overflow} {
+  let n := max(size(&t.states), max(size(&a.states), size(&b.states)))
+  let here := count_set(&t)
+  let before := count_set(&b)
+  var out: List(Cell) := Nil
+  var ok := true
+  var changed := false
+  var i: u64 := 0
+  while ok && i < n {
+    let ca := cell_of(&a, i)
+    let cb := cell_of(&b, i)
+    let ct := cell_of(&t, i)
+    if same_cell(&ca, &cb) { out := Cons(ct, out) } else if not(same_cell(&ct, &cb)) { ok := false } else {
+      changed := true
+      let order := if ct.order != 0 { ct.order } else if ca.order == 0 { 0 } else { ca.order + here - before }
+      out := Cons(Cell { version: ca.version, order: order, value: ca.value }, out)
+    }
+    i := i + 1
+  }
+  if not(ok) { None } else if changed { Some(array_rev(out)) } else { Some(t.states) }
+}
+// Namespace `ns` takes what one run wrote in another namespace of `w`:
+// `before` and `after` are that namespace's versions around the run's
+// commit. Valid where `ns`'s current version is still `before` at every
+// part the run wrote: each chunk whose stamp differs between `after` and
+// `before` (and, for an archetype whose rows were appended or compacted,
+// the whole archetype), each ID whose position differs, each State cell
+// that differs, the tick when it differs, and no archetype of its own when
+// the run made one. `ns` then gets a new version (number + 1, same epoch)
+// holding `after`'s chunks there and its own elsewhere; `info` is recorded
+// as its commit record, and its entity counter becomes `next_id`.
+// `Ok(false)`, and nothing changes, when it is not valid.
+pub fn share_commit(w: &mut World, ns: u64, before: &Version, after: &Version, next_id: u64, info: Changes): Result(Bool, Text) ! {div, overflow} {
+  match #(meta(&w, ns), version_of(&w, ns)) {
+    #(Some(m), Some(t)) => {
+      let tick_ok := after.tick == before.tick || t.tick == before.tick
+      let taken := if not(tick_ok) { None } else { take_arches(&t, &after, &before) }
+      match taken {
+        None => Ok(false)
+        Some(parts) => match #(take_positions(&t, &after, &before, List::map((e: u64 × Unit) => e.fst, Ordmap::entries(parts.ids))), take_cells(&t, &after, &before)) {
+          #(Some(moves), Some(cells)) => {
+            let ix := match moves { Nil => Ok(t.ids), _ => set_positions(&t.ids, moves) }
+            match ix {
+              Err(e) => Err(e)
+              Ok(ids) => {
+                let tick := if after.tick != before.tick { after.tick } else { t.tick }
+                put_version(&mut w, ns, Version { arches: parts.arches, ids: ids, bound: max(t.bound, after.bound), states: cells, tick: tick })
+                let number := m.number + 1
+                var mine := info
+                mine.revision := number
+                var list := Cons(mine, records_of(&w, ns))
+                var kept := m.kept + 1
+                var floor := m.floor
+                if kept > 2 * record_limit() { list := keep(list, record_limit()); floor := oldest(list); kept := record_limit() }
+                put_records(&mut w, ns, list)
+                match meta_mut(&mut w, ns) { Some(mm) => { mm.number := number; mm.kept := kept; mm.floor := floor; mm.next_id := next_id }, None => {} }
+                Ok(true)
+              }
+            }
+          }
+          _ => Ok(false)
+        }
+      }
+    }
+    _ => Err("unknown namespace")
+  }
+}
+fn keep(xs: List(Changes), n: u64): List(Changes) ! {overflow} { match xs { Nil => Nil, Cons(c, rest) => if n == 0 { Nil } else { Cons(c, keep(rest, n - 1)) } } }
+fn oldest(xs: List(Changes)): u64 { match xs { Nil => 0, Cons(c, rest) => match rest { Nil => c.revision, _ => oldest(rest) } } }
+
+// The newest commit record of namespace `ns`.
+pub fn newest_change(w: &World, ns: u64): Option(Changes) { match records_of(&w, ns) { Cons(c, _) => Some(c), Nil => None } }
+pub fn next_id_of(w: &World, ns: u64): Option(u64) { match meta(&w, ns) { Some(m) => Some(m.next_id), None => None } }
+// Whether namespaces `x` and `y` hold the column of world type `ty` as the
+// same chunks in every archetype that has it (tests and tools).
+pub fn same_column(w: &World, x: u64, y: u64, ty: u64): Bool ! {div, overflow} {
+  match #(version_of(&w, x), version_of(&w, y)) {
+    #(Some(a), Some(b)) => column_alike(&a, &b, ty)
+    _ => false
+  }
+}
+// The column alone (tick, cells and other archetypes aside).
+fn column_alike(a: &Version, b: &Version, ty: u64): Bool ! {div, overflow} {
+  if arch_count(&a) != arch_count(&b) { false } else {
+    var i: u64 := 0
+    var same := true
+    while same && i < arch_count(&a) {
+      match #(arch_at(&a, i), arch_at(&b, i)) {
+        #(Some(x), Some(y)) => match type_column(&x.types, ty) { Some(_) => { same := same_rows(&x, &y, [ty]) }, None => {} }
+        _ => { same := false }
+      }
+      i := i + 1
+    }
+    same
+  }
+}

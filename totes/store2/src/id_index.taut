@@ -1,0 +1,132 @@
+import std::base
+import std::list
+import "nodes.taut" { at, size }
+import "value.taut" { word_at }
+import "chunk.taut" { copy_into }
+
+// Entity ID -> packed position (0: no row), a persistent 64-way tree of
+// one recursive node type (parallel.md §1): an inner node holds 64
+// children (`kids`), a leaf 64 positions (`words`; `kids` empty). The root
+// is at level `height` (digit `height` of an ID picks its child); it starts
+// at level 4 (IDs below 2^30 need no growth) and gains a level whenever an
+// ID needs one. A leaf that holds no position any more is dropped (None),
+// and so is a node whose children are all None: a despawned range costs
+// nothing.
+pub(open) struct IxNode { kids: &rc Vec(Option(IxNode)), words: &rc Vec(u64) }
+pub(open) struct IdIndex { height: u64, root: IxNode }
+
+fn base_height(): u64 { 4 }
+fn none_kids(): Vec(Option(IxNode)) ! {div, overflow} { var v: Vec(Option(IxNode)) := Vec::new(); var i: u64 := 0; while i < 64 { Vec::push(&mut v, None); i := i + 1 }; v }
+pub fn empty_index(): IdIndex ! {div, overflow} { IdIndex { height: base_height(), root: IxNode { kids: &rc none_kids(), words: &rc Vec::new() } } }
+fn digit(id: u64, level: u64): u64 ! {overflow} { if level >= 11 { 0 } else { U64::and(U64::shr(id, 6 * level), 63) } }
+// Whether IDs below 64^(level+1) cover `id`.
+fn covers(level: u64, id: u64): Bool ! {overflow} { level >= 10 || U64::shr(id, 6 * (level + 1)) == 0 }
+
+fn find(n: &IxNode, id: u64, level: u64): u64 ! {div, overflow} {
+  if level == 0 { word_at(&n.words, digit(id, 0)) } else {
+    match at(&n.kids, digit(id, level)) { Some(Some(c)) => find(&c, id, level - 1), _ => 0 }
+  }
+}
+pub fn lookup(ix: &IdIndex, id: u64): u64 ! {div, overflow} {
+  if not(covers(ix.height, id)) { 0 } else { find(&ix.root, id, ix.height) }
+}
+fn take_group(xs: List(u64 × u64), level: u64, g: u64): List(u64 × u64) × List(u64 × u64) ! {overflow} {
+  match xs {
+    Nil => #(Nil, Nil)
+    Cons(x, rest) => if digit(x.fst, level) == g { let more := take_group(rest, level, g); #(Cons(x, more.fst), more.snd) } else { #(Nil, xs) }
+  }
+}
+fn put_leaf(old: Option(IxNode), changes: List(u64 × u64)): Option(IxNode) ! {div, overflow} {
+  var ws: Vec(u64) := Vec::new()
+  match old { Some(l) => copy_into(&mut ws, &l.words, 0, 64), None => { var i: u64 := 0; while i < 64 { Vec::push(&mut ws, 0); i := i + 1 } } }
+  var rest := changes
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(c, tail) => { match Vec::get_mut(&mut ws, digit(c.fst, 0)) { Some(w) => { *w := c.snd }, None => {} }; rest := tail } } }
+  var live := false
+  var i: u64 := 0
+  while not(live) && i < 64 { live := word_at(&ws, i) != 0; i := i + 1 }
+  if live { Some(IxNode { kids: &rc Vec::new(), words: &rc ws }) } else { None }
+}
+// The node at `level` with `changes` (ascending IDs under it) put in; None
+// when nothing is left under it. `keep` keeps an empty node (the root).
+fn put(old: Option(IxNode), changes: List(u64 × u64), level: u64, keep: Bool): Option(IxNode) ! {div, overflow} {
+  if level == 0 { put_leaf(old, changes) } else {
+    var kids: Vec(Option(IxNode)) := Vec::new()
+    var rest := changes
+    var any := false
+    var g: u64 := 0
+    while g < 64 {
+      let before: Option(IxNode) := match old { Some(n) => match at(&n.kids, g) { Some(c) => c, None => None }, None => None }
+      let child: Option(IxNode) := match rest {
+        Cons(x, _) => if digit(x.fst, level) == g { let split := take_group(rest, level, g); rest := split.snd; put(before, split.fst, level - 1, false) } else { before }
+        Nil => before
+      }
+      match child { Some(_) => { any := true }, None => {} }
+      Vec::push(&mut kids, child)
+      g := g + 1
+    }
+    if any || keep { Some(IxNode { kids: &rc kids, words: &rc Vec::new() }) } else { None }
+  }
+}
+fn last_id(xs: List(u64 × u64)): u64 { match xs { Nil => 0, Cons(x, rest) => match rest { Nil => x.fst, _ => last_id(rest) } } }
+fn has_kid(n: &IxNode): Bool ! {div, overflow} {
+  var i: u64 := 0
+  var any := false
+  while not(any) && i < size(&n.kids) { match at(&n.kids, i) { Some(Some(_)) => { any := true }, _ => {} }; i := i + 1 }
+  any
+}
+// All `changes` (ascending IDs, each once) in one path copy.
+pub fn set_positions(ix: &IdIndex, changes: List(u64 × u64)): Result(IdIndex, Text) ! {div, overflow} {
+  let top := last_id(changes)
+  var height := ix.height
+  var root := IxNode { kids: ix.root.kids, words: ix.root.words }
+  while not(covers(height, top)) {
+    var kids := none_kids()
+    if has_kid(&root) { match Vec::get_mut(&mut kids, 0) { Some(k) => { *k := Some(root) }, None => {} } }
+    root := IxNode { kids: &rc kids, words: &rc Vec::new() }
+    height := height + 1
+  }
+  match changes {
+    Nil => Ok(IdIndex { height: height, root: root })
+    _ => match put(Some(root), changes, height, true) {
+      Some(r) => Ok(IdIndex { height: height, root: r })
+      None => Err("ID index lost its root")
+    }
+  }
+}
+fn count_under(n: &IxNode, level: u64, leaves: &mut u64, nodes: &mut u64): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < 64 {
+    match at(&n.kids, i) {
+      Some(Some(c)) => if level == 1 { *leaves := leaves + 1 } else { *nodes := nodes + 1; count_under(&c, level - 1, &mut leaves, &mut nodes) }
+      _ => {}
+    }
+    i := i + 1
+  }
+}
+// (leaves, nodes) of the index (the root not counted), for the audit and
+// the tests of leaf release.
+pub fn index_nodes(ix: &IdIndex): u64 × u64 ! {div, overflow} {
+  var leaves: u64 := 0
+  var nodes: u64 := 0
+  count_under(&ix.root, ix.height, &mut leaves, &mut nodes)
+  #(leaves, nodes)
+}
+fn entries_under(n: &IxNode, level: u64, base: u64, out: &mut List(u64 × u64)): Unit ! {div, overflow} {
+  var i: u64 := 64
+  while i > 0 {
+    i := i - 1
+    if level == 0 {
+      let pos := word_at(&n.words, i)
+      if pos != 0 { *out := Cons(#(base + i, pos), out) }
+    } else {
+      match at(&n.kids, i) { Some(Some(c)) => entries_under(&c, level - 1, base + U64::shl(i, 6 * level), &mut out), _ => {} }
+    }
+  }
+}
+// Every (ID, position) the index holds, ascending IDs.
+pub fn index_entries(ix: &IdIndex): List(u64 × u64) ! {div, overflow} {
+  var out: List(u64 × u64) := Nil
+  entries_under(&ix.root, ix.height, 0, &mut out)
+  out
+}

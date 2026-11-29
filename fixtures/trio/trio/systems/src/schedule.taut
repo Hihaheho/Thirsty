@@ -1,0 +1,14 @@
+// One phase, Tick: `wake`, `nap`, `tally`, then `bump`.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("trio.systems::primary::Tick")],
+    systems: [
+      SystemPlacement { phase: phase("trio.systems::primary::Tick"), body: system("trio.systems::wake") },
+      SystemPlacement { phase: phase("trio.systems::primary::Tick"), body: system("trio.systems::nap") },
+      SystemPlacement { phase: phase("trio.systems::primary::Tick"), body: system("trio.systems::tally") },
+      SystemPlacement { phase: phase("trio.systems::primary::Tick"), body: system("trio.systems::bump") }
+    ],
+  }
+}

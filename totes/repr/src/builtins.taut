@@ -1,0 +1,119 @@
+import "pages.taut" { Heap, allocate }
+import "memory.taut" { read_word, write_word }
+import "text.taut" { get_text, text_words, write_text }
+import "word.taut" { word_int, word_float, int_word, float_word }
+import "isa.taut" { Argument }
+
+fn text_result(h: &mut Heap, t: Text): u64 ! {div, divzero, overflow} {
+  let p := allocate(&mut h, text_words(&t))
+  write_text(&mut h.mem, p, 18446744073709551615, &t)
+}
+fn unary(h: &mut Heap, name: Text, w: u64, dst: u64): Result(u64, Text) ! {div, overflow, divzero} {
+  let x := word_float(w)
+  if name == "I64::of_float" {
+    if Float::is_nan(x) || x >= 9223372036854775808.0 || x < -9223372036854775808.0 {
+      Err("Float outside i64")
+    } else { Ok(int_word(I64::of_float(x))) }
+  } else if name == "Float::of_i64" {
+    Ok(float_word(Float::of_i64(word_int(w))))
+  } else if name == "Text::of_i64" {
+    Ok(text_result(&mut h, Text::of_i64(word_int(w))))
+  } else if name == "Text::of_u64" || name == "Text::of_nat" {
+    Ok(text_result(&mut h, Text::of_u64(w)))
+  } else if name == "U64::of_i64" {
+    if word_int(w) < 0 { Err("overflow") } else { Ok(w) }
+  } else if name == "I32::of_i64" {
+    let n := word_int(w)
+    if n < -2147483648 || n > 2147483647 { Err("overflow") } else { Ok(w) }
+  } else if name == "Text::len" {
+    match read_word(&h.mem, w + 1) { Some(n) => Ok(n), None => Err("text") }
+  } else if name == "Float::of_text" {
+    match get_text(&h.mem, w) {
+      Some(t) => match Float::of_text(t) {
+        Some(value) => { let wrote := write_word(&mut h.mem, dst + 1, float_word(value)); Ok(1) }
+        None => { let cleared := write_word(&mut h.mem, dst + 1, 0); Ok(0) }
+      }
+      None => Err("text")
+    }
+  } else if name == "Float::is_nan" {
+    Ok(if Float::is_nan(x) { 1 } else { 0 })
+  } else if name == "Text::of_float" {
+    Ok(text_result(&mut h, Text::of_float(x)))
+  } else if name == "I64::of_i32" || name == "U64::of_u32" || name == "U64::of_u8" || name == "U64::of_uhost" || name == "U64::of_nat" || name == "Nat::of_u64" {
+    Ok(w)
+  } else if name == "I64::of_u64" {
+    if w <= 9223372036854775807 { Ok(w) } else { Err("overflow") }
+  } else if name == "U32::of_u64" {
+    if w <= 4294967295 { Ok(w) } else { Err("overflow") }
+  } else if name == "U8::of_u64" { if w <= 255 { Ok(w) } else { Err("overflow") } } else {
+    match float1(
+      name,
+      x
+    ) { Some(y) => Ok(float_word(y)), None => Err(concat("unsupported builtin: ", name)) }
+  }
+}
+
+fn binary(h: &mut Heap, name: Text, a: u64, b: u64): Result(u64, Text) ! {div, overflow, divzero} {
+  if name == "Float::pow" {
+    Ok(float_word(Float::pow(word_float(a), word_float(b))))
+  } else if name == "Float::atan2" {
+    Ok(float_word(Float::atan2(word_float(a), word_float(b))))
+  } else if name == "div" { Ok(int_word(div(word_int(a), word_int(b)))) } else if name == "mod" {
+    Ok(int_word(mod(word_int(a), word_int(b))))
+  } else {
+    match #(get_text(&h.mem, a), get_text(&h.mem, b)) {
+      #(Some(x), Some(y)) => if name == "concat" {
+        Ok(text_result(&mut h, concat(x, y)))
+      } else if name == "Text::compare" {
+        Ok(int_word(Text::compare(&x, &y)))
+      } else { Err(concat("unsupported builtin: ", name)) }
+      _ => Err("text")
+    }
+  }
+}
+
+pub fn apply_builtin(
+  h: &mut Heap,
+  base: u64,
+  dst: u64,
+  name: Text,
+  args: List(Argument)
+): Result(u64, Text) ! {div, divzero, overflow} {
+  match args {
+    Cons(a, tail) => match read_word(&h.mem, base + a.src) {
+      None => Err("argument")
+      Some(x) => match tail {
+        Nil => unary(&mut h, name, x, dst)
+        Cons(b, Nil) => match read_word(
+          &h.mem,
+          base + b.src
+        ) { Some(y) => binary(&mut h, name, x, y), None => Err("argument") }
+        _ => Err("arity")
+      }
+    }
+    Nil => Err("arity")
+  }
+}
+fn float1(name: Text, x: Float): Option(Float) {
+  if name == "Float::abs" { Some(Float::abs(x))
+  } else if name == "Float::floor" { Some(Float::floor(x))
+  } else if name == "Float::ceil" { Some(Float::ceil(x))
+  } else if name == "Float::trunc" { Some(Float::trunc(x))
+  } else if name == "Float::round" { Some(Float::round(x))
+  } else if name == "Float::sqrt" { Some(Float::sqrt(x))
+  } else if name == "Float::cbrt" { Some(Float::cbrt(x))
+  } else if name == "Float::exp" { Some(Float::exp(x))
+  } else if name == "Float::ln" { Some(Float::ln(x))
+  } else if name == "Float::log2" { Some(Float::log2(x))
+  } else if name == "Float::log10" { Some(Float::log10(x))
+  } else if name == "Float::sin" { Some(Float::sin(x))
+  } else if name == "Float::cos" { Some(Float::cos(x))
+  } else if name == "Float::tan" { Some(Float::tan(x))
+  } else if name == "Float::asin" { Some(Float::asin(x))
+  } else if name == "Float::acos" { Some(Float::acos(x))
+  } else if name == "Float::atan" { Some(Float::atan(x))
+  } else if name == "Float::sinh" { Some(Float::sinh(x))
+  } else if name == "Float::cosh" { Some(Float::cosh(x))
+  } else if name == "Float::tanh" { Some(Float::tanh(x))
+  } else { None }
+}

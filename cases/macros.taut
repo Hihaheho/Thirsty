@@ -1,0 +1,59 @@
+import "../src/io.taut" { run_program }
+// Run from thirsty/ with permission to invoke the compiler.
+import std::base { List }
+import std::builtin::host { proc_run, stop }
+
+fn prefix(hay: List(u64), needle: List(u64)): Bool {
+  match needle {
+    Nil => true
+    Cons(n, ns) => match hay {
+      Nil => false
+      Cons(h, hs) => h == n && prefix(hs, ns)
+    }
+  }
+}
+
+fn found(hay: List(u64), needle: List(u64)): Bool ! {div} {
+  match hay {
+    Nil => prefix(Nil, needle)
+    Cons(_, rest) => prefix(hay, needle) || found(rest, needle)
+  }
+}
+
+fn mentions(out: Bytes, needle: Text): Bool ! {div} {
+  found(byte_list(out), byte_list(Bytes::of_text(needle)))
+}
+
+fn macros_test_1(): Unit ! {test(() -> Unit ! {proc_run})} {
+perform test("macros.taut::@trigger! rejects PhaseDone inside ∧ and says what to do", () => {
+  handle {
+    let out := run_program("tauto", ["check", "totes/macros/rejects/phase_done_and.taut"])
+    let failed := match out.status { Some(0) => false, _ => true }
+    expect(failed, "the fixture does not check")
+    expect(mentions(out.stdout, "PhaseDone cannot be combined with ∧"), "the diagnostic names the rule")
+    expect(mentions(out.stdout, "query_in_world"), "the diagnostic names the replacement")
+  } with { stop(message) => expect(false, message) }
+})
+}
+
+
+fn macros_test_2(): Unit ! {test(() -> Unit ! {proc_run})} {
+perform test("macros.taut::@trigger! rejects commit and wait in an inherit trigger and names independent start", () => {
+  handle {
+    let commits := run_program("tauto", ["check", "totes/macros/rejects/inherit_commit.taut"])
+    expect(match commits.status { Some(0) => false, _ => true }, "the commit fixture does not check")
+    expect(mentions(commits.stdout, "an inherit trigger runs inside the transaction"), "the diagnostic names the rule")
+    expect(mentions(commits.stdout, "name, after_commit"), "the diagnostic names independent start")
+    let waits := run_program("tauto", ["check", "totes/macros/rejects/inherit_wait.taut"])
+    expect(match waits.status { Some(0) => false, _ => true }, "the wait fixture does not check")
+    expect(mentions(waits.stdout, "cannot perform commit or wait"), "the diagnostic names wait")
+  } with { stop(message) => expect(false, message) }
+})
+}
+fn byte_list(b: Bytes): List(u64) ! {div} { List::map((x: u8) => U64::of_u8(x), Bytes::to_list(b)) }
+
+// The tests of this file, which tests/all.taut performs.
+pub fn macros_tests(): Unit ! {test(() -> Unit ! {proc_run})} {
+  macros_test_1()
+  macros_test_2()
+}

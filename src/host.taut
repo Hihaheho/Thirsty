@@ -1,0 +1,96 @@
+// The engine's host (docs/users-guide/rendering.md 「engine と pipeline」):
+// what joins the engine's run loop (src/run.taut) to the window, the GPU
+// device and the hand-over between the engine task and the process main
+// thread (src/window.taut), for any rendering pipeline plugin
+// (totes/pipeline, `Plugin(F, S)`).
+//
+// Threads. The program runs on the process main thread (`rust { main-thread
+// = true }` in Tauto.eure, needed by winit on macOS), which has the OS
+// default 8 MiB stack: it only opens the window, pulls events and draws. The
+// engine is deeply recursive, so it runs as a task (`executor = "threads"`,
+// 1024 MiB stacks): the whole run loop of src/run.taut, the running of
+// content, content compilation and the plugin's `decode`.
+//
+// Hand-over. After each tick the engine's side reads the frame the render
+// world presented (`present_frame`) where it lies in the engine's heap (the
+// plugin's `decode`) and puts it into the `Slot` under a Mutex; the main
+// thread draws the latest one. Offscreen (`--frames`) the engine waits until
+// the previous frame is written, so every tick gets its image; on a window a
+// newer frame replaces one not drawn yet. Back the other way, key presses
+// and releases go to the run loop with the reply, which sends them to the
+// render world's inbox as `Key` values, and closing the window (or Escape)
+// makes the engine stop after its tick. A headless run has no window and no
+// device: the task runs and the main thread waits for it.
+import std::base { List }
+import std::text_ops { Text }
+import std::builtin::host { Mutex, Task, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, stop, wait }
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle }
+import "run.taut" { HostReply, run_project }
+import "window.taut" { Output, Slot, failed, finished, hand_over, offscreen, read_slot, wait_done, wait_drawn, windowed }
+import pipeline::pipeline { Plugin }
+
+fn first_frame<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), h: &Heap, ts: &Types, xs: List(Text × Handle)): Option(Result(F, Text)) ! {div, divzero, overflow} {
+  match xs {
+    Nil => None
+    Cons(c, rest) => if c.fst == "render::view" { Some((p.decode)(&h, &ts, c.snd)) } else { first_frame(p, &h, &ts, rest) }
+  }
+}
+
+// The engine task's side of the hand-over.
+fn exchange<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), cell: Mutex(Slot(F)), every: Bool, h: &Heap, ts: &Types, frames: List(Text × Handle)): HostReply ! {sleep, div, divzero, overflow, mutex_claim, wait} {
+  if every { wait_drawn(cell) }
+  let handed := hand_over(cell, first_frame(p, &h, &ts, frames))
+  HostReply { go_on: handed.fst, keys: handed.snd }
+}
+
+// Runs the engine (`args` as src/run.taut reads them) on a task and
+// draws what it presents with `p` into `out`. Returns the first error of the
+// drawing or of the engine.
+pub fn host<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), out: Output, args: List(Text)): Result((), Text) ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
+  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+} {
+  let every := match out { Offscreen(_, _) => true, Window(_) => false }
+  let cell := perform mutex_new(Slot { frame: None, seq: 0, done: false, closing: false, error: None, keys: Nil })
+  let engine := perform spawn(() => {
+    handle {
+      run_project(args, true, not(every), (h: &Heap, ts: &Types, frames: List(Text × Handle)) => exchange(p, cell, every, &h, &ts, frames))
+    } with {
+      stop(m) => failed(cell, m)
+    }
+    finished(cell)
+  })
+  // Joined through the Slot (`done`), not the handle: an affine handle
+  // cannot stay live across the drawing code, which performs div and overflow.
+  Task::detach(engine)
+  let drawn := match out { Offscreen(dir, size) => offscreen(p, cell, dir, size), Window(size) => windowed(p, cell, size) }
+  wait_done(cell)
+  match #(drawn, read_slot(cell).error) {
+    #(Err(e), _) => Err(e)
+    #(_, Some(e)) => Err(e)
+    _ => Ok(#())
+  }
+}
+
+// No window, no device: the engine on a task, its frames dropped.
+pub fn headless(args: List(Text)): Result((), Text) ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout, stderr, overflow,
+  sleep, div, mutex_claim, mutex_new, spawn(() -> Unit ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait} {
+  let cell := perform mutex_new(Slot { frame: None, seq: 0, done: false, closing: false, error: None, keys: Nil })
+  let engine := perform spawn(() => {
+    handle {
+      run_project(args, false, false, (h: &Heap, ts: &Types, frames: List(Text × Handle)) => HostReply { go_on: true, keys: Nil })
+    } with {
+      stop(m) => failed_unit(cell, m)
+    }
+    finished_unit(cell)
+  })
+  Task::detach(engine)
+  wait_done(cell)
+  match read_slot(cell).error { Some(e) => Err(e), None => Ok(#()) }
+}
+
+fn failed_unit(cell: Mutex(Slot(Unit)), m: Text): Unit ! {mutex_claim, wait} { failed(cell, m) }
+fn finished_unit(cell: Mutex(Slot(Unit))): Unit ! {mutex_claim, wait} { finished(cell) }

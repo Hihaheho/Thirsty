@@ -1,0 +1,335 @@
+import "../src/memory.taut" { read_word, write_word }
+import "../src/clone.taut" { clone_row }
+import nir::model { NTy, NWidth }
+import "../src/pages.taut" { Heap, heap, mark, rewind, allocate }
+import "../src/types.taut" { Types, types, intern, at, add_capture_types }
+import "../src/pool.taut" { store_pool, fiber_pool, live, release_pool, take, give }
+import "../src/transfer.taut" { Object, references, copy_out, release, release_references, copy_row, release_row }
+import "../src/descriptor.taut" { Descriptor }
+import "../src/inspect.taut" { display }
+import "../src/build.taut" { Part, some_value, text_box, write_into }
+
+// Text `t` written at `dst` as a value of the run.
+fn put_text(h: &mut Heap, dst: u64, t: Text): Bool ! {div, overflow, divzero} {
+  let p := text_box(&mut h, t)
+  write_word(&mut h.mem, dst, p)
+}
+// `Some(t)` of the Option type `ty` written at `dst`.
+fn put_some_text(h: &mut Heap, ts: &Types, ty: NTy, dst: u64, t: Text): Bool ! {div, overflow, divzero} {
+  match some_value(&mut h, &ts, ty, PText(t)) {
+    Err(_) => false
+    Ok(x) => match write_into(&mut h, &ts, dst, x) { Ok(_) => true, Err(_) => false }
+  }
+}
+// Whether the value of type `ty` at `at` reads as `wanted` (inspect.taut `display`).
+fn shows(h: &Heap, ts: &Types, ty: NTy, at: u64, wanted: Text): Bool ! {div, overflow} {
+  display(&h.mem, &ts, ty, at) == Some(wanted)
+}
+
+perform test("store Text survives the run and the fiber owns a store reference", () => {
+  let ok := handle {
+    var h := heap(true)
+    var s := store_pool()
+    var f := fiber_pool(7)
+    var refs := references()
+    var ts := types()
+    let ty := NOption(NText)
+    let start := mark(&h)
+    match intern(Nil, &mut ts, ty) {
+      Err(_) => false
+      Ok(id) => match at(&ts, id) {
+        None => false
+        Some(d) => {
+          let a := allocate(&mut h, d.words)
+          let wrote := put_some_text(&mut h, &ts, ty, a, "往復")
+          match copy_out(&mut h, &mut s, &ts, ty, a, &mut refs, false) {
+            Err(_) => false
+            Ok(b) => {
+              rewind(&mut h, start)
+              match copy_out(&mut h, &mut f, &ts, ty, b + 1, &mut refs, true) {
+                Err(_) => false
+                Ok(k) => {
+                  let dropped := release(&mut h, &mut s, &ts, Box(ty), b)
+                  let same := shows(&h, &ts, ty, k + 1, "Option.Some#1 _=\"往復\"")
+                  let held := live(&s) == 1
+                  release_pool(&mut h, &mut f)
+                  let done := release_references(&mut h, &mut s, &ts, &mut refs)
+                  wrote && dropped && same && held && done && live(&s) == 0 && h.used == 0
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { divzero() => false, overflow() => false }
+  expect(ok, "reference counts and rewind")
+})
+
+perform test("a cloned Vec and its external copy own independent elements", () => {
+  let ok := handle {
+    var h := heap(true)
+    var ts := types()
+    var store := store_pool()
+    var refs := references()
+    let ty := NVec(NInt(NW64))
+    let start := mark(&h)
+    match intern(Nil, &mut ts, ty) {
+      Err(_) => false
+      Ok(id) => match at(&ts, id) {
+        None => false
+        Some(d) => {
+          let a := allocate(&mut h, 1)
+          let b := allocate(&mut h, 1)
+          let header := allocate(&mut h, 3)
+          let data := allocate(&mut h, 1)
+          let ready := write_word(&mut h.mem, a, header) && write_word(&mut h.mem, header, data) &&
+            write_word(&mut h.mem, header + 1, 1) && write_word(&mut h.mem, header + 2, 1) &&
+            write_word(&mut h.mem, data, 42) && clone_row(&mut h, &ts, d, a, b)
+          let changed := write_word(&mut h.mem, data, 17)
+          match copy_out(&mut h, &mut store, &ts, ty, b, &mut refs, false) {
+            Err(_) => false
+            Ok(root) => {
+              rewind(&mut h, start)
+              let got := match read_word(&h.mem, root + 1) {
+                Some(v) => match read_word(&h.mem, v) { Some(p) => read_word(&h.mem, p), None => None }
+                None => None
+              }
+              ready && changed && got == Some(42) && release(&mut h, &mut store, &ts, Box(ty), root) && live(&store) == 0
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "Vec header and buffer released after run rewind")
+})
+
+perform test("a failed transfer returns allocations and retained references", () => {
+  let ok := handle {
+    var h := heap(true)
+    var ts := types()
+    var store := store_pool()
+    var refs := references()
+    let ty := NPair(NText, NRef(NInt(NW64)))
+    match intern(Nil, &mut ts, ty) {
+      Err(_) => false
+      Ok(_) => {
+        let a := allocate(&mut h, 2)
+        let t := allocate(&mut h, 3)
+        let initial := write_word(&mut h.mem, t, 18446744073709551615) && write_word(&mut h.mem, a, t)
+        match copy_out(&mut h, &mut store, &ts, ty, a, &mut refs, false) {
+          Ok(_) => false
+          Err(e) => initial && e == "a borrow escapes the run" && live(&store) == 0
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "no live store boxes after a rejected borrow")
+})
+
+perform test("a closure copied out of a run retains its owned text capture", () => {
+  let ok := handle {
+    var h := heap(true)
+    var ts := types()
+    var store := store_pool()
+    var refs := references()
+    let ty := NFn(Nil, NText, "shared", "S")
+    let checkpoint := mark(&h)
+    match #(intern(Nil, &mut ts, ty), intern(Nil, &mut ts, NText)) {
+      #(Ok(_), Ok(id)) => match at(&ts, id) {
+        Some(d) => {
+          add_capture_types(&mut ts, [NText])
+          let row := allocate(&mut h, 1)
+          let env := allocate(&mut h, 3)
+          let ready := write_word(&mut h.mem, row, env) && write_word(&mut h.mem, env, 18446744073709551615) &&
+            write_word(&mut h.mem, env + 1, 0) && put_text(&mut h, env + 2, "capture")
+          match copy_out(&mut h, &mut store, &ts, ty, row, &mut refs, false) {
+            Ok(root) => {
+              rewind(&mut h, checkpoint)
+              let valid := match read_word(&h.mem, root + 1) {
+                Some(p) => shows(&h, &ts, NText, p + 2, "\"capture\"")
+                None => false
+              }
+              ready && valid && release(&mut h, &mut store, &ts, Box(ty), root) && live(&store) == 0
+            }
+            Err(_) => false
+          }
+        }
+        None => false
+      }
+      _ => false
+    }
+  } with { divzero() => false, overflow() => false }
+  expect(ok, "closure and capture survive rewind, then release to zero")
+})
+
+perform test("Slots transfers the state, vacant mark, marks and occupied rows", () => {
+  let ok := handle {
+    var h := heap(true)
+    var ts := types()
+    var store := store_pool()
+    var refs := references()
+    let checkpoint := mark(&h)
+    let t := NInt(NW64)
+    let ty := NStd("Slots", [t, t, t])
+    match intern(Nil, &mut ts, ty) {
+      Err(_) => false
+      Ok(_) => {
+        let row := allocate(&mut h, 1)
+        let head := allocate(&mut h, 6)
+        let values := allocate(&mut h, 2)
+        let flags := allocate(&mut h, 2)
+        let marks := allocate(&mut h, 2)
+        let vacant := allocate(&mut h, 1)
+        let ready := write_word(&mut h.mem, row, head) && write_word(&mut h.mem, head, values) &&
+          write_word(&mut h.mem, head + 1, 2) && write_word(&mut h.mem, head + 2, flags) &&
+          write_word(&mut h.mem, head + 3, marks) && write_word(&mut h.mem, head + 4, vacant) &&
+          write_word(&mut h.mem, head + 5, 11) && write_word(&mut h.mem, flags + 1, 1) &&
+          write_word(&mut h.mem, values + 1, 42) && write_word(&mut h.mem, marks, 7) &&
+          write_word(&mut h.mem, vacant, 9)
+        match copy_out(&mut h, &mut store, &ts, ty, row, &mut refs, false) {
+          Err(_) => false
+          Ok(root) => {
+            rewind(&mut h, checkpoint)
+            let copied := match read_word(&h.mem, root + 1) {
+              Some(p) => match #(read_word(&h.mem, p), read_word(&h.mem, p + 3), read_word(&h.mem, p + 4)) {
+                #(Some(v), Some(m), Some(k)) => read_word(&h.mem, v + 1) == Some(42) && read_word(&h.mem, m) == Some(7) && read_word(&h.mem, k) == Some(9) && read_word(&h.mem, p + 5) == Some(11)
+                _ => false
+              }
+              None => false
+            }
+            ready && copied && release(&mut h, &mut store, &ts, Box(ty), root) && live(&store) == 0
+          }
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "all owned Slots storage released after rewind")
+})
+
+perform test("embedded column rows share their text box without allocating row headers", () => {
+  let ok := handle {
+    var h := heap(true)
+    var ts := types()
+    var store := store_pool()
+    let ty := NOption(NText)
+    match intern(Nil, &mut ts, ty) {
+      Err(_) => false
+      Ok(id) => match at(&ts, id) {
+        None => false
+        Some(d) => {
+          let chunk := take(&mut h, &mut store, 1 + 2 * d.words)
+          let first := chunk + 1
+          let second := first + d.words
+          let start := mark(&h)
+          let src := allocate(&mut h, d.words)
+          let ready := write_word(&mut h.mem, chunk, 37) && put_some_text(&mut h, &ts, ty, src, "列")
+          let placed := copy_row(&mut h, &mut store, &ts, ty, src, first)
+          rewind(&mut h, start)
+          match placed {
+            Err(_) => false
+            Ok(_) => match copy_row(&mut h, &mut store, &ts, ty, first, second) {
+              Err(_) => false
+              Ok(_) => {
+                let count := live(&store)
+                let released := release_row(&mut h, &mut store, &ts, ty, first)
+                let retained := live(&store) == 2 && shows(&h, &ts, ty, second, "Option.Some#1 _=\"列\"")
+                ready && count == 2 && released && retained &&
+                  release_row(&mut h, &mut store, &ts, ty, second) && live(&store) == 1 &&
+                  read_word(&h.mem, chunk) == Some(37) &&
+                  give(&mut h, &mut store, chunk, 1 + 2 * d.words) && live(&store) == 0
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "two embedded rows retain one text allocation and leave their chunk header intact")
+})
+
+perform test("a rejected embedded row rolls back the references it retained", () => {
+  let ok := handle {
+    var h := heap(true)
+    var ts := types()
+    var store := store_pool()
+    let ty := NPair(NText, NRef(NInt(NW64)))
+    match intern(Nil, &mut ts, ty) {
+      Err(_) => false
+      Ok(_) => {
+        let text := take(&mut h, &mut store, 3)
+        let src := allocate(&mut h, 2)
+        let chunk := take(&mut h, &mut store, 3)
+        let ready := write_word(&mut h.mem, text, 1) && write_word(&mut h.mem, src, text) &&
+          write_word(&mut h.mem, chunk, 19)
+        match copy_row(&mut h, &mut store, &ts, ty, src, chunk + 1) {
+          Ok(_) => false
+          Err(reason) => ready && reason == "a borrow escapes the run" &&
+            read_word(&h.mem, text) == Some(1) && read_word(&h.mem, chunk) == Some(19) &&
+            release(&mut h, &mut store, &ts, StringBox, text) &&
+            give(&mut h, &mut store, chunk, 3) && live(&store) == 0
+        }
+      }
+    }
+  } with { overflow() => false }
+  expect(ok, "the original text owner and containing chunk survive a failed copy")
+})
+
+perform test("thirty transient boxes each reached twice are each copied once", () => {
+  let ok := handle {
+    var h := heap(true)
+    var s := store_pool()
+    var refs := references()
+    var ts := types()
+    let ty := NVec(NText)
+    let start := mark(&h)
+    match #(intern(Nil, &mut ts, NText), intern(Nil, &mut ts, ty)) {
+      #(Ok(text_id), Ok(_)) => match at(&ts, text_id) {
+        None => false
+        Some(text) => {
+          // A Vec of sixty texts in the run area: element 2i and 2i + 1 are the same box.
+          let head := allocate(&mut h, 3)
+          let data := allocate(&mut h, 60)
+          let slot := allocate(&mut h, 1)
+          var wrote := write_word(&mut h.mem, slot, head) && write_word(&mut h.mem, head, data) && write_word(&mut h.mem, head + 1, 60) && write_word(&mut h.mem, head + 2, 60)
+          var i: u64 := 0
+          while i < 30 {
+            wrote := wrote && put_text(&mut h, data + i * 2, concat("text ", Text::of_u64(i))) &&
+              (match read_word(&h.mem, data + i * 2) { Some(p) => write_word(&mut h.mem, data + i * 2 + 1, p), None => false })
+            i := i + 1
+          }
+          match copy_out(&mut h, &mut s, &ts, ty, slot, &mut refs, false) {
+            Err(_) => false
+            Ok(b) => {
+              rewind(&mut h, start)
+              // The root box, the Vec's head and its data, and one box for each text.
+              let boxes := live(&s) == 33
+              let out := match read_word(&h.mem, b + 1) { Some(p) => p, None => 0 }
+              let out_data := match read_word(&h.mem, out) { Some(p) => p, None => 0 }
+              var good := read_word(&h.mem, out + 1) == Some(60)
+              var last: u64 := 0
+              var j: u64 := 0
+              while good && j < 30 {
+                match #(read_word(&h.mem, out_data + j * 2), read_word(&h.mem, out_data + j * 2 + 1)) {
+                  #(Some(p), Some(q)) => {
+                    // One copy, owned twice, holding the text of its place.
+                    good := p == q && p != last && read_word(&h.mem, p) == Some(2) &&
+                      shows(&h, &ts, NText, out_data + j * 2, concat(concat("\"text ", Text::of_u64(j)), "\""))
+                    last := p
+                  }
+                  _ => { good := false }
+                }
+                j := j + 1
+              }
+              let dropped := release(&mut h, &mut s, &ts, Box(ty), b)
+              wrote && boxes && good && dropped && live(&s) == 0 && h.used == 0
+            }
+          }
+        }
+      }
+      _ => false
+    }
+  } with { divzero() => false, overflow() => false }
+  expect(ok, "sharing is kept across the copy")
+})

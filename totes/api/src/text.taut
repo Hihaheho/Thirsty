@@ -1,0 +1,70 @@
+import std::base
+
+// Text helpers std does not have. The engine and the totes use these from
+// here instead of their own copies.
+
+// Where `needle` first is in `t`, from byte `i` on.
+pub fn find_from(t: Text, needle: Text, i: u64): Option(u64) ! {div, overflow} {
+  if i + Text::len(needle) > Text::len(t) {
+    None
+  } else {
+    if Text::slice_or_empty(t, i, i + Text::len(needle)) == needle { Some(i) } else { find_from(t, needle, i + 1) }
+  }
+}
+
+// The number a run of decimal digits spells; `None` when `t` is not one.
+pub fn parse_dec(t: Text): Option(u64) ! {div, overflow} {
+  if Text::len(t) == 0 { None } else { parse_dec_from(t, 0, 0) }
+}
+
+fn parse_dec_from(t: Text, i: u64, acc: u64): Option(u64) ! {div, overflow} {
+  match Text::byte(t, i) {
+    None => Some(acc)
+    Some(b) => {
+      let c := U64::of_u8(b)
+      if c >= 48 && c <= 57 { parse_dec_from(t, i + 1, acc * 10 + (c - 48)) } else { None }
+    }
+  }
+}
+
+// `parts` in order as one text. It joins neighbours pairwise, round by round,
+// so a save of any size is put together without a recursion as deep as the
+// text is long.
+pub fn glue(parts: List(Text)): Text ! {div} {
+  match parts {
+    Nil => ""
+    Cons(only, Nil) => only
+    _ => glue(List::reverse(paired(parts, Nil)))
+  }
+}
+
+fn paired(xs: List(Text), acc: List(Text)): List(Text) ! {div} {
+  match xs {
+    Nil => acc
+    Cons(a, Nil) => Cons(a, acc)
+    Cons(a, Cons(b, rest)) => paired(rest, Cons(concat(a, b), acc))
+  }
+}
+
+// `parts` with `sep` between each two.
+pub fn glue_with(sep: Text, parts: List(Text)): Text ! {div} {
+  match parts { Nil => "", Cons(first, rest) => glue(Cons(first, separated(sep, rest, Nil))) }
+}
+
+fn separated(sep: Text, xs: List(Text), acc: List(Text)): List(Text) ! {div} {
+  match xs { Nil => List::reverse(acc), Cons(x, rest) => separated(sep, rest, Cons(x, Cons(sep, acc))) }
+}
+
+// `t` cut at each `sep`, a separator of any length (std's `Text::split_on`
+// takes one byte): `split_text("a,,b", ",")` is `["a", "", "b"]`.
+pub fn split_text(t: Text, sep: Text): List(Text) ! {div, overflow} {
+  match find_from(t, sep, 0) {
+    None => Cons(t, Nil)
+    Some(i) => Cons(Text::slice_or_empty(t, 0, i), split_text(Text::slice_or_empty(t, i + Text::len(sep), Text::len(t)), sep))
+  }
+}
+
+// Every `a` in `t` replaced by `b`.
+pub fn replace(t: Text, a: Text, b: Text): Text ! {div, overflow} {
+  glue_with(b, split_text(t, a))
+}

@@ -1,0 +1,430 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy, n_ty_eq }
+import repr::pages { Heap }
+import repr::types { Types, find }
+import repr::descriptor { Descriptor, Field, Variant }
+import repr::view { Handle }
+import repr::build { Part, construct_labelled, list_value, none_value, some_value }
+import repr::host { Entry }
+import "stores/write.taut" { Prior, Fact, before_value }
+import api::text { split_text }
+import "program.taut" { event_of, is_phase_done_event, is_tote_loaded }
+import "placement.taut" { BoundType }
+import "model.taut" { EventShape, Listen, Listener, Pending }
+
+// The same-world triggers on the store's mutations: the judging of their
+// conditions, their listeners (`listeners_of`) and the values they are called
+// with (`trigger_value`).
+// A value before an update or a removal is a `Before` (src/stores/write.taut)
+// that the engine keeps (`Kept`) until no material refers to it.
+
+pub(open) enum TriggerArgs {
+  Subjects(List(u64)),
+  // `Updated(C)` and `Removed(C)`: the entities, and for each the value C had
+  // before the earliest change of it in the material (declarations.md 「前の値」).
+  Changed(List(u64 × Prior)),
+  Both(TriggerArgs, TriggerArgs),
+  LeftOnly(TriggerArgs),
+  RightOnly(TriggerArgs)
+}
+
+pub(open) struct Subscription { id: i64, listen: Listen }
+pub(open) struct Fired { id: i64, args: TriggerArgs }
+pub(open) struct Boundary { pending: List(Pending), fired: List(Fired) }
+
+// ---- judging --------------------------------------------------------------------
+
+fn leaf_subject(listen: Listen, fact: Fact): Option(u64) {
+  match listen {
+    OnSpawned => match fact { WasSpawned(id) => Some(id), _ => None }
+    OnDespawned => match fact { WasDespawned(id) => Some(id), _ => None }
+    OnAdded(ty) => match fact { WasAdded(id, observed) => if ty == observed { Some(id) } else { None }, _ => None }
+    OnRemoved(ty) => match fact { WasRemoved(id, observed, _) => if ty == observed { Some(id) } else { None }, _ => None }
+    OnUpdated(ty) => match fact { WasUpdated(id, observed, _, _) => if ty == observed { Some(id) } else { None }, _ => None }
+    _ => None
+  }
+}
+
+fn has(ids: List(u64), id: u64): Bool {
+  match ids { Nil => false, Cons(head, rest) => head == id || has(rest, id) }
+}
+
+fn collect(facts: List(Fact), listen: Listen, reversed: List(u64)): List(u64) {
+  match facts {
+    Nil => List::reverse(reversed)
+    Cons(fact, tail) => match leaf_subject(listen, fact) {
+      None => collect(tail, listen, reversed)
+      Some(id) => if has(reversed, id) { collect(tail, listen, reversed) } else { collect(tail, listen, Cons(id, reversed)) }
+    }
+  }
+}
+
+fn subjects(ids: List(u64)): Option(TriggerArgs) {
+  match ids { Nil => None, Cons(_, _) => Some(Subjects(ids)) }
+}
+
+fn common(left: List(u64), right: List(u64)): List(u64) {
+  match left {
+    Nil => Nil
+    Cons(id, tail) => if has(right, id) { Cons(id, common(tail, right)) } else { common(tail, right) }
+  }
+}
+
+// The entity and the value before, of an update or a removal of component `ty`.
+// `Updated(C)` and `Removed(C)` both keep the two kinds as material, so the
+// value before is that of the earliest change, whichever kind it was.
+fn change_of(ty: u64, fact: Fact): Option(u64 × Prior) {
+  match fact {
+    WasUpdated(id, observed, _, old) => if ty == observed { Some(#(id, old)) } else { None }
+    WasRemoved(id, observed, old) => if ty == observed { Some(#(id, old)) } else { None }
+    _ => None
+  }
+}
+
+fn before_of(facts: List(Fact), ty: u64, id: u64): Option(Prior) {
+  match facts {
+    Nil => None
+    Cons(fact, rest) => match change_of(ty, fact) {
+      Some(c) => if c.fst == id { Some(c.snd) } else { before_of(rest, ty, id) }
+      None => before_of(rest, ty, id)
+    }
+  }
+}
+
+fn with_befores(facts: List(Fact), ty: u64, ids: List(u64)): List(u64 × Prior) {
+  match ids {
+    Nil => Nil
+    Cons(id, rest) => match before_of(facts, ty, id) {
+      Some(old) => Cons(#(id, old), with_befores(facts, ty, rest))
+      None => with_befores(facts, ty, rest)
+    }
+  }
+}
+
+fn changed(facts: List(Fact), listen: Listen, ty: u64): Option(TriggerArgs) {
+  match with_befores(facts, ty, collect(facts, listen, Nil)) {
+    Nil => None
+    pairs => Some(Changed(pairs))
+  }
+}
+
+fn relevant(listen: Listen, fact: Fact): Bool {
+  match listen {
+    OnAddedTogether(a, b) => match fact {
+      WasAdded(_, ty) => ty == a || ty == b
+      _ => false
+    }
+    OnBoth(left, right) => relevant(left, fact) || relevant(right, fact)
+    OnEither(left, right) => relevant(left, fact) || relevant(right, fact)
+    OnUpdated(ty) => match change_of(ty, fact) { Some(_) => true, None => false }
+    OnRemoved(ty) => match change_of(ty, fact) { Some(_) => true, None => false }
+    _ => match leaf_subject(listen, fact) { None => false, Some(_) => true }
+  }
+}
+
+fn evaluate(listen: Listen, facts: List(Fact)): Option(TriggerArgs) {
+  match listen {
+    OnBoth(left, right) => match evaluate(left, facts) {
+      None => None
+      Some(a) => match evaluate(right, facts) { Some(b) => Some(Both(a, b)), None => None }
+    }
+    OnEither(left, right) => match evaluate(left, facts) {
+      Some(a) => match evaluate(right, facts) { Some(b) => Some(Both(a, b)), None => Some(LeftOnly(a)) }
+      None => match evaluate(right, facts) { Some(b) => Some(RightOnly(b)), None => None }
+    }
+    OnAddedTogether(a, b) => subjects(common(collect(facts, OnAdded(a), Nil), collect(facts, OnAdded(b), Nil)))
+    OnUpdated(ty) => changed(facts, listen, ty)
+    OnRemoved(ty) => changed(facts, listen, ty)
+    _ => subjects(collect(facts, listen, Nil))
+  }
+}
+
+fn used(listen: Listen, args: TriggerArgs, fact: Fact): Bool {
+  match listen {
+    OnBoth(a, b) => match args {
+      Both(left, right) => used(a, left, fact) || used(b, right, fact)
+      _ => relevant(OnBoth(a, b), fact)
+    }
+    OnEither(a, b) => match args {
+      Both(left, right) => used(a, left, fact) || used(b, right, fact)
+      LeftOnly(left) => used(a, left, fact)
+      RightOnly(right) => used(b, right, fact)
+      _ => relevant(OnEither(a, b), fact)
+    }
+    OnAddedTogether(a, b) => match args {
+      Subjects(ids) => match fact {
+        WasAdded(id, ty) => (ty == a || ty == b) && has(ids, id)
+        _ => false
+      }
+      _ => relevant(OnAddedTogether(a, b), fact)
+    }
+    _ => relevant(listen, fact)
+  }
+}
+
+fn material(pending: List(Pending), id: i64): List(Fact) {
+  match pending {
+    Nil => Nil
+    Cons(entry, tail) => if entry.id == id { entry.facts } else { material(tail, id) }
+  }
+}
+
+fn only_relevant(listen: Listen, facts: List(Fact)): List(Fact) {
+  match facts { Nil => Nil, Cons(f, rest) => if relevant(listen, f) { Cons(f, only_relevant(listen, rest)) } else { only_relevant(listen, rest) } }
+}
+fn unused(listen: Listen, args: TriggerArgs, facts: List(Fact)): List(Fact) {
+  match facts { Nil => Nil, Cons(f, rest) => if used(listen, args, f) { unused(listen, args, rest) } else { Cons(f, unused(listen, args, rest)) } }
+}
+
+// A new tick starts with Nil. The caller supplies the subscriptions in
+// registration order and `fresh` in execution order.
+pub fn trigger_boundary(subscriptions: List(Subscription), pending: List(Pending), fresh: List(Fact)): Boundary ! {div} {
+  match subscriptions {
+    Nil => Boundary { pending: Nil, fired: Nil }
+    Cons(sub, tail) => {
+      let rest := trigger_boundary(tail, pending, fresh)
+      let available := List::append(material(pending, sub.id), only_relevant(sub.listen, fresh))
+      match evaluate(sub.listen, available) {
+        None => Boundary { pending: Cons(Pending { id: sub.id, facts: available }, rest.pending), fired: rest.fired }
+        Some(args) => Boundary {
+          pending: Cons(Pending { id: sub.id, facts: unused(sub.listen, args, available) }, rest.pending),
+          fired: Cons(Fired { id: sub.id, args: args }, rest.fired)
+        }
+      }
+    }
+  }
+}
+
+// ---- listeners -----------------------------------------------------------------------
+
+pub(open) effect listener_error(reason: Text): Never resume 0
+
+fn unref(ty: NTy): NTy { match ty { NRef(t) => unref(t), _ => ty } }
+
+fn leaf_of(name: Text): Text ! {div, overflow} {
+  match List::last(split_text(name, "::")) { Some(l) => l, None => name }
+}
+
+fn type_label(ty: NTy): Text {
+  match unref(ty) { NData(name, _) => name, _ => "" }
+}
+
+// The world type number of component type `ty`.
+fn event_tag(types: &List(BoundType), ty: NTy): u64 ! {listener_error, div} {
+  let wanted := unref(ty)
+  match wanted {
+    NData(name, _) => match types {
+      Nil => perform listener_error(concat("unregistered component type: ", name))
+      Cons(x, rest) => if n_ty_eq(x.ty, wanted) { x.world } else { event_tag(rest, ty) }
+    }
+    _ => perform listener_error("expected a compiled component data type")
+  }
+}
+
+fn labelled(fs: List(Field), label: Text): Option(Field) {
+  match fs { Nil => None, Cons(f, rest) => if f.label == Some(label) { Some(f) } else { labelled(rest, label) } }
+}
+// The type of field `label` of the struct `ty`.
+fn field_type(ts: &Types, ty: NTy, label: Text): NTy ! {listener_error, div, overflow} {
+  match find(&ts, ty) {
+    None => perform listener_error(concat("the generation has no layout for the event type ", type_label(ty)))
+    Some(d) => match d.variants {
+      Cons(v, Nil) => match labelled(v.fields, label) {
+        Some(f) => f.ty
+        None => perform listener_error(Text::join("", ["the event type ", type_label(ty), " has no field ", label]))
+      }
+      _ => perform listener_error(concat("expected compiled struct: ", type_label(ty)))
+    }
+  }
+}
+// The item type of the List type `ty`.
+fn item_type(ts: &Types, ty: NTy): NTy ! {listener_error, div, overflow} {
+  match find(&ts, ty) {
+    None => perform listener_error("the generation has no layout for a List of an event")
+    Some(d) => match List::nth(&d.variants, Succ(Zero)) {
+      Some(cons) => match cons.fields { Cons(head, _) => head.ty, Nil => perform listener_error("an event field is not a List") }
+      None => perform listener_error("an event field is not a List")
+    }
+  }
+}
+
+fn both_sides(): Text { "both sides of And must be data events (Spawned, Despawned, Added, Removed, Updated, And, Or)" }
+fn either_side(): Text { "both sides of Or must be data events (Spawned, Despawned, Added, Removed, Updated, And, Or)" }
+
+// The `Listen` and the event shape of a trigger's first parameter type;
+// `None` for a type that is not a data event.
+fn data_event(ts: &Types, types: &List(BoundType), ty: NTy): Option(Listen × EventShape) ! {listener_error, div, overflow} {
+  let event := unref(ty)
+  match event {
+    NData(owner, args) => {
+      let leaf := leaf_of(owner)
+      match args {
+        Nil => if leaf == "Spawned" { Some(#(OnSpawned, EventList(event, field_type(&ts, event, "entities")))) } else if leaf == "Despawned" { Some(#(OnDespawned, EventList(event, field_type(&ts, event, "entities")))) } else { None }
+        Cons(t, Nil) => if leaf == "Added" {
+          let shape := EventList(event, field_type(&ts, event, "entities"))
+          match unref(t) {
+            NPair(a, b) => Some(#(OnAddedTogether(event_tag(types, a), event_tag(types, b)), shape))
+            _ => Some(#(OnAdded(event_tag(types, t)), shape))
+          }
+        } else if leaf == "Removed" || leaf == "Updated" {
+          let tag := event_tag(types, t)
+          let befores := field_type(&ts, event, "before")
+          let shape := EventChanged(event, field_type(&ts, event, "entities"), befores, item_type(&ts, befores))
+          Some(#(if leaf == "Removed" { OnRemoved(tag) } else { OnUpdated(tag) }, shape))
+        } else { None }
+        Cons(l, Cons(r, Nil)) => if leaf == "And" {
+          match data_event(&ts, types, l) {
+            None => perform listener_error(both_sides())
+            Some(a) => match data_event(&ts, types, r) {
+              None => perform listener_error(both_sides())
+              Some(b) => Some(#(OnBoth(a.fst, b.fst), EventAnd(event, a.snd, b.snd)))
+            }
+          }
+        } else if leaf == "Or" {
+          match data_event(&ts, types, l) {
+            None => perform listener_error(either_side())
+            Some(a) => match data_event(&ts, types, r) {
+              None => perform listener_error(either_side())
+              Some(b) => Some(#(OnEither(a.fst, b.fst), EventOr(event, field_type(&ts, event, "left"), field_type(&ts, event, "right"), a.snd, b.snd)))
+            }
+          }
+        } else { None }
+        _ => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn has_name(xs: &List(Text), name: Text): Bool { match xs { Nil => false, Cons(x, t) => x == name || has_name(t, name) } }
+
+fn listeners_from(
+  ts: &Types, types: &List(BoundType), entries: List(Entry), events: &List(Text × NTy), starts: &List(Text), i: i64
+): List(Listener) ! {listener_error, div, overflow} {
+  match entries {
+    Nil => Nil
+    Cons(t, rest) => match event_of(events, t.registration) {
+      None => listeners_from(&ts, types, rest, events, starts, i)
+      Some(ty) => if is_tote_loaded(&ty) { listeners_from(&ts, types, rest, events, starts, i) } else {
+        let found := handle { data_event(&ts, types, ty) } with {
+          listener_error(m) => perform listener_error(Text::join("", ["trigger ", t.registration, ": ", m]))
+        }
+        match found {
+          Some(f) => Cons(Listener { name: t.registration, id: i, listen: f.fst, shape: f.snd, independent: has_name(starts, t.registration) },
+            listeners_from(&ts, types, rest, events, starts, i + 1))
+          None => if is_phase_done_event(events, t.registration) { listeners_from(&ts, types, rest, events, starts, i) } else {
+            perform listener_error(concat("trigger has no event the engine runs; its first parameter type is one of Spawned, Despawned, Added(C), Removed(C), Updated(C), Added(A × B), And(L, R), Or(L, R), ToteLoaded or PhaseDone(World, Phase): ", t.registration))
+          }
+        }
+      }
+    }
+  }
+}
+
+// The same-world triggers: every trigger whose first parameter is a data
+// event, in registration order. `starts`: the triggers registered `after_commit`.
+pub fn listeners_of(
+  ts: &Types, types: &List(BoundType), entries: List(Entry), events: &List(Text × NTy), starts: &List(Text)
+): Result(List(Listener), Text) ! {div, overflow} {
+  handle { Ok(listeners_from(&ts, types, entries, events, starts, 0)) } with { listener_error(m) => Err(m) }
+}
+
+// ---- event values -----------------------------------------------------------------
+
+pub(open) effect event_error(reason: Text): Never resume 0
+
+fn built(r: Result(Handle, Text)): Handle ! {event_error} {
+  match r { Ok(x) => x, Err(m) => perform event_error(m) }
+}
+
+// What an event names its entities with: the `Entity` type and its
+// namespace type, the world they are in and their namespace.
+pub(open) struct Where { entity: NTy, space: NTy, world: Text, ns: u64 }
+
+pub fn entity_value(h: &mut Heap, ts: &Types, at: &Where, id: u64): Result(Handle, Text) ! {div, overflow, divzero} {
+  match construct_labelled(&mut h, &ts, at.space, "Mk", [#("slot", PNat(at.ns))]) {
+    Err(m) => Err(m)
+    Ok(space) => construct_labelled(&mut h, &ts, at.entity, "Mk", [#("id", PNat(id)), #("world", PText(at.world)), #("namespace", PValue(space))])
+  }
+}
+
+fn entity_values(h: &mut Heap, ts: &Types, at: &Where, ids: List(u64)): List(Handle) ! {event_error, div, overflow, divzero} {
+  match ids {
+    Nil => Nil
+    Cons(id, rest) => {
+      let one := built(entity_value(&mut h, &ts, at, id))
+      Cons(one, entity_values(&mut h, &ts, at, rest))
+    }
+  }
+}
+
+fn subjects_of(args: &TriggerArgs): List(u64) {
+  match args { Subjects(ids) => ids, Changed(pairs) => List::map((p: u64 × Prior) => p.fst, pairs), _ => Nil }
+}
+fn changes_of(args: &TriggerArgs): List(u64 × Prior) {
+  match args { Changed(pairs) => pairs, _ => Nil }
+}
+
+// `Before(C) { entity, value: &C }`: the borrow is the address of the value
+// before, in the store (src/stores/write.taut `before_value`).
+fn before_values(h: &mut Heap, ts: &Types, at: &Where, before: NTy, pairs: List(u64 × Prior)): List(Handle) ! {event_error, div, overflow, divzero} {
+  match pairs {
+    Nil => Nil
+    Cons(p, rest) => {
+      let entity := built(entity_value(&mut h, &ts, at, p.fst))
+      let value_type := match find(&ts, before) {
+        None => perform event_error("the generation has no layout for Before")
+        Some(d) => match d.variants {
+          Cons(v, Nil) => match labelled(v.fields, "value") { Some(f) => f.ty, None => perform event_error("Before has no field value") }
+          _ => perform event_error("Before is not a struct")
+        }
+      }
+      let value := before_value(&mut h, &ts, &p.snd, value_type)
+      let one := built(construct_labelled(&mut h, &ts, before, "Mk", [#("entity", PValue(entity)), #("value", PValue(value))]))
+      Cons(one, before_values(&mut h, &ts, at, before, rest))
+    }
+  }
+}
+
+fn event_value(h: &mut Heap, ts: &Types, at: &Where, shape: EventShape, args: TriggerArgs): Handle ! {event_error, div, overflow, divzero} {
+  match shape {
+    EventList(event, entities) => {
+      let es := built(list_value(&mut h, &ts, entities, entity_values(&mut h, &ts, at, subjects_of(&args))))
+      built(construct_labelled(&mut h, &ts, event, "Mk", [#("entities", PValue(es))]))
+    }
+    EventChanged(event, entities, befores, before) => {
+      let es := built(list_value(&mut h, &ts, entities, entity_values(&mut h, &ts, at, subjects_of(&args))))
+      let bs := built(list_value(&mut h, &ts, befores, before_values(&mut h, &ts, at, before, changes_of(&args))))
+      built(construct_labelled(&mut h, &ts, event, "Mk", [#("entities", PValue(es)), #("before", PValue(bs))]))
+    }
+    EventOr(event, left, right, l, r) => {
+      let a := match args {
+        Both(x, _) => { let v := event_value(&mut h, &ts, at, l, x); built(some_value(&mut h, &ts, left, PValue(v))) }
+        LeftOnly(x) => { let v := event_value(&mut h, &ts, at, l, x); built(some_value(&mut h, &ts, left, PValue(v))) }
+        RightOnly(_) => built(none_value(&mut h, &ts, left))
+        _ => perform event_error("an Or event fired without either side")
+      }
+      let b := match args {
+        Both(_, y) => { let v := event_value(&mut h, &ts, at, r, y); built(some_value(&mut h, &ts, right, PValue(v))) }
+        RightOnly(y) => { let v := event_value(&mut h, &ts, at, r, y); built(some_value(&mut h, &ts, right, PValue(v))) }
+        _ => built(none_value(&mut h, &ts, right))
+      }
+      built(construct_labelled(&mut h, &ts, event, "Mk", [#("left", PValue(a)), #("right", PValue(b))]))
+    }
+    EventAnd(event, l, r) => match args {
+      Both(x, y) => {
+        let a := event_value(&mut h, &ts, at, l, x)
+        let b := event_value(&mut h, &ts, at, r, y)
+        built(construct_labelled(&mut h, &ts, event, "Mk", [#("left", PValue(a)), #("right", PValue(b))]))
+      }
+      _ => perform event_error("an And event fired without both sides")
+    }
+  }
+}
+
+// The value a data trigger is called with, built in the run area.
+pub fn trigger_value(h: &mut Heap, ts: &Types, at: &Where, shape: EventShape, args: TriggerArgs): Result(Handle, Text) ! {div, overflow, divzero} {
+  handle { Ok(event_value(&mut h, &ts, at, shape, args)) } with { event_error(m) => Err(m) }
+}

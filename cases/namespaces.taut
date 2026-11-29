@@ -1,0 +1,173 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Run from thirsty/ with read access to fixtures/ and permission to invoke
+// the compiler. fixtures/lanes: main has lanes::a (primary) and lanes::b
+// (inactive at the start). `tally` (both) counts Ticks; `doze` ([primary])
+// waits 3 ticks; `snooze` (both) waits 2; `control` (lanes::a) branches
+// lanes::b from the primary and activates it when its Ticks reads 5.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { branched, parked_in, started, stepped, with_active, with_primary }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/lanes/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/lanes", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+// lanes::b as a snapshot of lanes::a at the start, still inactive: it has
+// the marker entity the lanes systems are gated on (namespaces.md 「配置」),
+// which main's entity declarations put in the primary only.
+fn marked(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  result(branched(boot(), "main", "lanes::b", "lanes::a"))
+}
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn lane(e: &Engine, name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  find(observe_world_of(e, "main"), name)
+}
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs {
+    Nil => perform scenario_failed(concat("missing namespace: ", name))
+    Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) }
+  }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `name` of WorldState `ty` in namespace `ns` of main; -9 if unset.
+fn field(e: &Engine, ns: Text, ty: Text, name: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := lane(e, ns)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, name)
+    Nil => -9
+  }
+}
+fn ticks(e: &Engine, ns: Text): i64 ! {scenario_failed, div, overflow} { field(e, ns, "Ticks", "count") }
+fn pair(e: &Engine, ns: Text, ty: Text): i64 × i64 ! {scenario_failed, div, overflow} { #(field(e, ns, ty, "started"), field(e, ns, ty, "woke")) }
+
+fn namespaces_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("namespaces.taut::two active namespaces advance together and share the world's tick", () => {
+  handle {
+    let both := result(with_active(marked(), "main", "lanes::b", true))
+    let two := steps(both, 2)
+    expect(lane(&two, "lanes::a").tick == 2 && lane(&two, "lanes::b").tick == 2, "both namespaces are at tick 2")
+    expect(ticks(&two, "lanes::a") == 2 && ticks(&two, "lanes::b") == 2, "tally ran in each namespace every tick")
+    expect(lane(&two, "lanes::b").active && lane(&two, "lanes::a").primary, "lanes::b is active, lanes::a primary")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn namespaces_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("namespaces.taut::an inactive namespace runs nothing while the tick goes on and is at the world's tick when made active", () => {
+  handle {
+    let three := steps(marked(), 3)
+    expect(lane(&three, "lanes::a").tick == 3 && ticks(&three, "lanes::a") == 3, "the primary ran three ticks")
+    expect(not(lane(&three, "lanes::b").active) && ticks(&three, "lanes::b") == -9, "lanes::b ran nothing")
+    let on := result(with_active(three, "main", "lanes::b", true))
+    expect(lane(&on, "lanes::b").tick == 3, "made active, lanes::b is at the world's tick")
+    let four := steps(on, 1)
+    expect(lane(&four, "lanes::b").tick == 4 && ticks(&four, "lanes::b") == 1 && ticks(&four, "lanes::a") == 4, "then it advances with the primary")
+    expect(match with_active(four, "main", "lanes::a", false) { Err(m) => m == "the primary namespace cannot be made inactive", Ok(_) => false }, "the primary stays active")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn namespaces_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("namespaces.taut::a branch carries a parked continuation; the original and the copy resume independently", () => {
+  handle {
+    // Tick 0 in lanes::a: tally makes Ticks 1, snooze keeps 1 and waits two ticks.
+    let one := steps(boot(), 1)
+    let forked := result(branched(one, "main", "lanes::b", "lanes::a"))
+    expect(ticks(&forked, "lanes::b") == 1 && lane(&forked, "lanes::b").tick == 1, "lanes::b is a snapshot of lanes::a")
+    let active := result(with_active(forked, "main", "lanes::b", true))
+    // doze and snooze wait in lanes::a; the snapshot copies both into lanes::b.
+    expect(Nat::eq(parked_in(&active, "main"), Succ(Succ(Succ(Succ(Zero))))), "the branch took copies of both continuations")
+    let two := steps(active, 1)
+    expect(pair(&two, "lanes::a", "Snoozes") == #(-9, -9) && pair(&two, "lanes::b", "Snoozes") == #(-9, -9), "neither copy is due at tick 1")
+    let three := steps(two, 1)
+    expect(pair(&three, "lanes::a", "Snoozes") == #(1, 2), "the original woke in lanes::a with its local")
+    expect(pair(&three, "lanes::b", "Snoozes") == #(1, 2), "the copy woke in lanes::b with the same local and lanes::b's Ticks")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn namespaces_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("namespaces.taut::re-assigning the primary moves a [primary]-placed continuation", () => {
+  handle {
+    // Tick 0: doze keeps Ticks 1 and waits three ticks in lanes::a.
+    let one := steps(marked(), 1)
+    let on := result(with_active(one, "main", "lanes::b", true))
+    let moved := result(with_primary(on, "main", "lanes::b"))
+    expect(lane(&moved, "lanes::b").primary && not(lane(&moved, "lanes::a").primary), "lanes::b is primary")
+    expect(ticks(&moved, "lanes::a") == 1 && ticks(&moved, "lanes::b") == -9, "no state moved or synced")
+    let four := steps(moved, 3)
+    // lanes::b ran tally at ticks 1, 2 and 3; doze woke at tick 3 before it.
+    expect(pair(&four, "lanes::b", "Dozes") == #(1, 2), "doze resumed in the new primary with its old local")
+    expect(pair(&four, "lanes::a", "Dozes") == #(-9, -9), "and not in the old one")
+    expect(match with_primary(four, "main", "lanes::a") { Ok(_) => true, Err(_) => false }, "lanes::a, still active, can take it back")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn namespaces_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("namespaces.taut::content branches a namespace and makes it active, applied at the end of the world's step", () => {
+  handle {
+    let four := steps(boot(), 4)
+    expect(not(lane(&four, "lanes::b").active), "nothing requested before Ticks reads 5")
+    // In the fifth step tally makes Ticks 5 and control requests; the requests
+    // apply when the step ends.
+    let five := steps(four, 1)
+    expect(lane(&five, "lanes::b").active && lane(&five, "lanes::b").tick == 5, "lanes::b is active at the world's tick")
+    expect(ticks(&five, "lanes::b") == 5, "it took lanes::a's state as the step ended")
+    let seven := steps(five, 2)
+    expect(ticks(&seven, "lanes::b") == 7 && ticks(&seven, "lanes::a") == 7, "both advance from there")
+    expect(seven.diagnostics == Nil, Text::join(" | ", seven.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn namespaces_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  namespaces_test_1()
+  namespaces_test_2()
+  namespaces_test_3()
+  namespaces_test_4()
+  namespaces_test_5()
+}

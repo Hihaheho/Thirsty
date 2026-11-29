@@ -1,0 +1,426 @@
+import std::builtin::host { Child, ChildStream, Process, ProcessIo, Stdio, env, exit, fs_canonicalize, fs_create_dir, fs_list_dir, fs_read, fs_remove, fs_stat, fs_write, io_message, monotonic_clock, proc_close, proc_read, proc_run, proc_spawn, proc_wait, stdout, stop }
+import "verify_support.taut" { after, append, cat, dec, die, ends, fields, len_of, lines, list_last_of, make_dir, remove, replace, rev, slice, split, trim, write }
+
+// Runs every check of Thirsty at once and prints one line per suite and per
+// game: the root suite (tests/all.taut), the suites of the totes, and the
+// games boids and cells, run by the Rust-backend engine,
+// against their references (docs/users-guide/running.md 「全部を確かめる」).
+// From thirsty/:
+//
+//   tauto run --yes src/verify.taut
+//
+// While it runs, `target/content-cache/tauto-id` holds the SHA-256 of the
+// `tauto` on PATH, so the root suite reuses the compiled content of its
+// fixtures (src/compiler.taut `compile_content_cached`); it is removed at the end.
+// The suites run side by side, each in its own directory.
+//
+// The root tests run in release (`tauto test` has no `--release`): each file of tests/ is built with `tauto build
+// --release` and its binary is run the way `tauto test` runs one
+// (TAUTO_ENTRY=test, the report in TAUTO_TEST_REPORT); the report says which
+// tests passed and failed, and a test that started and never ended failed.
+// Every child has a time limit (`limits`) and is ended when it passes it:
+// the root tote's `trust.run.div` takes the step limit off the test binaries
+// too, so a test that loops would otherwise never stop.
+
+struct Job { name: Text, child: Option(Child), out: Text, err: Text, open_out: Bool, open_err: Bool, start: i64, status: Option(Option(u64)), limit: i64, timed_out: Bool }
+
+struct Done { name: Text, out: Text, err: Text, status: Option(u64), seconds: Text, timed_out: Bool, limit: i64 }
+
+// The time limits, in seconds: a build (the engine, the pixels, a file of
+// tests), a run of a test binary or of a tote's `tauto test`, a game run.
+fn build_limit(): i64 { 1800 }
+fn test_limit(): i64 { 900 }
+fn game_limit(): i64 { 120 }
+// The root suite (tests/all.taut) runs every case of cases/ in one binary.
+fn root_test_limit(): i64 { 3600 }
+
+// The references, in tests/references/.
+fn games(): List(Text × List(Text) × Text) {
+  [
+    #("boids", ["boids", "--headless", "--ticks", "10", "--dump"], "tests/references/boids.txt"),
+    #("cells", ["cells", "--headless", "--ticks", "3", "--dump"], "tests/references/cells.txt"),
+  ]
+}
+
+fn tote_suites(): List(Text) {
+  ["totes/macros", "totes/random"]
+}
+
+// The results of the suites among `done`, in the order of `dirs`.
+fn only_suites(done: List(Done), dirs: List(Text)): List(Done) {
+  match dirs { Nil => Nil, Cons(d, rest) => match named(done, d) { Some(x) => Cons(x, only_suites(done, rest)), None => only_suites(done, rest) } }
+}
+
+fn env_with_offline(): List(Text × Text) ! {env} {
+  // PATH, HOME and TMPDIR of this run (trust.run in Tauto.eure), and a cargo that fetches nothing.
+  // The evaluator's own step limit (10,000,000 by default) is raised for the
+  // root suite, which lowers whole fixtures to NIR inside one test. The engine
+  // runs need nothing: their step limit is off in Tauto.eure (`trust.run.div`).
+  Cons(#("CARGO_NET_OFFLINE", "true"), Cons(#("TAUTO_STEP_LIMIT", "100000000000000"), passed(["PATH", "HOME", "TMPDIR"])))
+}
+
+fn passed(names: List(Text)): List(Text × Text) ! {env} {
+  match names {
+    Nil => Nil
+    Cons(n, rest) => match perform env(n) { Ok(Some(v)) => Cons(#(n, v), passed(rest)), _ => passed(rest) }
+  }
+}
+
+// A job that could not start is a job that ended at once with the reason.
+fn spawn(name: Text, dir: Text, program: Text, args: List(Text), limit: i64): Job ! {proc_spawn, env, monotonic_clock, div} {
+  spawn_with(name, dir, program, args, Nil, limit)
+}
+
+fn spawn_with(name: Text, dir: Text, program: Text, args: List(Text), extra: List(Text × Text), limit: i64): Job ! {proc_spawn, env, monotonic_clock, div} {
+  let p := Process { program: program, args: args, dir: dir, env: append(extra, env_with_offline()), stdin: Bytes::of_text("") }
+  match perform proc_spawn(p, ProcessIo { stdin: StdioPiped, stdout: StdioPiped, stderr: StdioPiped }) {
+    Ok(child) => Job { name: name, child: Some(child), out: "", err: "", open_out: true, open_err: true, start: perform monotonic_clock(), status: None, limit: limit, timed_out: false }
+    Err(e) => Job { name: name, child: None, out: "", err: concat("could not start: ", io_message(e)), open_out: false, open_err: false, start: perform monotonic_clock(), status: Some(None), limit: limit, timed_out: false }
+  }
+}
+
+fn text_of(b: Bytes): Text {
+  match Text::of_bytes(b) { Some(t) => t, None => "(output that is not UTF-8)" }
+}
+
+// What arrived on one stream within a millisecond: Some(text), "" at its end; None when nothing yet.
+fn take(c: Child, which: ChildStream): Option(Text) ! {proc_read, monotonic_clock, div, overflow} {
+  match perform proc_read(c, which, 65536, Some(perform monotonic_clock() + 1000000)) {
+    Ok(b) => Some(text_of(b))
+    Err(_) => None
+  }
+}
+
+fn step(j: Job): Job ! {proc_read, proc_wait, proc_close, monotonic_clock, div, overflow} {
+  match j.child { None => j, Some(c) => over_time(step_child(j, c), c) }
+}
+
+// A job still running past its limit is ended (`proc_close`) and let go of.
+fn over_time(j: Job, c: Child): Job ! {proc_close, monotonic_clock, overflow} {
+  match j.status {
+    Some(_) => j
+    None => if perform monotonic_clock() - j.start > j.limit * 1000000000 {
+      perform proc_close(c)
+      Job { name: j.name, child: None, out: j.out, err: j.err, open_out: false, open_err: false, start: j.start, status: Some(None), limit: j.limit, timed_out: true }
+    } else { j }
+  }
+}
+
+fn step_child(j: Job, c: Child): Job ! {proc_read, proc_wait, monotonic_clock, div, overflow} {
+  let o := if j.open_out { take(c, ChildStdout) } else { None }
+  let out_open := match o { Some(t) => Text::len(t) != 0, None => j.open_out }
+  let out := match o { Some(t) => concat(j.out, t), None => j.out }
+  let e := if j.open_err { take(c, ChildStderr) } else { None }
+  let err_open := match e { Some(t) => Text::len(t) != 0, None => j.open_err }
+  let err := match e { Some(t) => concat(j.err, t), None => j.err }
+  let status := if out_open || err_open { None } else {
+    match perform proc_wait(c, Some(perform monotonic_clock() + 1000000)) {
+      Ok(s) => Some(s)
+      Err(_) => None
+    }
+  }
+  Job { name: j.name, child: j.child, out: out, err: err, open_out: out_open, open_err: err_open, start: j.start, status: status, limit: j.limit, timed_out: false }
+}
+
+fn seconds_since(start: i64): Text ! {monotonic_clock, div, overflow} {
+  let tenths := div(perform monotonic_clock() - start, 100000000)
+  cat([Text::of_i64(div(tenths, 10)), ".", Text::of_i64(mod(tenths, 10))])
+}
+
+fn step_all(jobs: List(Job)): List(Job) ! {proc_read, proc_wait, proc_close, monotonic_clock, div, overflow} {
+  match jobs { Nil => Nil, Cons(j, rest) => Cons(step(j), step_all(rest)) }
+}
+
+fn running(jobs: List(Job)): List(Job) {
+  match jobs { Nil => Nil, Cons(j, rest) => match j.status { Some(_) => running(rest), None => Cons(j, running(rest)) } }
+}
+
+fn ended(jobs: List(Job)): List(Done) ! {proc_close, monotonic_clock, div, overflow} {
+  match jobs {
+    Nil => Nil
+    Cons(j, rest) => match j.status {
+      Some(s) => {
+        match j.child { Some(c) => perform proc_close(c), None => #() }
+        Cons(Done { name: j.name, out: j.out, err: j.err, status: s, seconds: seconds_since(j.start), timed_out: j.timed_out, limit: j.limit }, ended(rest))
+      }
+      None => ended(rest)
+    }
+  }
+}
+
+// Steps every job until all have ended.
+fn wait_all(jobs: List(Job), done: List(Done)): List(Done) ! {proc_read, proc_wait, proc_close, monotonic_clock, div, overflow} {
+  match jobs {
+    Nil => done
+    _ => {
+      let stepped := step_all(jobs)
+      wait_all(running(stepped), append(done, ended(stepped)))
+    }
+  }
+}
+
+fn last_line(t: Text): Text ! {div, overflow} {
+  match list_last_of(lines(trim(t))) { Some(l) => l, None => "" }
+}
+
+fn ok(d: &Done): Bool { d.status == Some(0) }
+
+fn line(name: Text, pass: Bool, seconds: Text, what: Text): Unit ! {stdout, div} {
+  perform stdout(cat([if pass { "ok    " } else { "FAIL  " }, name, " (", seconds, " s): ", what, "\n"]))
+}
+
+// The last line of the output, or that the job was ended at its limit.
+fn summary(d: &Done, last: Text): Text ! {div} {
+  if d.timed_out { cat(["timed out after ", Text::of_i64(d.limit), " s"]) } else { last }
+}
+
+fn report_suite(d: Done): Bool ! {stdout, div, overflow} {
+  let pass := ok(&d)
+  line(d.name, pass, d.seconds, summary(&d, last_line(d.out)))
+  if pass { #() } else { perform stdout(cat([d.out, d.err])) }
+  pass
+}
+
+fn named(done: List(Done), name: Text): Option(Done) {
+  match done { Nil => None, Cons(d, rest) => if d.name == name { Some(d) } else { named(rest, name) } }
+}
+
+fn report_game(done: List(Done), game: Text × List(Text) × Text): Bool ! {proc_run, fs_write, stdout, stop, div, overflow} {
+  let #(name, _, reference) := game
+  match named(done, name) {
+    None => {
+      line(name, false, "0.0", "not run: the engine did not build")
+      false
+    }
+    Some(d) => {
+      // `cmp` compares the output with the reference.
+      let got := cat(["target/content-cache/", replace(name, " ", "-"), ".txt"])
+      write(got, d.out)
+      let same := ok(&d) && (match perform proc_run(Process { program: "/usr/bin/cmp", args: ["-s", got, reference], dir: "", env: Nil, stdin: Bytes::of_text("") }) { Ok(o) => o.status == Some(0), Err(_) => false })
+      line(name, same, d.seconds, if same { concat("same as ", reference) } else if ok(&d) { concat("differs from ", reference) } else { summary(&d, last_line(d.err)) })
+      same
+    }
+  }
+}
+
+fn spawn_suites(tauto: Text, dirs: List(Text)): List(Job) ! {proc_spawn, env, monotonic_clock, stop, div} {
+  match dirs { Nil => Nil, Cons(dir, rest) => Cons(spawn(dir, dir, tauto, ["test", "tests", "--yes"], test_limit()), spawn_suites(tauto, rest)) }
+}
+
+fn spawn_games(main: Text, gs: List(Text × List(Text) × Text)): List(Job) ! {proc_spawn, env, monotonic_clock, stop, div} {
+  match gs {
+    Nil => Nil
+    Cons(#(name, args, _), rest) => Cons(spawn(name, "", main, args, game_limit()), spawn_games(main, rest))
+  }
+}
+
+// Every line printed first, then whether all passed.
+fn report_suites(done: List(Done)): Bool ! {stdout, div, overflow} {
+  match done { Nil => true, Cons(d, rest) => { let a := report_suite(d)
+    let b := report_suites(rest)
+    a && b } }
+}
+
+fn report_games(done: List(Done), gs: List(Text × List(Text) × Text)): Bool ! {proc_run, fs_write, stdout, stop, div, overflow} {
+  match gs { Nil => true, Cons(g, rest) => { let a := report_game(done, g)
+    let b := report_games(done, rest)
+    a && b } }
+}
+
+// ---- the root tests, built in release and run as `tauto test` runs them
+
+// The files of tests/, by name.
+fn test_files(): List(Text) ! {fs_list_dir, stop, div, overflow} {
+  match perform fs_list_dir("tests") {
+    Ok(names) => taut_files(names)
+    Err(e) => die("tests", e)
+  }
+}
+
+fn taut_files(names: List(Text)): List(Text) ! {div, overflow} {
+  match names { Nil => Nil, Cons(n, rest) => if ends(n, ".taut") { Cons(n, taut_files(rest)) } else { taut_files(rest) } }
+}
+
+fn test_build_name(file: Text): Text ! {div} { cat(["build tests/", file]) }
+
+fn spawn_test_builds(tauto: Text, files: List(Text)): List(Job) ! {proc_spawn, env, monotonic_clock, div} {
+  match files {
+    Nil => Nil
+    Cons(f, rest) => Cons(spawn(test_build_name(f), "", tauto, ["build", "--yes", "--release", "--backend", "rust", concat("tests/", f)], build_limit()), spawn_test_builds(tauto, rest))
+  }
+}
+
+fn report_path(cache: Text, file: Text): Text ! {div} { cat([cache, "/", file, ".report"]) }
+
+// The binary of each built file, run with the environment `tauto test` gives
+// it, one file after another: their fixtures compile cells into the same
+// cells/target/thirsty (compile_content).
+fn run_tests(tauto: Text, root: Text, cache: Text, files: List(Text), built: List(Done)): List(Done) ! {proc_spawn, proc_read, proc_wait, proc_close, env, monotonic_clock, fs_remove, div, overflow} {
+  match files {
+    Nil => Nil
+    Cons(f, rest) => {
+      match named(built, test_build_name(f)) {
+        Some(b) => if ok(&b) {
+          let report := report_path(cache, f)
+          match perform fs_remove(report) { _ => #() }
+          let env := [#("TAUTO_ENTRY", "test"), #("TAUTO_TEST_REPORT", report), #("TAUTO_TEST_RETRIES", "0"), #("TAUTO_TEST_ROOT", root), #("TAUTO_EXE", tauto)]
+          let done := wait_all([spawn_with(concat("tests/", f), "", last_line(b.out), Nil, env, root_test_limit())], Nil)
+          append(done, run_tests(tauto, root, cache, rest, built))
+        } else { run_tests(tauto, root, cache, rest, built) }
+        None => run_tests(tauto, root, cache, rest, built)
+      }
+    }
+  }
+}
+
+// One test that did not pass: its name and why.
+struct Failure { name: Text, why: Text }
+
+// What a report file says (the lines of src/entry.rs of tauto-rt): the
+// selected tests, those started, those passed, those failed, and errors.
+struct Tally { selected: List(Text), started: List(Text), passed: List(Text), failed: List(Failure), errors: List(Text) }
+
+fn unescape(t: Text): Text ! {div, overflow} { replace(replace(replace(t, "\\n", "\n"), "\\t", "\t"), "\\\\", "\\") }
+
+fn tally_line(t: Tally, fs: List(Text)): Tally ! {div, overflow} {
+  match fs {
+    Cons(kind, Cons(a, more)) => {
+      let n := unescape(a)
+      if kind == "selected" { Tally { selected: Cons(n, t.selected), started: t.started, passed: t.passed, failed: t.failed, errors: t.errors } } else if kind == "start" { Tally { selected: t.selected, started: Cons(n, t.started), passed: t.passed, failed: t.failed, errors: t.errors } } else if kind == "passed" { Tally { selected: t.selected, started: t.started, passed: Cons(n, t.passed), failed: t.failed, errors: t.errors } } else if kind == "failed" { Tally { selected: t.selected, started: t.started, passed: t.passed, failed: Cons(Failure { name: n, why: match more { Cons(w, _) => unescape(w), Nil => "" } }, t.failed), errors: t.errors } } else if kind == "error" { Tally { selected: t.selected, started: t.started, passed: t.passed, failed: t.failed, errors: Cons(n, t.errors) } } else { t }
+    }
+    _ => t
+  }
+}
+
+fn tally(ls: List(Text), t: Tally): Tally ! {div, overflow} {
+  match ls { Nil => t, Cons(l, rest) => tally(rest, tally_line(t, split(l, "\t"))) }
+}
+
+fn has(xs: List(Text), x: Text): Bool { match xs { Nil => false, Cons(y, rest) => y == x || has(rest, x) } }
+
+fn failed_named(xs: List(Failure), x: Text): Bool { match xs { Nil => false, Cons(y, rest) => y.name == x || failed_named(rest, x) } }
+
+// The selected tests that neither passed nor failed: started and never
+// ended (the run stopped, or was ended at its limit), or never started.
+fn unfinished(t: &Tally, names: List(Text)): List(Failure) {
+  match names {
+    Nil => Nil
+    Cons(n, rest) => if has(t.passed, n) || failed_named(t.failed, n) { unfinished(t, rest) } else {
+      Cons(Failure { name: n, why: if has(t.started, n) { "started and never ended" } else { "never started" } }, unfinished(t, rest))
+    }
+  }
+}
+
+fn print_failures(xs: List(Failure)): Unit ! {stdout, div} {
+  match xs { Nil => #(), Cons(f, rest) => { perform stdout(cat(["  - ", f.name, ": ", f.why, "\n"])); print_failures(rest) } }
+}
+
+fn print_errors(xs: List(Text)): Unit ! {stdout, div} {
+  match xs { Nil => #(), Cons(e, rest) => { perform stdout(cat(["  error: ", e, "\n"])); print_errors(rest) } }
+}
+
+fn report_test_file(d: Done, cache: Text): Bool ! {fs_read, stdout, div, overflow} {
+  let file := after(d.name, 6)
+  let text := match perform fs_read(report_path(cache, file)) { Ok(t) => t, Err(_) => "" }
+  let t := tally(lines(text), Tally { selected: Nil, started: Nil, passed: Nil, failed: Nil, errors: Nil })
+  let bad := append(rev(t.failed), unfinished(&t, rev(match t.selected { Nil => t.started, s => s })))
+  let passed := len_of(&t.passed)
+  let pass := ok(&d) && (match bad { Nil => true, _ => false }) && (match t.errors { Nil => true, _ => false }) && passed > 0
+  let counts := cat([dec(passed), " passed, ", dec(len_of(&bad)), " failed (release)"])
+  line(d.name, pass, d.seconds, if d.timed_out { cat([summary(&d, ""), "; ", counts]) } else { counts })
+  print_failures(bad)
+  print_errors(t.errors)
+  if pass { #() } else { perform stdout(cat([d.out, d.err])) }
+  pass
+}
+
+// The builds of test files that failed are their own results; the rest are reported from their reports.
+fn report_tests(files: List(Text), built: List(Done), runs: List(Done), cache: Text): Bool ! {fs_read, stdout, div, overflow} {
+  match files {
+    Nil => true
+    Cons(f, rest) => {
+      let a := match named(runs, concat("tests/", f)) {
+        Some(d) => report_test_file(d, cache)
+        None => match named(built, test_build_name(f)) { Some(b) => report_suite(b), None => { line(concat("tests/", f), false, "0.0", "not built"); false } }
+      }
+      let b := report_tests(rest, built, runs, cache)
+      a && b
+    }
+  }
+}
+
+// The first `name` in a directory of PATH, as an absolute path.
+fn on_path(name: Text): Text ! {env, proc_run, stop, div, overflow} {
+  // `which` resolves it, so this run needs no read permission outside the tote.
+  match perform proc_run(Process { program: "/usr/bin/which", args: [name], dir: "", env: passed(["PATH"]), stdin: Bytes::of_text("") }) {
+    Ok(o) => if o.status == Some(0) { trim(text_of(o.stdout)) } else { perform stop(concat(name, " is not on PATH")) }
+    Err(e) => die("which", e)
+  }
+}
+
+// Exit 77: no GPU adapter (a sandbox, or a machine without a GPU), so skipped.
+fn report_pixels(done: List(Done)): Bool ! {stdout, div, overflow} {
+  match done {
+    Nil => { line("pixels", false, "0.0", "not run"); false }
+    Cons(d, _) => if d.status == Some(77) {
+      line("pixels", true, d.seconds, "skipped: no GPU adapter (run outside a sandbox to draw)")
+      true
+    } else { report_suite(d) }
+  }
+}
+
+fn canonical(path: Text): Text ! {fs_canonicalize, stop, div} {
+  match perform fs_canonicalize(path) { Ok(p) => p, Err(e) => die(path, e) }
+}
+
+fn verify(): Unit ! {env, proc_run, proc_spawn, proc_read, proc_wait, proc_close, monotonic_clock, fs_read, fs_write, fs_create_dir, fs_stat, fs_remove, fs_list_dir, fs_canonicalize, stdout, exit, stop, div, overflow} {
+  let start := perform monotonic_clock()
+  let tauto := on_path("tauto")
+  let sums := match perform proc_run(Process { program: "/usr/bin/shasum", args: ["-a", "256", tauto], dir: "", env: Nil, stdin: Bytes::of_text("") }) {
+    Ok(o) => text_of(o.stdout)
+    Err(e) => die("shasum", e)
+  }
+  let sha := match fields(sums) { Cons(h, _) => h, Nil => perform stop("shasum gave nothing") }
+  perform stdout(cat(["tauto ", tauto, " sha256 ", slice(sha, 0, 16), "\n"]))
+  match perform fs_stat("target/content-cache") { Ok(Some(_)) => #(), _ => { make_dir("target"); make_dir("target/content-cache") } }
+  write("target/content-cache/tauto-id", sha)
+  let cache := canonical("target/content-cache")
+  let root := canonical("tests")
+  let files := test_files()
+  // The engine binary is the build of this tote (src/main.taut); the last line
+  // of a build is its binary. The pixel test (src/pixels.taut) and each file
+  // of tests/ are built beside it, all in release.
+  let engine := spawn("engine build", "", tauto, ["build", "--yes", "--release", "--backend", "rust", "."], build_limit())
+  let pixels_build := spawn("pixels build", "", tauto, ["build", "--yes", "--release", "--backend", "rust", "src/pixels.taut"], build_limit())
+  let suites := spawn_suites(tauto, tote_suites())
+  // The suites are stepped with the builds: a child whose pipes are not read
+  // blocks, and its time limit runs from its start.
+  let built_and_suites := wait_all(append(Cons(engine, Cons(pixels_build, spawn_test_builds(tauto, files))), suites), Nil)
+  let built := built_and_suites
+  // The games run after the test files: both compile cells into cells/target/thirsty.
+  let runs := run_tests(tauto, root, cache, files, built)
+  let games_jobs := match named(built, "engine build") {
+    Some(b) => if ok(&b) { spawn_games(last_line(b.out), games()) } else {
+      perform stdout(cat([b.out, b.err]))
+      Nil
+    }
+    None => Nil
+  }
+  let pixels_jobs := match named(built, "pixels build") {
+    Some(b) => if ok(&b) { [spawn("pixels", "", last_line(b.out), Nil, test_limit())] } else { Nil }
+    None => Nil
+  }
+  let games_done := wait_all(games_jobs, Nil)
+  let pixels := match pixels_jobs { Nil => match named(built, "pixels build") { Some(b) => [b], None => Nil }, js => wait_all(js, Nil) }
+  let done := only_suites(built_and_suites, tote_suites())
+  remove("target/content-cache/tauto-id")
+  let tests_ok := report_tests(files, built, runs, cache)
+  let suites_ok := report_suites(done)
+  let games_ok := report_games(games_done, games())
+  let pixels_ok := report_pixels(pixels)
+  let all := tests_ok && suites_ok && games_ok && pixels_ok
+  perform stdout(cat([if all { "all passed" } else { "FAILED" }, " in ", seconds_since(start), " s\n"]))
+  if all { #() } else { perform exit(1) }
+}
+
+perform main(() => verify())

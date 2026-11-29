@@ -1,0 +1,11 @@
+// Fixture for cases/get.taut: one entity read with `get`
+// (declarations.md 「一つの entity を引く」).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: get.systems::primary::Go
+
+@ content
+mods = ["get"]

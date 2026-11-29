@@ -1,0 +1,214 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::pages { Heap, heap, mark, rewind }
+import repr::pool { Pool }
+import repr::types { Types, at }
+import repr::view { Handle }
+import repr::value_io { to_flat }
+import store2::value { Value, TypeKey, state_type }
+import store2::world { catalog, load_type_key, meta, primary_namespace, replace_version, version_of }
+import store2::version { Version, pin }
+import store2::export { Saved, SavedState, rev_export, states_export }
+import store2::restore { rev_restore }
+import store2::live { namespace_tick }
+import "worlds.taut" { Numbering, StateKeys, WorldStore, TypeName, descriptor_of_type, store_inner, store_inner_mut, type_key, type_name }
+import "write.taut" { loaded_handle, value_of_flat }
+
+// What a namespace holds, written out and read back, on store2 (the same API
+// as src/stores/saved.taut). store2 exports `Value`s in the order
+// `encode` expects; each is loaded into a scratch heap of its own for `encode`, and a
+// decoded value is flattened back into a `Value` for the restore.
+
+pub(open) enum SavedRow(A: Shared) { RowArchetype(List(TypeName)), RowEntity(u64), RowComponent(TypeName, u64, A) }
+pub(open) struct SavedCell(A: Shared) { owner: Text, key: TypeName, version: u64, value: A }
+pub(open) struct Exported(A: Shared) { tick: i64, active: Bool, next_id: u64, rows: List(SavedRow(A)), cells: List(SavedCell(A)) }
+
+fn names_of(ks: List(TypeKey)): List(TypeName) { match ks { Nil => Nil, Cons(k, rest) => Cons(type_name(k), names_of(rest)) } }
+fn keys_of(ns: List(TypeName)): List(TypeKey) { match ns { Nil => Nil, Cons(n, rest) => Cons(type_key(n), keys_of(rest)) } }
+
+// One stored value of world type `ty` given to `encode`.
+fn encoded<A: Shared>(
+  scratch: &mut Heap, ts: &Types, n: &Numbering, ty: u64, v: &Value,
+  encode: (&Heap, &Types, Handle) -> Result(A, Text) ! {div, overflow}
+): Result(A, Text) ! {div, overflow} {
+  let checkpoint := mark(&scratch)
+  let out := match loaded_handle(&mut scratch, &ts, &n, ty, &v) { Err(e) => Err(e), Ok(x) => encode(&scratch, &ts, x) }
+  rewind(&mut scratch, checkpoint)
+  out
+}
+fn rows_out<A: Shared>(
+  scratch: &mut Heap, ts: &Types, n: &Numbering, xs: List(Saved(u64 × Value)),
+  encode: (&Heap, &Types, Handle) -> Result(A, Text) ! {div, overflow}
+): Result(List(SavedRow(A)), Text) ! {div, overflow} {
+  var out: List(SavedRow(A)) := Nil
+  var error: Option(Text) := None
+  var rest := xs
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(x, tail) => {
+        match x {
+          SavedArchetype(ks) => { out := Cons(RowArchetype(names_of(ks)), out) }
+          SavedEntity(id) => { out := Cons(RowEntity(id), out) }
+          SavedComponent(k, version, tv) => match encoded(&mut scratch, &ts, &n, tv.fst, &tv.snd, encode) {
+            Ok(a) => { out := Cons(RowComponent(type_name(k), version, a), out) }
+            Err(e) => { error := Some(e) }
+          }
+        }
+        rest := tail
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+fn cells_out<A: Shared>(
+  scratch: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, xs: List(SavedState(u64 × Value)),
+  encode: (&Heap, &Types, Handle) -> Result(A, Text) ! {div, overflow}
+): Result(List(SavedCell(A)), Text) ! {div, overflow} {
+  var out: List(SavedCell(A)) := Nil
+  var error: Option(Text) := None
+  var rest := xs
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(c, tail) => {
+        match state_type(catalog(store_inner(s)), c.value.fst) {
+          None => { error := Some("a State cell has no type") }
+          Some(ty) => match encoded(&mut scratch, &ts, &n, ty, &c.value.snd, encode) {
+            Ok(a) => { out := Cons(SavedCell { owner: c.owner, key: type_name(c.key), version: c.version, value: a }, out) }
+            Err(e) => { error := Some(e) }
+          }
+        }
+        rest := tail
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+
+pub fn export_namespace<A: Shared>(
+  h: &Heap, ts: &Types, n: &Numbering, s: &WorldStore, ns: u64,
+  encode: (&Heap, &Types, Handle) -> Result(A, Text) ! {div, overflow}
+): Option(Result(Exported(A), Text)) ! {div, overflow} {
+  let w := store_inner(s)
+  match #(meta(&w, ns), version_of(&w, ns)) {
+    #(Some(m), Some(v)) => {
+      let keep := (k: u64, x: &Value) => Ok(#(k, Value { words: x.words, blob: x.blob }))
+      var scratch := heap(false)
+      Some(match #(namespace_tick(&w, ns), rev_export(catalog(&w), &v, keep), states_export(catalog(&w), &v, keep)) {
+        #(Ok(tick), Ok(rows), Ok(states)) => match #(rows_out(&mut scratch, &ts, &n, rows, encode), cells_out(&mut scratch, &ts, &n, s, states, encode)) {
+          #(Ok(rs), Ok(cs)) => Ok(Exported { tick: tick, active: m.active, next_id: m.next_id, rows: rs, cells: cs })
+          #(Err(e), _) | #(_, Err(e)) => Err(e)
+        }
+        #(Err(e), _, _) | #(_, Err(e), _) | #(_, _, Err(e)) => Err(e)
+      })
+    }
+    _ => None
+  }
+}
+
+// A saved namespace built beside the running one (store2's restored version).
+pub struct Restored { ns: u64, version: Version }
+
+// One saved value of the stored type `name` decoded in the run area and
+// flattened into a `Value`; the run area is rewound after.
+fn decoded<A: Shared>(
+  h: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, name: TypeName, v: A,
+  decode: (&mut Heap, &Types, NTy, A) -> Result(Handle, Text) ! {div, overflow}
+): Result(Value, Text) ! {div, overflow} {
+  match load_type_key(store_inner(s), type_key(name)) {
+    None => Err("a saved value of a type the generation does not describe")
+    Some(ty) => match descriptor_of_type(&n, ty) {
+      None => Err("a saved value of a type the generation does not describe")
+      Some(k) => match at(&ts, k) {
+        None => Err("a saved value of a type the generation does not describe")
+        Some(d) => {
+          let checkpoint := mark(&h)
+          let out := match decode(&mut h, &ts, d.ty, v) {
+            Err(e) => Err(e)
+            Ok(x) => match to_flat(&h, &ts, &d, x.addr) { Ok(f) => Ok(value_of_flat(f)), Err(e) => Err(e) }
+          }
+          rewind(&mut h, checkpoint)
+          out
+        }
+      }
+    }
+  }
+}
+fn rows_in<A: Shared>(
+  h: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, xs: List(SavedRow(A)),
+  decode: (&mut Heap, &Types, NTy, A) -> Result(Handle, Text) ! {div, overflow}
+): Result(List(Saved(Value)), Text) ! {div, overflow} {
+  var out: List(Saved(Value)) := Nil
+  var error: Option(Text) := None
+  var rest := xs
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(x, tail) => {
+        match x {
+          RowArchetype(ns) => { out := Cons(SavedArchetype(keys_of(ns)), out) }
+          RowEntity(id) => { out := Cons(SavedEntity(id), out) }
+          RowComponent(name, version, a) => match decoded(&mut h, &ts, &n, s, name, a, decode) {
+            Ok(v) => { out := Cons(SavedComponent(type_key(name), version, v), out) }
+            Err(e) => { error := Some(e) }
+          }
+        }
+        rest := tail
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+fn cells_in<A: Shared>(
+  h: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, xs: List(SavedCell(A)),
+  decode: (&mut Heap, &Types, NTy, A) -> Result(Handle, Text) ! {div, overflow}
+): Result(List(SavedState(Value)), Text) ! {div, overflow} {
+  var out: List(SavedState(Value)) := Nil
+  var error: Option(Text) := None
+  var rest := xs
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(c, tail) => {
+        match decoded(&mut h, &ts, &n, s, c.key, c.value, decode) {
+          Ok(v) => { out := Cons(SavedState { owner: c.owner, key: type_key(c.key), version: c.version, value: v }, out) }
+          Err(e) => { error := Some(e) }
+        }
+        rest := tail
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+
+pub fn restore_primary<A: Shared>(
+  h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, s: &mut WorldStore,
+  rows: List(SavedRow(A)), next_id: u64, cells: List(SavedCell(A)), tick: i64,
+  decode: (&mut Heap, &Types, NTy, A) -> Result(Handle, Text) ! {div, overflow}
+): Result(Restored, Text) ! {div, overflow} {
+  let ns := primary_namespace(store_inner(s))
+  match #(rows_in(&mut h, &ts, &n, s, rows, decode), cells_in(&mut h, &ts, &n, s, cells, decode)) {
+    #(Ok(rs), Ok(cs)) => match rev_restore(store_inner_mut(&mut s), ns, rs, next_id, cs, tick, (t: u64, v: Value) => Ok(v)) {
+      Ok(r) => Ok(Restored { ns: r.namespace, version: r.version })
+      Err(e) => Err(e)
+    }
+    #(Err(e), _) | #(_, Err(e)) => Err(e)
+  }
+}
+pub fn restored_namespace(r: &Restored): u64 { r.ns }
+pub fn install_restore(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, r: &Restored, next_id: u64): Result(Unit, Text) ! {div, overflow} {
+  if next_id < r.version.bound { Err("saved next ID precedes a live entity") } else {
+    match meta(store_inner(s), r.ns) {
+      None => Err("unknown namespace")
+      Some(_) => replace_version(store_inner_mut(&mut s), r.ns, pin(&r.version), next_id)
+    }
+  }
+}
+pub fn discard_restore(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, r: Restored): Unit ! {div, overflow} {}

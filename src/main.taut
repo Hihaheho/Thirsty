@@ -1,0 +1,8 @@
+// The engine binary `thirsty` (docs/users-guide/running.md, rendering.md):
+// `thirsty GAME …`, its command line in src/cli.taut. From thirsty/:
+//   tauto build --yes --release --backend rust .
+//   target/tauto/target/release/thirsty boids --headless --ticks 10
+import std::builtin::host { argv }
+import "cli.taut" { cli }
+
+perform main(() => cli(perform argv()))

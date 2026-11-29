@@ -1,0 +1,393 @@
+import std::base
+import std::list
+import std::text
+import nir::model { NTy, NWidth, NIndirect, n_ty_eq }
+import "pages.taut" { Heap, allocate }
+import "memory.taut" { read_word, write_word, copy_words }
+import "descriptor.taut" { Descriptor, Field, Variant, no_row }
+import "types.taut" { Types, find, find_field, lookup, host_id, number_at, row_ref }
+import "layout.taut" { type_name }
+import "word.taut" { int_word, float_word }
+import "text.taut" { text_words, write_text }
+import "clone.taut" { clone_row, needs_clone }
+import "transfer.taut" { capture_fields }
+import "isa.taut" { Argument, Slot }
+import "view.taut" { Handle, fits, host_function_type }
+
+// What a host gives for one field, capture or slot: a scalar written in
+// place, or an existing value whose words are copied.
+pub(open) enum Part {
+  PInt(i64), PNat(u64), PBool(Bool), PFloat(Float), PText(Text), PUnit, PType(NTy), PValue(Handle)
+}
+
+// The count word of every box made during a run.
+fn run_count(): u64 { 18446744073709551615 }
+fn put(h: &mut Heap, at: u64, w: u64): Unit { let wrote := write_word(&mut h.mem, at, w) }
+
+fn signed_range(w: NWidth, n: i64): Bool {
+  match w {
+    NW8 => n >= -128 && n <= 127
+    NW16 => n >= -32768 && n <= 32767
+    NW32 => n >= -2147483648 && n <= 2147483647
+    NW64 => true
+    NU8 => n >= 0 && n <= 255
+    NU16 => n >= 0 && n <= 65535
+    NU32 => n >= 0 && n <= 4294967295
+    _ => n >= 0
+  }
+}
+fn unsigned_range(w: NWidth, n: u64): Bool {
+  match w {
+    NW8 => n <= 127
+    NW16 => n <= 32767
+    NW32 => n <= 2147483647
+    NW64 => n <= 9223372036854775807
+    NU8 => n <= 255
+    NU16 => n <= 65535
+    NU32 => n <= 4294967295
+    _ => true
+  }
+}
+fn mismatch(slot: NTy, given: Text): Text ! {div} {
+  Text::concat_all(["expected ", type_name(slot), ", got ", given])
+}
+
+pub fn text_box(h: &mut Heap, t: Text): u64 ! {div, overflow, divzero} {
+  let base := allocate(&mut h, text_words(&t))
+  write_text(&mut h.mem, base, run_count(), &t)
+}
+
+// Copy the words of `x` into `dst`, a slot of type `slot`. A Unique box or a
+// Vec inside is duplicated, since its two holders may each write to it.
+// `row`: the number of `slot` among the rows when the caller has it (a
+// field's `row`), `no_row()` otherwise.
+fn copy_value(h: &mut Heap, ts: &Types, slot: NTy, row: u64, dst: u64, x: Handle): Result(Unit, Text) ! {div, overflow} {
+  if not(fits(slot, x.ty)) { Err(mismatch(slot, type_name(x.ty))) } else {
+    match row_ref(&ts, number_at(&ts, row, &slot)) {
+      None => Err(concat("no descriptor for ", type_name(slot)))
+      Some(d) => if clone_row(&mut h, &ts, &d, x.addr, dst) { Ok(()) } else {
+        Err(concat("could not copy a value of ", type_name(slot)))
+      }
+    }
+  }
+}
+
+fn put_part(h: &mut Heap, ts: &Types, slot: NTy, row: u64, dst: u64, part: Part): Result(Unit, Text) ! {div, overflow, divzero} {
+  match part {
+    PValue(x) => copy_value(&mut h, &ts, slot, row, dst, x)
+    PInt(n) => match slot {
+      NInt(w) => if signed_range(w, n) { put(&mut h, dst, int_word(n)); Ok(()) } else {
+        Err(Text::concat_all([Text::of_i64(n), " does not fit ", type_name(slot)]))
+      }
+      _ => Err(mismatch(slot, "an integer"))
+    }
+    PNat(n) => match slot {
+      NInt(w) => if unsigned_range(w, n) { put(&mut h, dst, n); Ok(()) } else {
+        Err(Text::concat_all([Text::of_u64(n), " does not fit ", type_name(slot)]))
+      }
+      _ => Err(mismatch(slot, "an integer"))
+    }
+    PBool(b) => match slot {
+      NBool => { put(&mut h, dst, if b { 1 } else { 0 }); Ok(()) }
+      _ => Err(mismatch(slot, "a Bool"))
+    }
+    PFloat(x) => match slot {
+      NFloat => { put(&mut h, dst, float_word(x)); Ok(()) }
+      _ => Err(mismatch(slot, "a Float"))
+    }
+    PText(t) => match slot {
+      NText => { let p := text_box(&mut h, t); put(&mut h, dst, p); Ok(()) }
+      _ => Err(mismatch(slot, "a Text"))
+    }
+    PUnit => match slot { NUnit => Ok(()), _ => Err(mismatch(slot, "Unit")) }
+    PType(t) => match slot {
+      NStd("$type", Nil) => match lookup(&ts, t) {
+        Some(id) => { put(&mut h, dst, id); Ok(()) }
+        None => Err(concat("no descriptor in this image for ", type_name(t)))
+      }
+      _ => Err(mismatch(slot, "a type reference"))
+    }
+  }
+}
+
+// An Indirect field holds the address of a box: [ count | the field's words ].
+fn put_field(h: &mut Heap, ts: &Types, base: u64, f: Field, part: Part): Result(Unit, Text) ! {div, overflow, divzero} {
+  match f.storage {
+    NDirect => put_part(&mut h, &ts, f.ty, f.row, base + f.offset, part)
+    _ => match find_field(&ts, &f) {
+      None => Err(concat("no descriptor for ", type_name(f.ty)))
+      Some(d) => {
+        let p := allocate(&mut h, 1 + d.words)
+        put(&mut h, p, run_count())
+        put(&mut h, base + f.offset, p)
+        put_part(&mut h, &ts, f.ty, f.row, p + 1, part)
+      }
+    }
+  }
+}
+
+fn field_name(f: Field, position: u64): Text {
+  match f.label { Some(name) => name, None => Text::of_u64(position) }
+}
+fn put_fields(
+  h: &mut Heap, ts: &Types, owner: Text, base: u64, fs: List(Field), parts: List(Part), position: u64
+): Result(Unit, Text) ! {div, overflow, divzero} {
+  match #(fs, parts) {
+    #(Nil, Nil) => Ok(())
+    #(Cons(f, rest), Cons(part, more)) => match put_field(&mut h, &ts, base, f, part) {
+      Err(e) => Err(Text::concat_all([owner, " field ", field_name(f, position), ": ", e]))
+      Ok(_) => put_fields(&mut h, &ts, owner, base, rest, more, position + 1)
+    }
+    #(Nil, _) => Err(concat(owner, ": too many fields"))
+    #(_, Nil) => Err(concat(owner, ": too few fields"))
+  }
+}
+
+struct Named { index: u64, variant: Variant }
+fn named(vs: List(Variant), name: Text, index: u64): Option(Named) ! {overflow} {
+  match vs {
+    Nil => None
+    Cons(c, rest) => if c.name == name { Some(Named { index: index, variant: c }) } else { named(rest, name, index + 1) }
+  }
+}
+struct Shape { words: u64, tagged: Bool, choice: Named }
+fn shape(ts: &Types, ty: NTy, ctor: Text): Result(Shape, Text) ! {div, overflow} {
+  match find(&ts, ty) {
+    None => Err(concat("no descriptor for ", type_name(ty)))
+    Some(d) => match named(d.variants, ctor, 0) {
+      None => Err(Text::concat_all([type_name(ty), " has no constructor ", ctor]))
+      Some(c) => Ok(Shape { words: d.words, tagged: match ty { NPair(_, _) => false, _ => true }, choice: c })
+    }
+  }
+}
+fn owner_name(ty: NTy, ctor: Text): Text ! {div} { Text::concat_all([type_name(ty), ".", ctor]) }
+
+// A struct or an enum variant, by constructor name, with its fields in the
+// declared order. The row is new; boxes are made only for Indirect fields.
+pub fn construct(h: &mut Heap, ts: &Types, ty: NTy, ctor: Text, parts: List(Part)): Result(Handle, Text) ! {div, overflow, divzero} {
+  match shape(&ts, ty, ctor) {
+    Err(e) => Err(e)
+    Ok(s) => {
+      let row := allocate(&mut h, s.words)
+      if s.tagged { put(&mut h, row, s.choice.index) }
+      match put_fields(&mut h, &ts, owner_name(ty, ctor), row, s.choice.variant.fields, parts, 0) {
+        Err(e) => Err(e)
+        Ok(_) => Ok(Handle { ty: ty, addr: row })
+      }
+    }
+  }
+}
+
+fn take_label(parts: List(Text × Part), label: Text): Option(Part) {
+  match parts { Nil => None, Cons(p, rest) => if p.fst == label { Some(p.snd) } else { take_label(rest, label) } }
+}
+fn ordered(owner: Text, fs: List(Field), parts: List(Text × Part)): Result(List(Part), Text) ! {div} {
+  match fs {
+    Nil => Ok(Nil)
+    Cons(f, rest) => match f.label {
+      None => Err(concat(owner, " has a field without a label"))
+      Some(label) => match take_label(parts, label) {
+        None => Err(Text::concat_all([owner, ": missing field ", label]))
+        Some(part) => match ordered(owner, rest, parts) { Err(e) => Err(e), Ok(tail) => Ok(Cons(part, tail)) }
+      }
+    }
+  }
+}
+fn unknown_label(fs: List(Field), parts: List(Text × Part)): Option(Text) {
+  match parts {
+    Nil => None
+    Cons(p, rest) => if has_label(fs, p.fst) { unknown_label(fs, rest) } else { Some(p.fst) }
+  }
+}
+fn has_label(fs: List(Field), label: Text): Bool {
+  match fs { Nil => false, Cons(f, rest) => f.label == Some(label) || has_label(rest, label) }
+}
+// The same, with the fields given by label in any order.
+pub fn construct_labelled(h: &mut Heap, ts: &Types, ty: NTy, ctor: Text, parts: List(Text × Part)): Result(Handle, Text) ! {div, overflow, divzero} {
+  match shape(&ts, ty, ctor) {
+    Err(e) => Err(e)
+    Ok(s) => {
+      let owner := owner_name(ty, ctor)
+      let fs := s.choice.variant.fields
+      match unknown_label(fs, parts) {
+        Some(label) => Err(Text::concat_all([owner, " has no field ", label]))
+        None => match ordered(owner, fs, parts) {
+          Err(e) => Err(e)
+          Ok(row) => if List::length(parts) != List::length(fs) { Err(concat(owner, ": a field is given twice")) } else {
+            construct(&mut h, &ts, ty, ctor, row)
+          }
+        }
+      }
+    }
+  }
+}
+
+// A value of a type that is one row of words: a scalar, Text or a copy.
+pub fn scalar(h: &mut Heap, ts: &Types, ty: NTy, part: Part): Result(Handle, Text) ! {div, overflow, divzero} {
+  match find(&ts, ty) {
+    None => Err(concat("no descriptor for ", type_name(ty)))
+    Some(d) => {
+      let at := allocate(&mut h, d.words)
+      match put_part(&mut h, &ts, ty, d.id, at, part) { Ok(_) => Ok(Handle { ty: ty, addr: at }), Err(e) => Err(e) }
+    }
+  }
+}
+fn one_word(h: &mut Heap, ty: NTy, w: u64): Handle ! {div, overflow} {
+  let at := allocate(&mut h, 1)
+  put(&mut h, at, w)
+  Handle { ty: ty, addr: at }
+}
+pub fn int_value(h: &mut Heap, n: i64): Handle ! {div, overflow} { one_word(&mut h, NInt(NW64), int_word(n)) }
+pub fn bool_value(h: &mut Heap, b: Bool): Handle ! {div, overflow} { one_word(&mut h, NBool, if b { 1 } else { 0 }) }
+pub fn float_value(h: &mut Heap, x: Float): Handle ! {div, overflow} { one_word(&mut h, NFloat, float_word(x)) }
+pub fn text_value(h: &mut Heap, t: Text): Handle ! {div, overflow, divzero} {
+  let p := text_box(&mut h, t)
+  one_word(&mut h, NText, p)
+}
+// A shared borrow of `x`: one word holding the address of its words. The
+// borrow is good while those words are.
+pub fn borrow_value(h: &mut Heap, x: Handle): Handle ! {div, overflow} { one_word(&mut h, NRef(x.ty), x.addr) }
+// Unit has no words, so any address reads it.
+pub fn unit_value(): Handle { Handle { ty: NUnit, addr: 0 } }
+
+pub fn some_value(h: &mut Heap, ts: &Types, ty: NTy, part: Part): Result(Handle, Text) ! {div, overflow, divzero} {
+  match ty {
+    NOption(_) => construct(&mut h, &ts, ty, "Some", [part])
+    _ => Err(concat(type_name(ty), " is not an Option"))
+  }
+}
+pub fn none_value(h: &mut Heap, ts: &Types, ty: NTy): Result(Handle, Text) ! {div, overflow, divzero} {
+  match ty {
+    NOption(_) => construct(&mut h, &ts, ty, "None", Nil)
+    _ => Err(concat(type_name(ty), " is not an Option"))
+  }
+}
+
+struct Chain { words: u64, empty: u64, link: u64, head: Field, tail: Field }
+fn chain(ts: &Types, ty: NTy): Result(Chain, Text) ! {div, overflow} {
+  match #(shape(&ts, ty, "Nil"), shape(&ts, ty, "Cons")) {
+    #(Ok(empty), Ok(link)) => match #(empty.choice.variant.fields, link.choice.variant.fields) {
+      #(Nil, Cons(head, Cons(tail, Nil))) => {
+        let boxed := match tail.storage { NDirect => false, _ => true }
+        if boxed && link.tagged && n_ty_eq(tail.ty, ty) {
+          Ok(Chain { words: link.words, empty: empty.choice.index, link: link.choice.index, head: head, tail: tail })
+        } else { Err(concat(type_name(ty), " is not a List")) }
+      }
+      _ => Err(concat(type_name(ty), " is not a List"))
+    }
+    _ => Err(concat(type_name(ty), " is not a List"))
+  }
+}
+// `ty` is the List type. Every node is written once, inside the box that the
+// node before it points to; the handle names the words of the first node.
+pub fn list_value(h: &mut Heap, ts: &Types, ty: NTy, items: List(Handle)): Result(Handle, Text) ! {div, overflow, divzero} {
+  match chain(&ts, ty) {
+    Err(e) => Err(e)
+    Ok(c) => {
+      var node := allocate(&mut h, 1 + c.words)
+      put(&mut h, node, run_count())
+      put(&mut h, node + 1, c.empty)
+      var todo := List::reverse(items)
+      var failure: Option(Text) := None
+      var position := U64::of_nat(List::length(items))
+      var more := true
+      while more {
+        match todo {
+          Nil => { more := false }
+          Cons(item, rest) => {
+            todo := rest
+            position := position - 1
+            let next := allocate(&mut h, 1 + c.words)
+            put(&mut h, next, run_count())
+            put(&mut h, next + 1, c.link)
+            put(&mut h, next + 1 + c.tail.offset, node)
+            match put_field(&mut h, &ts, next + 1, c.head, PValue(item)) {
+              Ok(_) => { node := next }
+              Err(e) => { more := false; failure := Some(Text::concat_all([type_name(ty), " item ", Text::of_u64(position), ": ", e])) }
+            }
+          }
+        }
+      }
+      match failure { Some(e) => Err(e), None => Ok(Handle { ty: ty, addr: node + 1 }) }
+    }
+  }
+}
+
+fn put_captures(
+  h: &mut Heap, ts: &Types, name: Text, base: u64, fs: List(Field), parts: List(Part), position: u64
+): Result(Unit, Text) ! {div, overflow, divzero} {
+  match #(fs, parts) {
+    #(Nil, Nil) => Ok(())
+    #(Cons(f, rest), Cons(part, more)) => match put_part(&mut h, &ts, f.ty, f.row, base + f.offset, part) {
+      Err(e) => Err(Text::concat_all([name, " capture ", Text::of_u64(position), ": ", e]))
+      Ok(_) => put_captures(&mut h, &ts, name, base, rest, more, position + 1)
+    }
+    #(Nil, _) => Err(concat(name, ": too many captures"))
+    #(_, Nil) => Err(concat(name, ": too few captures"))
+  }
+}
+// The function value of a registered host function:
+// [ count | host function number | captured words ]. The captures follow the
+// one schema registered for the name; a type reference is a descriptor ordinal.
+pub fn host_closure(h: &mut Heap, ts: &Types, name: Text, captures: List(Part)): Result(Handle, Text) ! {div, overflow, divzero} {
+  match host_id(&ts, name) {
+    None => Err(concat("unregistered host function: ", name))
+    Some(id) => match capture_fields(&ts, id) {
+      None => Err(concat("missing capture layout of ", name))
+      Some(layout) => {
+        let env := allocate(&mut h, 2 + layout.fst)
+        put(&mut h, env, run_count())
+        put(&mut h, env + 1, id)
+        match put_captures(&mut h, &ts, name, env + 2, layout.snd, captures, 0) {
+          Err(e) => Err(e)
+          Ok(_) => Ok(one_word(&mut h, host_function_type(), env))
+        }
+      }
+    }
+  }
+}
+
+// Write a value into the words at `dst`, which the caller knows to have the
+// value's type. A host function value is one word.
+pub fn write_into(h: &mut Heap, ts: &Types, dst: u64, x: Handle): Result(Unit, Text) ! {div, overflow} {
+  match x.ty {
+    NStd("$host", Nil) => if copy_words(&mut h.mem, dst, x.addr, 1) { Ok(()) } else { Err("host function value outside the heap") }
+    _ => copy_value(&mut h, &ts, x.ty, no_row(), dst, x)
+  }
+}
+// The same into a slot of a declared type, refusing a value of another type.
+pub fn write_typed(h: &mut Heap, ts: &Types, slot: NTy, dst: u64, x: Handle): Result(Unit, Text) ! {div, overflow} {
+  copy_value(&mut h, &ts, slot, no_row(), dst, x)
+}
+
+// The words a callee may take as its own for a slot of type `slot`: those of
+// `x` itself, or a duplicate when they hold a Unique box or a Vec.
+pub fn owned_words(h: &mut Heap, ts: &Types, slot: NTy, x: Handle): Result(u64, Text) ! {div, overflow} {
+  if not(fits(slot, x.ty)) { Err(mismatch(slot, type_name(x.ty))) } else if not(needs_clone(&ts, slot)) { Ok(x.addr) } else {
+    match find(&ts, slot) {
+      None => Err(concat("no descriptor for ", type_name(slot)))
+      Some(d) => {
+        let at := allocate(&mut h, d.words)
+        match copy_value(&mut h, &ts, slot, d.id, at, x) { Ok(_) => Ok(at), Err(e) => Err(e) }
+      }
+    }
+  }
+}
+// The entry arguments of a body, each checked against its parameter.
+pub fn arguments(h: &mut Heap, ts: &Types, ps: List(Slot), xs: List(Handle)): Result(List(Argument), Text) ! {div, overflow} {
+  typed_arguments(&mut h, &ts, ps, xs, 0)
+}
+fn typed_arguments(h: &mut Heap, ts: &Types, ps: List(Slot), xs: List(Handle), position: u64): Result(List(Argument), Text) ! {div, overflow} {
+  match #(ps, xs) {
+    #(Nil, Nil) => Ok(Nil)
+    #(Nil, _) => Err("too many arguments")
+    #(_, Nil) => Err("too few arguments")
+    #(Cons(p, rest), Cons(x, more)) => match owned_words(&mut h, &ts, p.ty, x) {
+      Err(e) => Err(Text::concat_all(["argument ", Text::of_u64(position), ": ", e]))
+      Ok(src) => match typed_arguments(&mut h, &ts, rest, more, position + 1) {
+        Err(e) => Err(e)
+        Ok(tail) => Ok(Cons(Argument { src: src, words: p.width }, tail))
+      }
+    }
+  }
+}

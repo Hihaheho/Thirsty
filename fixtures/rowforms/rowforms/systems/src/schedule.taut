@@ -1,0 +1,6 @@
+// One phase, Go: every system runs in it (the default phase).
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration { phases: [phase("rowforms.systems::primary::Go")], systems: Nil }
+}

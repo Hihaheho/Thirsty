@@ -1,0 +1,460 @@
+import std::base
+import std::text
+import std::text_ops { Text }
+import nir::model { NTy, NWidth, NQuant, n_ty_eq }
+import "../src/host.taut" { Entry, Host, Ticket, Run, Step, Ask, HostAsk, host_new, host_with_functions, install_generation, release_ticket, active_generation, generation_image, start_entry, run_step, run_ask, run_answer, run_raise, park_run, close_run, run_ops, run_generation, run_registration, run_entry_body, run_result_type, ticket_entry_body, ticket_registration, wake_run, resume_run, reopen_run, ticket_mark, live_tickets, live_links }
+import "../src/parked.taut" { Parked, ParkedSet, parked_empty, entries, park_after, take_due, park_value_in, is_waiting, waiting_count, release_since }
+import "../src/save.taut" { save_world_run, load_parked }
+import "../src/pages.taut" { Heap, heap, mark, rewind }
+import "../src/pool.taut" { Pool, store_pool, live }
+import "../src/types.taut" { HostFunction }
+import "../src/view.taut" { Handle, as_i64, as_bool, as_text, as_type, ctor_name }
+import "../src/build.taut" { Part, borrow_value, construct, construct_labelled, host_closure, int_value, text_value, unit_value }
+import "../src/transfer.taut" { External, Object, copy_out, references, release }
+import "../src/memory.taut" { read_word }
+
+effect failed(e: Text): Never resume 0
+fn checked<A>(r: Result(A, Text)): A ! {failed} { match r { Ok(x) => x, Err(e) => perform failed(e) } }
+fn must(ok: Bool, why: Text): Unit ! {failed} { if ok { () } else { perform failed(why) } }
+fn refused<A>(r: Result(A, Text), wanted: Text): Unit ! {failed, div} {
+  match r { Ok(_) => perform failed(concat("accepted: ", wanted)), Err(e) => must(e == wanted, Text::concat_all([e, " <> ", wanted])) }
+}
+fn report(r: Result(Unit, Text), what: Text): Unit ! {fail(Text)} {
+  match r { Ok(_) => expect(true, what), Err(e) => expect(false, e) }
+}
+
+fn system_source(): Text {
+  "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\ndata shared struct Rows clone as \"Rows\" {\n  Rows::Mk(iter: fn() -> List(i64) shared S, get: fn(i64) -> i64 shared S),\n}\nop 0 ask(Text): i64 resume 1\nop 1 wait(i64): i64 resume 1\nfn sys@0(r#0: Rows, x#1: i64): i64 M = { let a#2 := perform ask(\"how many\") resume 1: i64; let b#3 := (clone r#0.get: fn(i64) -> i64 shared S)(copy a#2): i64; let c#4 := perform wait(3i64) resume 1: i64; let d#5 := add<i64>(copy a#2, copy b#3); let e#6 := add<i64>(move d#5, copy c#4); add<i64>(move e#6, copy x#1) }"
+}
+fn row_functions(): List(HostFunction) {
+  let row := NStd("$type", Nil)
+  [
+    HostFunction { name: "thirsty::rows_iter", captures: [row, NBool], saveable: true },
+    HostFunction { name: "test::lookup", captures: [row, NBool], saveable: true }
+  ]
+}
+fn i64_type(): NTy { NInt(NW64) }
+
+// Rows whose `get` (a lookup of this test) reads across namespaces and whose
+// `iter` does not.
+fn rows(h: &mut Heap, host: &Host): Handle ! {failed, div, overflow, divzero} {
+  match generation_image(&host, checked(match active_generation(&host) { Some(g) => Ok(g), None => Err("no generation") })) {
+    None => perform failed("no image")
+    Some(img) => {
+      let iter := checked(host_closure(&mut h, &img.types, "thirsty::rows_iter", [PType(i64_type()), PBool(false)]))
+      let get := checked(host_closure(&mut h, &img.types, "test::lookup", [PType(i64_type()), PBool(true)]))
+      checked(construct_labelled(&mut h, &img.types, NData("Rows", Nil), "Mk", [#("iter", PValue(iter)), #("get", PValue(get))]))
+    }
+  }
+}
+fn asked(h: &mut Heap, host: &Host, run: &mut Run): Ask ! {failed, div, overflow, divzero} {
+  match run_step(&mut h, &host, &mut run) {
+    RunAsked(site) => { let ask := checked(run_ask(&h, &host, &run)); must(ask.site == site, "the asked site"); ask }
+    RunFailed(e) => perform failed(concat("stuck: ", e))
+    RunTrapped(e) => perform failed(concat("trap: ", e))
+    RunValue(_) => perform failed("returned before asking")
+    RunExhausted => perform failed("out of fuel")
+  }
+}
+fn returned(h: &mut Heap, host: &Host, run: &mut Run): Handle ! {failed, div, overflow, divzero} {
+  match run_step(&mut h, &host, &mut run) {
+    RunValue(x) => x
+    RunAsked(_) => perform failed("asked instead of returning")
+    RunFailed(e) => perform failed(concat("stuck: ", e))
+    RunTrapped(e) => perform failed(concat("trap: ", e))
+    RunExhausted => perform failed("out of fuel")
+  }
+}
+fn one_type(ts: List(NTy), wanted: NTy): Bool ! {div} {
+  match ts { Cons(t, Nil) => n_ty_eq(t, wanted), _ => false }
+}
+fn capture_type(h: &Heap, host: &Host, gen: u64, x: Handle): Result(NTy, Text) ! {div} {
+  match generation_image(&host, gen) { Some(img) => as_type(&h, &img.types, x), None => Err("no image") }
+}
+
+fn whole_system(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_with_functions(row_functions())
+  var waits := parked_empty()
+  let gen := checked(install_generation(&mut host, system_source(), [Entry { registration: "game::sys", function: 0 }]))
+  let first := mark(&h)
+  let table := rows(&mut h, &host)
+  let five := int_value(&mut h, 5)
+  refused(start_entry(&mut h, &host, "game::sys", [five, five], 8), "game::sys: argument 0: expected Rows, got i64")
+  refused(start_entry(&mut h, &host, "game::other", Nil, 8), "unknown registration: game::other")
+  var run := checked(start_entry(&mut h, &host, "game::sys", [table, five], 8))
+  must(run_generation(&run) == gen && run_registration(&run) == "game::sys" && run_entry_body(&run) == Some("sys") && n_ty_eq(run_result_type(&run), i64_type()), "the run names its generation, registration, entry body and result type")
+
+  // A perform, answered with a built value of the declared result type.
+  let question := asked(&mut h, &host, &mut run)
+  must(question.name == "ask" && one_type(question.arg_types, NText) && n_ty_eq(question.result, i64_type()) && question.quantity == NQOne, "the ask site")
+  must(match question.function { None => true, Some(_) => false } && question.type_args == Nil, "ask is not a host function call")
+  must(match question.args { Cons(x, Nil) => as_text(&h, x) == Ok("how many"), _ => false }, "the Text argument of ask")
+  refused(run_answer(&mut h, &host, &mut run, text_value(&mut h, "ten")), "answer: expected i64, got Text")
+  checked(run_answer(&mut h, &host, &mut run, int_value(&mut h, 10)))
+  refused(run_answer(&mut h, &host, &mut run, int_value(&mut h, 10)), "machine is not suspended")
+
+  // A host closure call, reported with its registered name and captures.
+  let call := asked(&mut h, &host, &mut run)
+  must(call.name == "test::lookup" && one_type(call.arg_types, i64_type()) && n_ty_eq(call.result, i64_type()), "the host function call")
+  must(match call.args { Cons(x, Nil) => as_i64(&h, x) == Ok(10), _ => false }, "the call argument is the first answer")
+  match call.function {
+    Some(f) => must(f.name == "test::lookup" && match f.captures {
+      Cons(row, Cons(across, Nil)) => capture_type(&h, &host, gen, row) == Ok(i64_type()) && as_bool(&h, across) == Ok(true)
+      _ => false
+    }, "the captures of the lookup")
+    None => perform failed("the call did not name its host function")
+  }
+  checked(run_answer(&mut h, &host, &mut run, int_value(&mut h, 20)))
+
+  // A wait: the live machine is parked as a ticket with a deadline.
+  let pause := asked(&mut h, &host, &mut run)
+  must(pause.name == "wait" && match pause.args { Cons(x, Nil) => as_i64(&h, x) == Ok(3), _ => false }, "wait(3)")
+  let before := run_ops(&run)
+  let base := ticket_mark(&host)
+  let ticket := checked(park_run(&mut h, &mut pool, &mut host, &run))
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close the parked run")
+  let due := checked(park_after(4, 3))
+  let entry := Parked { system: "game::sys", namespace: 2, due: due, primary: true, ticket: ticket }
+  refused(park_value_in(&mut h, &mut pool, &mut host, &mut waits, entry, unit_value()), "wake value: expected i64, got Unit")
+  checked(park_value_in(&mut h, &mut pool, &mut host, &mut waits, entry, int_value(&mut h, 100)))
+  rewind(&mut h, first)
+  must(h.used == 0, "the run area is empty while the system waits")
+  must(ticket.id == base && ticket_mark(&host) == base + 1, "one ticket was made")
+  must(is_waiting(&waits, 2, "game::sys") && not(is_waiting(&waits, 3, "game::sys")) && not(is_waiting(&waits, 2, "game::other")), "is_waiting")
+  must(waiting_count(&waits, 2) == 1 && waiting_count(&waits, 3) == 0, "waiting_count")
+  must(ticket_entry_body(&h, &host, ticket) == Some("sys") && ticket_registration(&host, ticket) == Some("game::sys"), "the ticket names its entry body and registration")
+
+  // The deadline passes: the ticket wakes with its typed value and finishes.
+  must(match take_due(&mut waits, Some(2), 6) { Nil => true, _ => false }, "not due at tick 6")
+  let woken := match take_due(&mut waits, Some(2), 7) { Cons(p, Nil) => p, _ => perform failed("due at tick 7") }
+  let second := mark(&h)
+  var again := checked(wake_run(&mut h, &mut host, woken.ticket))
+  must(run_entry_body(&again) == Some("sys") && run_registration(&again) == "game::sys", "the woken run names its entry body")
+  let result := returned(&mut h, &host, &mut again)
+  must(as_i64(&h, result) == Ok(135), "10 + 20 + 100 + 5")
+  must(run_ops(&again) > before && before > 0, "the op count continues across the park")
+  must(close_run(&mut h, &mut pool, &host, &mut again), "close the finished run")
+  refused(wake_run(&mut h, &mut host, woken.ticket), "resume")
+  must(release_ticket(&mut h, &mut pool, &mut host, woken.ticket), "release the ticket")
+  rewind(&mut h, second)
+  must(h.used == 0 && live(&pool) == 0 && waiting_count(&waits, 2) == 0, "nothing stays after the system finished")
+}
+
+perform test("a system is driven typed: a perform answered, a host closure call answered, a wait parked and woken, then the end", () => {
+  let r := handle { whole_system(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "ask answered 10, lookup(10) answered 20, wait(3) parked until tick 7 and woke with 100; the system returned 135")
+})
+
+fn wait_source(): Text {
+  "op 0 wait(i64): i64 resume 1\nfn sys@0(n#0: i64): i64 S = { let x#1 := perform wait(1i64) resume 1: i64; add<i64>(x#1, n#0) }"
+}
+fn waiting(h: &mut Heap, pool: &mut Pool, host: &mut Host, set: &mut ParkedSet, name: Text, n: i64, wake: i64): Ticket ! {failed, div, overflow, divzero} {
+  let start := mark(&h)
+  var run := checked(start_entry(&mut h, &host, name, [int_value(&mut h, n)], 8))
+  let pause := asked(&mut h, &host, &mut run)
+  must(pause.name == "wait", "wait")
+  let ticket := checked(park_run(&mut h, &mut pool, &mut host, &run))
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  checked(park_value_in(&mut h, &mut pool, &mut host, &mut set, Parked { system: name, namespace: 0, due: 5, primary: true, ticket: ticket }, int_value(&mut h, wake)))
+  rewind(&mut h, start)
+  ticket
+}
+fn rollback(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  var waits := parked_empty()
+  let gen := checked(install_generation(&mut host, wait_source(), [Entry { registration: "a", function: 0 }, Entry { registration: "b", function: 0 }, Entry { registration: "c", function: 0 }]))
+  let kept := waiting(&mut h, &mut pool, &mut host, &mut waits, "a", 1, 10)
+  let held := live(&pool)
+  let base := ticket_mark(&host)
+  let b := waiting(&mut h, &mut pool, &mut host, &mut waits, "b", 2, 20)
+  let c := waiting(&mut h, &mut pool, &mut host, &mut waits, "c", 3, 30)
+  must(waiting_count(&waits, 0) == 3 && b.id >= base && c.id > b.id, "three systems wait")
+  must(release_since(&mut h, &mut pool, &mut host, &mut waits, base), "release the tickets made since the mark")
+  must(waiting_count(&waits, 0) == 1 && is_waiting(&waits, 0, "a") && not(is_waiting(&waits, 0, "b")) && not(is_waiting(&waits, 0, "c")), "only the earlier wait remains")
+  must(live(&pool) == held, "the store pool is as before the mark")
+  refused(wake_run(&mut h, &mut host, b), "released fiber")
+  refused(wake_run(&mut h, &mut host, c), "released fiber")
+  must(ticket_entry_body(&h, &host, b) == None, "a released ticket has no entry body")
+  // The rolled back system may wait again; the earlier ticket is untouched.
+  let retry := waiting(&mut h, &mut pool, &mut host, &mut waits, "b", 2, 21)
+  let start := mark(&h)
+  var first := checked(wake_run(&mut h, &mut host, kept))
+  let got_first := returned(&mut h, &host, &mut first)
+  must(as_i64(&h, got_first) == Ok(11), "a wakes with 10")
+  must(close_run(&mut h, &mut pool, &host, &mut first) && release_ticket(&mut h, &mut pool, &mut host, kept), "release a")
+  // An answer given directly, without a held wake value.
+  let other := waiting(&mut h, &mut pool, &mut host, &mut waits, "c", 3, 30)
+  refused(resume_run(&mut h, &mut host, retry, text_value(&mut h, "x")), "resume value: expected i64, got Text")
+  var second := checked(resume_run(&mut h, &mut host, retry, int_value(&mut h, 40)))
+  let got_second := returned(&mut h, &host, &mut second)
+  must(as_i64(&h, got_second) == Ok(42), "b resumes with 40")
+  must(close_run(&mut h, &mut pool, &host, &mut second), "close b")
+  must(release_since(&mut h, &mut pool, &mut host, &mut waits, 0), "release everything")
+  rewind(&mut h, start)
+  must(gen == 0 && other.id > retry.id && h.used == 0 && live(&pool) == 0 && waiting_count(&waits, 0) == 0, "nothing stays")
+}
+
+perform test("the tickets parked since a mark are released together and leave the wait list", () => {
+  let r := handle { rollback(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "b and c were released by the mark taken after a; a woke with 10 and returned 11; b waited again and resumed with 40")
+})
+
+fn raise_source(): Text {
+  "op 0 write(): Unit resume <=1\nop 1 missing(i64): Never resume 0\nfn main@0(n#0: i64): i64 S = match n#0 { 0 => handle 0 S do { let ignored#1 := perform write() resume <=1: Unit; 3i64 } with { suspend missing(arg#2: i64) params () answer i64 => copy arg#2, }: i64, _ => 7i64, }"
+}
+fn never(body: Text, caller: Text): Bool ! {div, overflow} { false }
+fn raised(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let gen := checked(install_generation(&mut host, raise_source(), [Entry { registration: "entry", function: 0 }]))
+  let start := mark(&h)
+  var run := checked(start_entry(&mut h, &host, "entry", [int_value(&mut h, 0)], 4))
+  must(asked(&mut h, &host, &mut run).name == "write", "write")
+  must(checked(run_raise(&mut h, &host, &mut run, "missing", [int_value(&mut h, 9)], never)), "the handler arm takes the raised operation")
+  let got_run := returned(&mut h, &host, &mut run)
+  must(as_i64(&h, got_run) == Ok(9), "the arm returns the raised argument")
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  rewind(&mut h, start)
+
+  // The same from a ticket, and a raised value of another type.
+  var stopped := checked(start_entry(&mut h, &host, "entry", [int_value(&mut h, 0)], 4))
+  must(asked(&mut h, &host, &mut stopped).name == "write", "write again")
+  let ticket := checked(park_run(&mut h, &mut pool, &mut host, &stopped))
+  must(close_run(&mut h, &mut pool, &host, &mut stopped), "close the parked run")
+  rewind(&mut h, start)
+  var wrong := checked(reopen_run(&mut h, &mut host, ticket))
+  refused(run_raise(&mut h, &host, &mut wrong, "missing", [text_value(&mut h, "nine")], never), "host raise value: expected i64, got Text")
+  must(close_run(&mut h, &mut pool, &host, &mut wrong), "close the refused raise")
+  rewind(&mut h, start)
+  var reopened := checked(reopen_run(&mut h, &mut host, ticket))
+  must(checked(run_raise(&mut h, &host, &mut reopened, "missing", [int_value(&mut h, 8)], never)), "raise into the ticket")
+  let got_reopened := returned(&mut h, &host, &mut reopened)
+  must(as_i64(&h, got_reopened) == Ok(8), "the ticket's arm returns 8")
+  must(close_run(&mut h, &mut pool, &host, &mut reopened) && release_ticket(&mut h, &mut pool, &mut host, ticket), "release")
+  rewind(&mut h, start)
+  must(gen == 0 && h.used == 0 && live(&pool) == 0, "nothing stays")
+}
+
+perform test("an operation is raised with typed arguments into a live run and into a ticket", () => {
+  let r := handle { raised(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "missing(9) and missing(8) reached the handler arm; a Text argument was refused against the declared i64")
+})
+
+fn save_source(): Text {
+  "data shared enum Save clone { Save::Saved, Save::Loaded, }\nop 0 save(Text): Save resume ω\nfn caller@8(): Save M = perform save(\"world\") resume ω: Save"
+}
+fn constructor(h: &Heap, host: &Host, gen: u64, x: Handle): Result(Text, Text) ! {div, overflow} {
+  match generation_image(&host, gen) { Some(img) => ctor_name(&h, &img.types, x), None => Err("no image") }
+}
+fn saved_file(): Text ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  var waits := parked_empty()
+  let gen := checked(install_generation(&mut host, save_source(), [Entry { registration: "c", function: 8 }]))
+  let start := mark(&h)
+  var run := checked(start_entry(&mut h, &host, "c", Nil, 9))
+  let call := asked(&mut h, &host, &mut run)
+  must(call.name == "save" && match call.args { Cons(x, Nil) => as_text(&h, x) == Ok("world"), _ => false }, "save(\"world\")")
+  let ticket := checked(park_run(&mut h, &mut pool, &mut host, &run))
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close the parked caller")
+  let me := Parked { system: "c", namespace: 0, due: 3, primary: true, ticket: ticket }
+  let result := checked(save_world_run(&mut h, &mut pool, &mut host, &waits, me))
+  var now := result.snd
+  let value := returned(&mut h, &host, &mut now)
+  must(constructor(&h, &host, gen, value) == Ok("Saved"), "the saving caller returns Saved")
+  must(close_run(&mut h, &mut pool, &host, &mut now) && release_ticket(&mut h, &mut pool, &mut host, ticket), "release the caller")
+  rewind(&mut h, start)
+  must(h.used == 0 && live(&pool) == 0, "nothing stays after the save")
+  result.fst
+}
+fn saved_and_loaded(): Unit ! {failed, div, overflow, divzero} {
+  let file := saved_file()
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let loaded := checked(load_parked(&mut h, &mut pool, &mut host, file))
+  let entry := match entries(&loaded.parked) { Cons(p, Nil) => p, _ => perform failed("one parked caller in the file") }
+  must(entry.system == "c" && entry.due == 3 && ticket_entry_body(&h, &host, entry.ticket) == Some("caller"), "the loaded caller")
+  let start := mark(&h)
+  var later := checked(wake_run(&mut h, &mut host, entry.ticket))
+  let value := returned(&mut h, &host, &mut later)
+  must(constructor(&h, &host, entry.ticket.generation, value) == Ok("Loaded"), "the loaded caller returns Loaded")
+  must(close_run(&mut h, &mut pool, &host, &mut later) && release_ticket(&mut h, &mut pool, &mut host, entry.ticket), "release the loaded caller")
+  rewind(&mut h, start)
+  must(h.used == 0 && live(&pool) == 0, "nothing stays after the load")
+}
+
+perform test("a save call answers the live caller with Saved and its file wakes with Loaded", () => {
+  let r := handle { saved_and_loaded(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "the caller returned Saved; the file loaded into a fresh heap and host and its caller returned Loaded")
+})
+
+// `let ref` reads a field in place: the local is the address of the field.
+fn borrowed_field_source(): Text {
+  "data shared struct Dot clone as \"Dot\" {\n  Dot::Mk(a: i64, b: i64),\n}\ndata shared struct Holder clone as \"Holder\" {\n  Holder::Mk(x: i64, inner: Dot),\n}\nfn sum@0(o#0: Holder): i64 S = { let ref p#1: &Dot := copy o#0.inner: Dot; let q#2 := add<i64>(copy p#1.a: i64, copy p#1.b: i64); add<i64>(move q#2, copy o#0.x: i64) }"
+}
+fn borrowed_field(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let gen := checked(install_generation(&mut host, borrowed_field_source(), [Entry { registration: "sum", function: 0 }]))
+  let start := mark(&h)
+  let outer := match generation_image(&host, gen) {
+    None => perform failed("no image")
+    Some(img) => {
+      let pair := checked(construct_labelled(&mut h, &img.types, NData("Dot", Nil), "Mk", [#("a", PInt(30)), #("b", PInt(12))]))
+      checked(construct_labelled(&mut h, &img.types, NData("Holder", Nil), "Mk", [#("x", PInt(100)), #("inner", PValue(pair))]))
+    }
+  }
+  var run := checked(start_entry(&mut h, &host, "sum", [outer], 8))
+  let value := returned(&mut h, &host, &mut run)
+  must(as_i64(&h, value) == Ok(142), "a + b + x through the borrowed field")
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  rewind(&mut h, start)
+  must(h.used == 0 && live(&pool) == 0, "nothing stays")
+}
+
+perform test("a ref local bound to a field reads the field in place", () => {
+  let r := handle { borrowed_field(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "let ref p := o.inner; p.a + p.b + o.x gave 142")
+})
+
+// A field declared `&C` (a view struct) read as a `C`, and a field of it.
+fn view_source(): Text {
+  "data copy struct Dot clone copy as \"Dot\" {\n  Dot::Mk(a: i64, b: i64),\n}\ndata shared struct Seen<'C> clone view as \"Seen\" {\n  Seen::Mk(tag: i64, value: &'C),\n}\nfn total@0(s#0: Seen(Dot)): i64 S = { let d#1 := copy s#0.value: Dot; let q#2 := add<i64>(copy d#1.a: i64, copy (s#0.value: Dot).b: i64); add<i64>(move q#2, copy s#0.tag: i64) }"
+}
+fn view_field(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let gen := checked(install_generation(&mut host, view_source(), [Entry { registration: "total", function: 0 }]))
+  let start := mark(&h)
+  let seen := match generation_image(&host, gen) {
+    None => perform failed("no image")
+    Some(img) => {
+      let dot := checked(construct_labelled(&mut h, &img.types, NData("Dot", Nil), "Mk", [#("a", PInt(30)), #("b", PInt(12))]))
+      let borrowed := borrow_value(&mut h, dot)
+      checked(construct_labelled(&mut h, &img.types, NData("Seen", [NData("Dot", Nil)]), "Mk", [#("tag", PInt(100)), #("value", PValue(borrowed))]))
+    }
+  }
+  var run := checked(start_entry(&mut h, &host, "total", [seen], 8))
+  let value := returned(&mut h, &host, &mut run)
+  must(as_i64(&h, value) == Ok(142), "a + b + tag through the borrow the field holds")
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  rewind(&mut h, start)
+  must(h.used == 0 && live(&pool) == 0, "nothing stays")
+}
+
+perform test("a field declared as a borrow is read through the address it holds", () => {
+  let r := handle { view_field(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "s.value read as a Dot and s.value.b read in place gave 142 with the tag")
+})
+
+// A field `Option(&C)` matched with `Some(ref d: &C)`: `d` is the borrow the payload holds.
+fn maybe_source(): Text {
+  "data copy struct Dot clone copy as \"Dot\" {\n  Dot::Mk(a: i64, b: i64),\n}\ndata shared struct Seen<'C> clone view as \"Seen\" {\n  Seen::Mk(tag: i64, value: Option(&'C)),\n}\nfn total@0(s#0: Seen(Dot)): i64 S = match copy s#0.value: Option(&Dot) {\n  Option::Some(ref d#1: &Dot) => add<i64>(add<i64>(copy d#1.a: i64, copy d#1.b: i64), copy s#0.tag: i64),\n  Option::None => neg<i64>(1i64),\n}"
+}
+fn maybe_field(present: Bool): Result(i64, Text) ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let gen := checked(install_generation(&mut host, maybe_source(), [Entry { registration: "total", function: 0 }]))
+  let start := mark(&h)
+  let seen := match generation_image(&host, gen) {
+    None => perform failed("no image")
+    Some(img) => {
+      let opt := NOption(NRef(NData("Dot", Nil)))
+      let value := if present {
+        let dot := checked(construct_labelled(&mut h, &img.types, NData("Dot", Nil), "Mk", [#("a", PInt(30)), #("b", PInt(12))]))
+        checked(construct(&mut h, &img.types, opt, "Some", [PValue(borrow_value(&mut h, dot))]))
+      } else { checked(construct(&mut h, &img.types, opt, "None", Nil)) }
+      checked(construct_labelled(&mut h, &img.types, NData("Seen", [NData("Dot", Nil)]), "Mk", [#("tag", PInt(100)), #("value", PValue(value))]))
+    }
+  }
+  var run := checked(start_entry(&mut h, &host, "total", [seen], 8))
+  let value := returned(&mut h, &host, &mut run)
+  let got := as_i64(&h, value)
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  rewind(&mut h, start)
+  must(h.used == 0 && live(&pool) == 0, "nothing stays")
+  got
+}
+
+perform test("a Some(ref d) of a field Option(&C) binds the borrow the payload holds", () => {
+  let r := handle {
+    match #(maybe_field(true), maybe_field(false)) {
+      #(Ok(142), Ok(-1)) => Ok(()),
+      #(a, b) => Err(Text::join(" ", ["got", match a { Ok(x) => Text::of_i64(x), Err(e) => e }, match b { Ok(x) => Text::of_i64(x), Err(e) => e }]))
+    }
+  } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "Some: a + b + tag gave 142 through d; None gave -1")
+})
+
+fn compare_source(): Text {
+  "fn order@0(a#0: Text, b#1: Text): i64 S = builtin Text::compare(&a#0, &b#1): i64"
+}
+fn compared(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let gen := checked(install_generation(&mut host, compare_source(), [Entry { registration: "order", function: 0 }]))
+  let start := mark(&h)
+  var run := checked(start_entry(&mut h, &host, "order", [text_value(&mut h, "apple"), text_value(&mut h, "pear")], 8))
+  let first := returned(&mut h, &host, &mut run)
+  let less := checked(as_i64(&h, first)) < 0
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  var again := checked(start_entry(&mut h, &host, "order", [text_value(&mut h, "pear"), text_value(&mut h, "pear")], 8))
+  let second := returned(&mut h, &host, &mut again)
+  must(less && as_i64(&h, second) == Ok(0), "apple sorts before pear and pear equals pear")
+  must(close_run(&mut h, &mut pool, &host, &mut again), "close")
+  rewind(&mut h, start)
+  must(gen == 0 && h.used == 0 && live(&pool) == 0, "nothing stays")
+}
+
+perform test("a builtin reads an argument given as a borrow through the borrow", () => {
+  let r := handle { compared(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "Text::compare(&a, &b) ordered apple before pear and found pear equal to pear")
+})
+
+// What a host gives the heap audit for its parked fibers.
+fn text_wait_source(): Text {
+  "op 0 wait(i64): i64 resume 1\nfn sys@0(t#0: Text): Text S = { let x#1 := perform wait(1i64) resume 1: i64; copy t#0 }"
+}
+fn store_links(): Unit ! {failed, div, overflow, divzero} {
+  var h := heap(true)
+  var pool := store_pool()
+  var host := host_new()
+  let gen := checked(install_generation(&mut host, text_wait_source(), [Entry { registration: "t", function: 0 }]))
+  must(live_tickets(&host) == 0 && live_links(&host) == Nil, "a host with no ticket has no link")
+  let start := mark(&h)
+  let made := text_value(&mut h, "kept in the store")
+  // The Text as a stored value: a box of the store whose word points at the string.
+  var refs := references()
+  let base := match generation_image(&host, gen) {
+    Some(img) => checked(copy_out(&mut h, &mut pool, &img.types, NText, made.addr, &mut refs, false))
+    None => perform failed("image")
+  }
+  let string := match read_word(&h.mem, base + 1) { Some(w) => w, None => perform failed("stored text") }
+  var run := checked(start_entry(&mut h, &host, "t", [Handle { ty: NText, addr: base + 1 }], 8))
+  let pause := asked(&mut h, &host, &mut run)
+  must(pause.name == "wait", "wait")
+  let ticket := checked(park_run(&mut h, &mut pool, &mut host, &run))
+  must(close_run(&mut h, &mut pool, &host, &mut run), "close")
+  rewind(&mut h, start)
+  must(live_tickets(&host) == 1, "one live ticket")
+  must(match live_links(&host) { Cons(l, Nil) => l.addr == string && match l.obj { StringBox => true, _ => false }, _ => false }, "the parked fiber holds one link, to the stored string")
+  must(release_ticket(&mut h, &mut pool, &mut host, ticket), "release")
+  must(live_tickets(&host) == 0 && live_links(&host) == Nil, "a released ticket holds nothing")
+  let freed := match generation_image(&host, gen) { Some(img) => release(&mut h, &mut pool, &img.types, Box(NText), base), None => false }
+  must(freed && live(&pool) == 0, "the store is empty once the box is released")
+}
+perform test("the store links of the live tickets are listed for the heap audit", () => {
+  let r := handle { store_links(); Ok(()) } with { failed(e) => Err(e), overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "no link without a ticket, one link to the stored string while parked, none after release")
+})

@@ -1,0 +1,14 @@
+// The cell below is the lit end of the beam, so this drop steps sideways.
+
+$variant: entity
+id: water::water-drop
+$world.update: keep_dirty
+
+components {
+  @ "world::position"
+  x = 4
+  y = 1
+
+  @ "water::water"
+  $variant: Drop
+}

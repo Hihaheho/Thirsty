@@ -1,0 +1,37 @@
+import std::base
+import std::text_ops
+import "../src/value.taut" { Layout, TypeKey, value_of }
+import "../src/world.taut" { World, world_with_pool, bind_type, catalog, savepoint, rollback, meta }
+import "../src/txn.taut" { Transaction, TypedValue, begin, txn_spawn, txn_insert }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/audit.taut" { audit_world }
+
+// Fixed sequences shrunk from divergences the random test found.
+
+effect failed(e: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {failed} { match r { Err(e) => perform failed(e), Ok(x) => x } }
+fn req<A>(o: Option(A)): A ! {failed} { match o { Some(x) => x, None => perform failed("missing value") } }
+struct Tx { tx: Transaction }
+
+// Seeds 8, 15 and 17: a transaction spawned after a savepoint, the world
+// rolled back (its namespace had not moved, so only the counter went back)
+// and the transaction then committed. The store must not publish the entity
+// (its ID would be issued again later).
+perform test("a rollback that takes back a namespace's counter makes a transaction that spawned since conflict", () => {
+  let result := handle {
+    var w := req(world_with_pool(1, 0))
+    let a := ok(bind_type(&mut w, TypeKey { id: "num", version: 1 }, Layout { words: 1, boxed: false }))
+    let sp := savepoint(&w)
+    var t := Tx { tx: req(begin(&w, 0)) }
+    let id := ok(txn_spawn(&mut w, &mut t.tx))
+    ok(txn_insert(&catalog(&w), &mut t.tx, id, TypedValue { ty: 0, value: value_of([7], Nil) }))
+    ok(rollback(&mut w, &sp))
+    let outcome := match ok(commit(&mut w, &mut t.tx)) { Published(_, _) => "published", Conflict => "conflict" }
+    // The counter is back: the ID is issued again, and nothing holds it.
+    var u := Tx { tx: req(begin(&w, 0)) }
+    let again := ok(txn_spawn(&mut w, &mut u.tx))
+    let second := match ok(commit(&mut w, &mut u.tx)) { Published(_, _) => "published", Conflict => "conflict" }
+    Ok(Text::join(" ", [outcome, Text::of_u64(id), Text::of_u64(again), second, if audit_world(&w) == Nil { "sound" } else { Text::join("; ", audit_world(&w)) }]))
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(t) => expect(t == "conflict 0 0 published sound", t), Err(e) => expect(false, e) }
+})

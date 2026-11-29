@@ -1,0 +1,25 @@
+// One entity with a Holder, read by `touch`, which updates one key of the
+// Ordmap in the WorldState Big each tick.
+import "big.taut" { Big, big_next, big_start }
+import macros::system { system }
+import macros::component { component }
+import macros::entity { entity }
+import api::entity_spec { EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, query, world_state_get, world_state_set, System }
+
+@component!("map::holder") => instance Component
+pub(open) struct Holder { n: i64 }
+
+@entity!("map::holder") => fn holder::registration
+pub fn holder(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Holder { n: 0 })] }, update: KeepDirty }
+}
+
+pub(open) struct Holders { entity: Entity, item: &Holder }
+
+@system!("touch") => fn touch::system
+pub fn touch(): Unit ! {query(Holders), world_state_get(Big), world_state_set(Big), System} {
+  let _holders := perform query(<T: Holders>).iter()
+  let b := perform world_state_get(big_start())
+  perform world_state_set(big_next(b))
+}

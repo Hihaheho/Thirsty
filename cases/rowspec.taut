@@ -1,0 +1,292 @@
+// Rows delivered from store2 into the VM heap (src/rowspec.taut): row
+// descriptors of the compiled fixture fixtures/get (Entity, by-value and
+// `Option(&C)`/`Option(C)` fields, With and Without filters), and rows with
+// a boxed component (a Text) described here beside them; a store2 world
+// built directly (as store2's own tests do). A delivered row must read
+// (through its borrows) as the same row built with repr::build. Run from
+// thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler.
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, stop }
+import std::text_ops { Text }
+import std::base
+import std::list
+import nir::model { NTy, NWidth, NData, NCtor, NField, NIndirect, NKindWord }
+import nir::read { nir_read }
+import repr::descriptor { Descriptor, Field }
+import repr::types { Types, types, intern, at, find }
+import repr::pages { Heap, heap, mark, rewind, allocate }
+import repr::memory { read_word }
+import repr::view { Handle, handle_at, field, list_items, as_i64, as_text, show }
+import repr::build { Part, construct_labelled, borrow_value, some_value, none_value, text_value }
+import repr::value_io { Flat, to_flat }
+import store2::value { Value, TypeKey }
+import store2::world { World, world_with_pool, bind_type, catalog, version_of }
+import store2::txn { Transaction, TypedValue, begin, txn_spawn, txn_insert }
+import store2::commit { Outcome, commit }
+import store2::rows { Plan, Run, Lookup, prepare, prepare_row, matches, scan, row_of }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/rowspec.taut" { WorldTypes, Recipe, world_type_of, layout_of, recipe, world_text, deliver_row, deliver_rows }
+
+effect case_failed(reason: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {case_failed} { match r { Ok(v) => v, Err(e) => perform case_failed(e) } }
+fn req<A>(o: Option(A), why: Text): A ! {case_failed} { match o { Some(v) => v, None => perform case_failed(why) } }
+
+fn ty(name: Text): NTy { NData(name, Nil) }
+fn list_of(t: NTy): NTy { NData("List", [t]) }
+fn label(): NTy { ty("Label") }
+fn fld(name: Text, t: NTy): NField { NField { name: Some(name), ty: t, indirect: NDirect } }
+fn record(name: Text, fs: List(NField)): NData {
+  NData { name: name, generics: Nil, kind: NKShared, is_struct: true, is_clone: true, is_copy: false, is_linear: false, is_view: false, is_host: false,
+    shown: name, ctors: [NCtor { name: concat(name, "::Mk"), fields: fs }] }
+}
+// The boxed component and the rows described here.
+fn described(): List(NData) {
+  [
+    record("Label", [fld("t", NText), fld("n", NInt(NW64))]),
+    record("LabelRow", [fld("entity", ty("Entity")), fld("label", NRef(label())), fld("maybe", NOption(NRef(label()))), fld("copy", label()),
+      fld("opt", NOption(label())), fld("has", NData("Has", [label()])), fld("spot", ty("Spot"))]),
+    record("PlainRow", [fld("spot", ty("Spot")), fld("name", ty("Name"))]),
+    record("TextRow", [fld("label", NRef(label()))])
+  ]
+}
+fn row_names(): List(Text) { ["SpotRow", "MaybeName", "ValueName", "LitRow", "Unlit", "LabelRow", "PlainRow", "TextRow"] }
+
+// The fixture's data definitions with the ones above.
+fn datas(): List(NData) ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, case_failed} {
+  let c := ok(compile_content_cached("fixtures/get", ["get"]))
+  match nir::parse(c.nir) {
+    Err(d) => perform case_failed(d.message)
+    Ok(tree) => List::append(ok(nir_read(tree)).datas, described())
+  }
+}
+fn interned(ds: List(NData), ts: &mut Types, t: NTy): u64 ! {div, overflow, case_failed} { ok(intern(ds, &mut ts, t)) }
+
+struct Fx { ts: Types, w: World, wt: WorldTypes, a: u64, b: u64, c: u64 }
+fn component_types(): List(Text) { ["Spot", "Name", "Lit", "Label"] }
+
+fn value_of(f: Flat): Value { Value { words: &rc f.words, blob: &rc f.blob } }
+fn put_value(h: &mut Heap, f: &Fx, tx: &mut Transaction, id: u64, x: Handle): Unit ! {div, overflow, case_failed} {
+  let d := req(find(&f.ts, x.ty), "no descriptor")
+  let k := req(world_type_of(&f.wt, x.ty), "unbound")
+  ok(txn_insert(&catalog(&f.w), &mut tx, id, TypedValue { ty: k, value: value_of(ok(to_flat(&h, &f.ts, &d, x.addr))) }))
+}
+fn spot(h: &mut Heap, ts: &Types, x: i64): Handle ! {div, overflow, divzero, case_failed} { ok(construct_labelled(&mut h, &ts, ty("Spot"), "Mk", [#("x", PInt(x))])) }
+fn name_of(h: &mut Heap, ts: &Types, n: i64): Handle ! {div, overflow, divzero, case_failed} { ok(construct_labelled(&mut h, &ts, ty("Name"), "Mk", [#("n", PInt(n))])) }
+fn lit(h: &mut Heap, ts: &Types): Handle ! {div, overflow, divzero, case_failed} { ok(construct_labelled(&mut h, &ts, ty("Lit"), "Mk", Nil)) }
+fn label_of(h: &mut Heap, ts: &Types, t: Text, n: i64): Handle ! {div, overflow, divzero, case_failed} { ok(construct_labelled(&mut h, &ts, label(), "Mk", [#("t", PText(t)), #("n", PInt(n))])) }
+fn repeat(t: Text, n: u64): Text ! {div, overflow} {
+  var out := ""
+  var i: u64 := 0
+  while i < n { out := concat(out, t); i := i + 1 }
+  out
+}
+fn long_text(): Text ! {div, overflow} { repeat("x", 512) }
+
+// a: Spot 1, Name 1, Label("hello", 5); b: Spot 2, Label(512 bytes, 6), Lit; c: Spot 3, Lit.
+fn fixture(h: &mut Heap): Fx ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+  let ds := datas()
+  var ts := types()
+  var names := row_names()
+  var more := true
+  while more { match names { Nil => { more := false }, Cons(n, rest) => { let r := interned(ds, &mut ts, ty(n)); let l := interned(ds, &mut ts, list_of(ty(n))); names := rest } } }
+  var w := req(world_with_pool(1, 0), "world")
+  var pairs: List(NTy × u64) := Nil
+  var cs := component_types()
+  more := true
+  while more { match cs { Nil => { more := false }, Cons(n, rest) => {
+    let _i := interned(ds, &mut ts, ty(n))
+    let d := req(find(&ts, ty(n)), "component descriptor")
+    let k := ok(bind_type(&mut w, TypeKey { id: n, version: 1 }, layout_of(&d)))
+    pairs := Cons(#(ty(n), k), pairs)
+    cs := rest
+  } } }
+  var f := Fx { ts: ts, w: w, wt: WorldTypes { pairs: pairs }, a: 0, b: 0, c: 0 }
+  var tx := req(begin(&f.w, 0), "begin")
+  let start := mark(&h)
+  let a := ok(txn_spawn(&mut f.w, &mut tx))
+  let b := ok(txn_spawn(&mut f.w, &mut tx))
+  let c := ok(txn_spawn(&mut f.w, &mut tx))
+  let s1 := spot(&mut h, &f.ts, 1); put_value(&mut h, &f, &mut tx, a, s1)
+  let n1 := name_of(&mut h, &f.ts, 1); put_value(&mut h, &f, &mut tx, a, n1)
+  let l1 := label_of(&mut h, &f.ts, "hello", 5); put_value(&mut h, &f, &mut tx, a, l1)
+  let s2 := spot(&mut h, &f.ts, 2); put_value(&mut h, &f, &mut tx, b, s2)
+  let l2 := label_of(&mut h, &f.ts, long_text(), 6); put_value(&mut h, &f, &mut tx, b, l2)
+  let t2 := lit(&mut h, &f.ts); put_value(&mut h, &f, &mut tx, b, t2)
+  let s3 := spot(&mut h, &f.ts, 3); put_value(&mut h, &f, &mut tx, c, s3)
+  let t3 := lit(&mut h, &f.ts); put_value(&mut h, &f, &mut tx, c, t3)
+  match ok(commit(&mut f.w, &mut tx)) { Published(_, _) => {}, Conflict => perform case_failed("seed did not publish") }
+  rewind(&mut h, start)
+  f.a := a; f.b := b; f.c := c
+  f
+}
+
+fn row_id(ts: &Types, n: Text): u64 ! {div, overflow, case_failed} { req(find(&ts, ty(n)), concat("no row ", n)).id }
+fn recipe_of(f: &Fx, n: Text, listed: Bool): Recipe ! {div, overflow, case_failed} {
+  let l := if listed { Some(req(find(&f.ts, list_of(ty(n))), "no List").id) } else { None }
+  ok(recipe(&f.ts, &f.wt, row_id(&f.ts, n), l))
+}
+fn word(h: &Heap, at0: u64): u64 { match read_word(&h.mem, at0) { Some(w) => w, None => 0 } }
+
+// A row shown through its borrows: `&C` and `Option(&C)` as the C they
+// lend, every other field by repr::view::show.
+fn shown_field(h: &Heap, ts: &Types, t: NTy, at0: u64): Text ! {div, overflow} {
+  match t {
+    NRef(x) => concat("&", match show(&h, &ts, handle_at(x, word(&h, at0))) { Some(s) => s, None => "?" })
+    NOption(NRef(x)) => if word(&h, at0) == 0 { "None" } else { concat("Some(&", concat(match show(&h, &ts, handle_at(x, word(&h, at0 + 1))) { Some(s) => s, None => "?" }, ")")) }
+    _ => match show(&h, &ts, handle_at(t, at0)) { Some(s) => s, None => "?" }
+  }
+}
+fn shown_row(h: &Heap, ts: &Types, rt: NTy, at0: u64): Text ! {div, overflow} {
+  match find(&ts, rt) {
+    None => "?"
+    Some(d) => match d.variants {
+      Cons(v, Nil) => {
+        var out: List(Text) := Nil
+        var fs := v.fields
+        var more := true
+        while more { match fs { Nil => { more := false }, Cons(fd, rest) => {
+          out := Cons(Text::join("", [match fd.label { Some(l) => l, None => "_" }, "=", shown_field(&h, &ts, fd.ty, at0 + fd.offset)]), out)
+          fs := rest
+        } } }
+        Text::join(" ", List::reverse(out))
+      }
+      _ => "?"
+    }
+  }
+}
+fn shown_list(h: &Heap, ts: &Types, rt: NTy, head: u64): List(Text) ! {div, overflow} {
+  match list_items(&h, &ts, handle_at(list_of(rt), head)) {
+    Err(e) => [e]
+    Ok(xs) => {
+      var out: List(Text) := Nil
+      var rest := xs
+      var more := true
+      while more { match rest { Nil => { more := false }, Cons(x, tail) => { out := Cons(shown_row(&h, &ts, rt, x.addr), out); rest := tail } } }
+      List::reverse(out)
+    }
+  }
+}
+
+fn entity(h: &mut Heap, ts: &Types, id: u64): Handle ! {div, overflow, divzero, case_failed} {
+  let ns := ok(construct_labelled(&mut h, &ts, ty("WorldNamespace"), "Mk", [#("slot", PInt(0))]))
+  ok(construct_labelled(&mut h, &ts, ty("Entity"), "Mk", [#("id", PInt(I64::of_u64(id))), #("world", PText("main")), #("namespace", PValue(ns))]))
+}
+fn row(h: &mut Heap, ts: &Types, n: Text, parts: List(Text × Part)): Text ! {div, overflow, divzero, case_failed} {
+  let x := ok(construct_labelled(&mut h, &ts, ty(n), "Mk", parts))
+  shown_row(&h, &ts, ty(n), x.addr)
+}
+fn some(h: &mut Heap, ts: &Types, t: NTy, p: Part): Handle ! {div, overflow, divzero, case_failed} { ok(some_value(&mut h, &ts, NOption(t), p)) }
+fn none(h: &mut Heap, ts: &Types, t: NTy): Handle ! {div, overflow, divzero, case_failed} { ok(none_value(&mut h, &ts, NOption(t))) }
+fn has(h: &mut Heap, ts: &Types, t: NTy, b: Bool): Handle ! {div, overflow, divzero, case_failed} { ok(construct_labelled(&mut h, &ts, NData("Has", [t]), "Mk", [#("present", PBool(b))])) }
+fn marker(h: &mut Heap, ts: &Types, n: Text, t: NTy): Handle ! {div, overflow, divzero, case_failed} { ok(construct_labelled(&mut h, &ts, NData(n, [t]), "Mk", Nil)) }
+
+fn rows_of(h: &mut Heap, f: &Fx, n: Text): List(Text) ! {div, overflow, divzero, case_failed} {
+  let rx := recipe_of(&f, n, true)
+  let p := ok(prepare(&catalog(&f.w), rx.spec))
+  let v := req(version_of(&f.w, 0), "version")
+  let m := matches(&v, &p)
+  let runs := ok(scan(&p, &v, 0, &m))
+  let world := world_text(&mut h, "main")
+  let got := ok(deliver_rows(&mut h, &f.ts, &rx, &p, runs, world))
+  shown_list(&h, &f.ts, ty(n), got.fst)
+}
+fn get_of(h: &mut Heap, f: &Fx, n: Text, id: u64): Text ! {div, overflow, divzero, case_failed} {
+  let rx := recipe_of(&f, n, false)
+  let p := ok(prepare_row(&catalog(&f.w), rx.spec))
+  let v := req(version_of(&f.w, 0), "version")
+  match ok(row_of(&p, &v, 0, id)) {
+    Found(r, s) => { let world := world_text(&mut h, "main"); let at0 := ok(deliver_row(&mut h, &f.ts, &rx, &p, &r, s, world)); shown_row(&h, &f.ts, ty(n), at0) }
+    NoEntity => "no entity"
+    MissingComponent => "missing"
+    FilterFailed => "filtered"
+  }
+}
+fn same(got: List(Text), wanted: List(Text), what: Text): Unit ! {case_failed} {
+  if got != wanted { perform case_failed(Text::join("", [what, ": got ", Text::join(" | ", got), " wanted ", Text::join(" | ", wanted)])) }
+}
+
+fn fixture_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+  var h := heap(true)
+  let f := fixture(&mut h)
+  let ts := &f.ts
+  let start := mark(&h)
+  // Archetypes in first-insert order: a {Spot, Name, Label}, b {Spot, Label, Lit}, c {Spot, Lit}.
+  let ea := entity(&mut h, &ts, f.a)
+  let eb := entity(&mut h, &ts, f.b)
+  let ec := entity(&mut h, &ts, f.c)
+  let s1 := spot(&mut h, &ts, 1)
+  let s2 := spot(&mut h, &ts, 2)
+  let s3 := spot(&mut h, &ts, 3)
+  let n1 := name_of(&mut h, &ts, 1)
+  let spot_rows := [row(&mut h, &ts, "SpotRow", [#("entity", PValue(ea)), #("spot", PValue(s1))]),
+    row(&mut h, &ts, "SpotRow", [#("entity", PValue(eb)), #("spot", PValue(s2))]), row(&mut h, &ts, "SpotRow", [#("entity", PValue(ec)), #("spot", PValue(s3))])]
+  let sn1 := some(&mut h, &ts, NRef(ty("Name")), PValue(borrow_value(&mut h, n1)))
+  let none_ref := none(&mut h, &ts, NRef(ty("Name")))
+  let maybe_rows := [row(&mut h, &ts, "MaybeName", [#("spot", PValue(s1)), #("name", PValue(sn1))]),
+    row(&mut h, &ts, "MaybeName", [#("spot", PValue(s2)), #("name", PValue(none_ref))]), row(&mut h, &ts, "MaybeName", [#("spot", PValue(s3)), #("name", PValue(none_ref))])]
+  let vn1 := some(&mut h, &ts, ty("Name"), PValue(n1))
+  let none_val := none(&mut h, &ts, ty("Name"))
+  let value_rows := [row(&mut h, &ts, "ValueName", [#("spot", PValue(s1)), #("name", PValue(vn1))]),
+    row(&mut h, &ts, "ValueName", [#("spot", PValue(s2)), #("name", PValue(none_val))]), row(&mut h, &ts, "ValueName", [#("spot", PValue(s3)), #("name", PValue(none_val))])]
+  let with_lit := marker(&mut h, &ts, "With", ty("Lit"))
+  let without_lit := marker(&mut h, &ts, "Without", ty("Lit"))
+  let lit_rows := [row(&mut h, &ts, "LitRow", [#("entity", PValue(eb)), #("spot", PValue(s2)), #("_l", PValue(with_lit))]),
+    row(&mut h, &ts, "LitRow", [#("entity", PValue(ec)), #("spot", PValue(s3)), #("_l", PValue(with_lit))])]
+  let unlit_rows := [row(&mut h, &ts, "Unlit", [#("entity", PValue(ea)), #("_l", PValue(without_lit))])]
+  same(rows_of(&mut h, &f, "SpotRow"), spot_rows, "SpotRow rows")
+  same(rows_of(&mut h, &f, "MaybeName"), maybe_rows, "MaybeName rows")
+  same(rows_of(&mut h, &f, "ValueName"), value_rows, "ValueName rows")
+  same(rows_of(&mut h, &f, "LitRow"), lit_rows, "LitRow rows")
+  same(rows_of(&mut h, &f, "Unlit"), unlit_rows, "Unlit rows")
+  same([get_of(&mut h, &f, "SpotRow", f.b), get_of(&mut h, &f, "MaybeName", f.a), get_of(&mut h, &f, "MaybeName", f.c), get_of(&mut h, &f, "LitRow", f.a), get_of(&mut h, &f, "SpotRow", 99)],
+    [nth_text(&spot_rows, 1), nth_text(&maybe_rows, 0), nth_text(&maybe_rows, 2), "filtered", "no entity"], "get rows")
+  rewind(&mut h, start)
+  if h.used != 0 { perform case_failed("pages left after the deliveries") }
+}
+fn nth_text(xs: &List(Text), i: u64): Text ! {overflow} { match xs { Nil => "", Cons(x, rest) => if i == 0 { x } else { nth_text(rest, i - 1) } } }
+
+fn boxed_rows(): Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, case_failed} {
+  var h := heap(true)
+  let f := fixture(&mut h)
+  let ts := &f.ts
+  let start := mark(&h)
+  let ea := entity(&mut h, &ts, f.a)
+  let eb := entity(&mut h, &ts, f.b)
+  let l1 := label_of(&mut h, &ts, "hello", 5)
+  let l2 := label_of(&mut h, &ts, long_text(), 6)
+  let s1 := spot(&mut h, &ts, 1)
+  let s2 := spot(&mut h, &ts, 2)
+  let r1 := row(&mut h, &ts, "LabelRow", [#("entity", PValue(ea)), #("label", PValue(borrow_value(&mut h, l1))),
+    #("maybe", PValue(some(&mut h, &ts, NRef(label()), PValue(borrow_value(&mut h, l1))))), #("copy", PValue(l1)),
+    #("opt", PValue(some(&mut h, &ts, label(), PValue(l1)))), #("has", PValue(has(&mut h, &ts, label(), true))), #("spot", PValue(s1))])
+  let r2 := row(&mut h, &ts, "LabelRow", [#("entity", PValue(eb)), #("label", PValue(borrow_value(&mut h, l2))),
+    #("maybe", PValue(some(&mut h, &ts, NRef(label()), PValue(borrow_value(&mut h, l2))))), #("copy", PValue(l2)),
+    #("opt", PValue(some(&mut h, &ts, label(), PValue(l2)))), #("has", PValue(has(&mut h, &ts, label(), true))), #("spot", PValue(s2))])
+  same(rows_of(&mut h, &f, "LabelRow"), [r1, r2], "LabelRow rows")
+  same([get_of(&mut h, &f, "LabelRow", f.b), get_of(&mut h, &f, "LabelRow", f.c)], [r2, "missing"], "LabelRow get")
+  // The delivered Text is a run-area box of its own: the row reads the same
+  // after the source Label is gone from the heap.
+  rewind(&mut h, start)
+  let again := rows_of(&mut h, &f, "TextRow")
+  let wanted := [concat("label=&", req(show_label(&mut h, &ts, "hello", 5), "show")), concat("label=&", req(show_label(&mut h, &ts, long_text(), 6), "show"))]
+  same(again, wanted, "TextRow rows")
+  rewind(&mut h, start)
+  if h.used != 0 { perform case_failed("pages left after the deliveries") }
+}
+fn show_label(h: &mut Heap, ts: &Types, t: Text, n: i64): Option(Text) ! {div, overflow, divzero, case_failed} { let x := label_of(&mut h, &ts, t, n); show(&h, &ts, x) }
+
+fn rowspec_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("rowspec.taut::rows of the fixture's row types delivered from store2 read as rows built in the heap", () => {
+  handle { fixture_rows(); expect(true, "fixture rows") } with { case_failed(m) => expect(false, m), divzero() => expect(false, "division by zero") }
+})
+}
+fn rowspec_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("rowspec.taut::rows with a boxed component: &C, Option(&C), C, Option(C) and Has(C), Text of 5 and 512 bytes", () => {
+  handle { boxed_rows(); expect(true, "boxed rows") } with { case_failed(m) => expect(false, m), divzero() => expect(false, "division by zero") }
+})
+}
+
+pub fn rowspec_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  rowspec_test_1()
+  rowspec_test_2()
+}

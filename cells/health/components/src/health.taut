@@ -1,0 +1,9 @@
+// Health is defined here. Fire may update values; it does not edit this struct.
+
+import macros::component { component }
+
+@component!("health::health") => instance Component
+pub(open) struct Health {
+  current: i64,
+  maximum: i64,
+}

@@ -1,0 +1,143 @@
+@0.dump 50
+namespace main::main slot=0 tick=0 primary active
+
+@1.dump 110
+namespace main::main slot=0 tick=1 primary active
+  world_state Runs v2 {n=1}
+  world_state Log v2 {digits=1}
+
+@1.diagnostics 0
+
+@2.dump 110
+namespace main::main slot=0 tick=2 primary active
+  world_state Runs v2 {n=1}
+  world_state Log v2 {digits=1}
+
+@2.diagnostics 0
+
+@3.dump 111
+namespace main::main slot=0 tick=3 primary active
+  world_state Runs v2 {n=1}
+  world_state Log v3 {digits=12}
+
+@3.diagnostics 0
+
+@4.dump 112
+namespace main::main slot=0 tick=4 primary active
+  world_state Runs v3 {n=2}
+  world_state Log v4 {digits=121}
+
+@4.diagnostics 0
+
+@5.dump 112
+namespace main::main slot=0 tick=5 primary active
+  world_state Runs v3 {n=2}
+  world_state Log v4 {digits=121}
+
+@5.diagnostics 0
+
+@6.dump 113
+namespace main::main slot=0 tick=6 primary active
+  world_state Runs v3 {n=2}
+  world_state Log v5 {digits=1212}
+
+@6.diagnostics 0
+
+@7.dump 113
+namespace main::main slot=0 tick=7 primary active
+  world_state Runs v4 {n=3}
+  world_state Log v5 {digits=1212}
+
+@7.diagnostics 0
+
+@8.dump 113
+namespace main::main slot=0 tick=8 primary active
+  world_state Runs v5 {n=4}
+  world_state Log v5 {digits=1212}
+
+@8.diagnostics 0
+
+@9.dump 113
+namespace main::main slot=0 tick=9 primary active
+  world_state Runs v6 {n=5}
+  world_state Log v5 {digits=1212}
+
+@9.diagnostics 0
+
+@10.dump 114
+namespace main::main slot=0 tick=10 primary active
+  world_state Runs v7 {n=6}
+  world_state Log v5 {digits=1212}
+
+@10.diagnostics 0
+
+@11.dump 114
+namespace main::main slot=0 tick=11 primary active
+  world_state Runs v8 {n=7}
+  world_state Log v5 {digits=1212}
+
+@11.diagnostics 0
+
+@12.dump 114
+namespace main::main slot=0 tick=12 primary active
+  world_state Runs v9 {n=8}
+  world_state Log v5 {digits=1212}
+
+@12.diagnostics 0
+
+@13.dump 115
+namespace main::main slot=0 tick=13 primary active
+  world_state Runs v10 {n=9}
+  world_state Log v5 {digits=1212}
+
+@13.diagnostics 0
+
+@14.dump 116
+namespace main::main slot=0 tick=14 primary active
+  world_state Runs v11 {n=10}
+  world_state Log v5 {digits=1212}
+
+@14.diagnostics 0
+
+@15.dump 116
+namespace main::main slot=0 tick=15 primary active
+  world_state Runs v12 {n=11}
+  world_state Log v5 {digits=1212}
+
+@15.diagnostics 0
+
+@16.dump 116
+namespace main::main slot=0 tick=16 primary active
+  world_state Runs v13 {n=12}
+  world_state Log v5 {digits=1212}
+
+@16.diagnostics 0
+
+@17.dump 116
+namespace main::main slot=0 tick=17 primary active
+  world_state Runs v14 {n=13}
+  world_state Log v5 {digits=1212}
+
+@17.diagnostics 0
+
+@18.dump 116
+namespace main::main slot=0 tick=18 primary active
+  world_state Runs v15 {n=14}
+  world_state Log v5 {digits=1212}
+
+@18.diagnostics 0
+
+@19.dump 116
+namespace main::main slot=0 tick=19 primary active
+  world_state Runs v16 {n=15}
+  world_state Log v5 {digits=1212}
+
+@19.diagnostics 0
+
+@20.dump 116
+namespace main::main slot=0 tick=20 primary active
+  world_state Runs v17 {n=16}
+  world_state Log v5 {digits=1212}
+
+@20.diagnostics 0
+

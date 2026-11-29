@@ -1,0 +1,9 @@
+// Two phases: Drink, then Attack. `attack` runs in Attack.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("arena.systems::primary::Drink"), phase("arena.systems::primary::Attack")],
+    systems: [SystemPlacement { phase: phase("arena.systems::primary::Attack"), body: system("arena.systems::attack") }],
+  }
+}

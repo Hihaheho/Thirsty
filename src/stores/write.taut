@@ -1,0 +1,256 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::pages { Heap, heap }
+import repr::pool { Pool }
+import repr::types { Types, at, find }
+import repr::view { Handle }
+import repr::build { borrow_value }
+import repr::value_io { Flat, to_flat, from_flat }
+import store2::value { Value, vec_of, words_list }
+import store2::txn {
+  Mutation, Transaction, TypedValue, abort, begin, bump_tick, cell_get, cell_set, component, set_tick, tick_of, txn_despawn, txn_insert,
+  txn_record, txn_remove, txn_spawn, txn_update,
+}
+import store2::commit { Outcome, commit }
+import store2::world { catalog }
+import "worlds.taut" { Numbering, StateKeys, WorldStore, StoreAudit, descriptor_of_type, store_inner, store_inner_mut }
+
+// Transactions and what they write, on store2 (the window of
+// src/stores/worlds.taut; the same API as src/stores/write.taut). A value
+// goes in as `Value` (`repr::value_io::to_flat`); the values before that
+// facts carry come back into the run area with `from_flat`.
+
+// The row lists one execution built (a `query` performed twice in one
+// execution returns the same list): by the
+// plan's row descriptor and `across`, valid while the transaction wrote
+// nothing more (`writes`) and, across namespaces, while no other
+// namespace published (`numbers`).
+pub struct Listed { row: u64, across: Bool, writes: u64, numbers: List(u64), addr: u64 }
+pub struct Tx { t: Transaction, writes: u64, lists: List(Listed), world: Option(u64) }
+pub fn tx_inner(x: &Tx): &Transaction { &x.t }
+pub fn tx_inner_mut(x: &mut Tx): &mut Transaction { &mut x.t }
+pub fn tx_writes(x: &Tx): u64 { x.writes }
+pub fn tx_listed(x: &Tx, row: u64, across: Bool, numbers: &List(u64)): Option(u64) ! {div} {
+  var rest := x.lists
+  var found: Option(u64) := None
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(l, tail) => { if l.row == row && l.across == across && l.writes == x.writes && l.numbers == numbers { found := Some(l.addr); more := false }; rest := tail }
+    }
+  }
+  found
+}
+pub fn tx_remember(x: &mut Tx, row: u64, across: Bool, numbers: List(u64), addr: u64): Unit {
+  x.lists := Cons(Listed { row: row, across: across, writes: x.writes, numbers: numbers, addr: addr }, x.lists)
+}
+pub fn tx_world_word(x: &Tx): Option(u64) { x.world }
+pub fn tx_set_world_word(x: &mut Tx, w: u64): Unit { x.world := Some(w) }
+fn wrote(x: &mut Tx): Unit ! {overflow} { x.writes := x.writes + 1; x.lists := Nil }
+
+// Its row words and blob as lists (so that facts compare).
+pub struct Prior { ty: u64, words: List(u64), blob: List(u64) }
+fn before_of(ty: u64, v: Value): Prior ! {div, overflow} { Prior { ty: ty, words: words_list(&v.words), blob: words_list(&v.blob) } }
+
+pub(open) enum Fact {
+  WasSpawned(u64), WasDespawned(u64), WasAdded(u64, u64),
+  WasUpdated(u64, u64, u64, Prior), WasRemoved(u64, u64, Prior)
+}
+
+// store2's facts carry their values: nothing is kept.
+pub struct Kept { count: u64 }
+pub fn nothing_kept(): Kept { Kept { count: 0 } }
+
+pub struct Declared { events: List(Mutation) }
+pub fn nothing_declared(): Declared { Declared { events: Nil } }
+
+fn fact_of(m: Mutation): Fact ! {div, overflow} {
+  match m {
+    Spawned(id) => WasSpawned(id)
+    Despawned(id) => WasDespawned(id)
+    Added(id, ty) => WasAdded(id, ty)
+    Updated(id, ty, version, old) => WasUpdated(id, ty, version, before_of(ty, old))
+    Removed(id, ty, old) => WasRemoved(id, ty, before_of(ty, old))
+  }
+}
+fn in_order(xs: List(Mutation), acc: List(Fact)): List(Fact) ! {div, overflow} {
+  match xs { Nil => acc, Cons(x, rest) => in_order(rest, Cons(fact_of(x), acc)) }
+}
+fn newest(xs: List(Mutation), n: u64, acc: List(Fact)): List(Fact) ! {div, overflow} {
+  if n == 0 { acc } else { match xs { Nil => acc, Cons(x, rest) => newest(rest, n - 1, Cons(fact_of(x), acc)) } }
+}
+
+// ---- values between the run area and store2 ------------------------------------------------------
+
+pub fn value_of_flat(f: Flat): Value { Value { words: &rc f.words, blob: &rc f.blob } }
+pub fn flat_of_value(v: &Value): Flat ! {div, overflow} { Flat { words: vec_of(words_list(&v.words)), blob: vec_of(words_list(&v.blob)) } }
+// The run-area value `value` (of world type `ty`) as a store2 `TypedValue`.
+pub fn typed_value(h: &Heap, ts: &Types, n: &Numbering, ty: u64, value: Handle): Result(TypedValue, Text) ! {div, overflow} {
+  match find(&ts, value.ty) {
+    None => Err("a stored value has a type the generation does not describe")
+    Some(d) => match to_flat(&h, &ts, &d, value.addr) { Ok(f) => Ok(TypedValue { ty: ty, value: value_of_flat(f) }), Err(e) => Err(e) }
+  }
+}
+// `v` (of world type `ty`) loaded into the run area: its address.
+pub fn loaded(h: &mut Heap, ts: &Types, n: &Numbering, ty: u64, v: &Value): Result(u64, Text) ! {div, overflow} {
+  match descriptor_of_type(&n, ty) {
+    None => Err("a stored component has a type the generation does not describe")
+    Some(k) => match at(&ts, k) {
+      None => Err("a stored component has a type the generation does not describe")
+      Some(d) => from_flat(&mut h, &ts, &d, &flat_of_value(&v))
+    }
+  }
+}
+// The same as a handle of the descriptor's type.
+pub fn loaded_handle(h: &mut Heap, ts: &Types, n: &Numbering, ty: u64, v: &Value): Result(Handle, Text) ! {div, overflow} {
+  match descriptor_of_type(&n, ty) {
+    None => Err("a stored component has a type the generation does not describe")
+    Some(k) => match at(&ts, k) {
+      None => Err("a stored component has a type the generation does not describe")
+      Some(d) => match from_flat(&mut h, &ts, &d, &flat_of_value(&v)) { Ok(a) => Ok(Handle { ty: d.ty, addr: a }), Err(e) => Err(e) }
+    }
+  }
+}
+
+// ---- opening and ending ------------------------------------------------------------------
+
+pub fn open_txn(s: &WorldStore, ns: u64): Option(Tx) {
+  match begin(store_inner(s), ns) { Some(t) => Some(Tx { t: t, writes: 0, lists: Nil, world: None }), None => None }
+}
+
+pub fn commit_txn(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, x: &mut Tx, kept: &mut Kept): Result(Bool, Text) ! {div, overflow} {
+  match commit(store_inner_mut(&mut s), &mut x.t) {
+    Err(e) => Err(e)
+    Ok(Conflict) => Ok(false)
+    Ok(Published(_, _)) => Ok(true)
+  }
+}
+
+pub fn abort_txn(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, x: &mut Tx): Bool ! {div, overflow} { abort(&mut x.t); x.lists := Nil; true }
+
+// ---- the facts of a transaction ---------------------------------------------------------------
+
+pub fn tx_facts(x: &Tx): List(Fact) ! {div, overflow} { in_order(x.t.events, Nil) }
+pub fn fact_count(x: &Tx): u64 { U64::of_nat(List::length(x.t.events)) }
+pub fn tx_facts_since(x: &Tx, before: u64): List(Fact) ! {div, overflow} {
+  let now := fact_count(&x)
+  newest(x.t.events, if now > before { now - before } else { 0 }, Nil)
+}
+
+// The value before, as `Before(C)`'s field `value` of type `value_type`
+// (C, or `&C`) holds it, loaded into the run area.
+pub fn before_value(h: &mut Heap, ts: &Types, b: &Prior, value_type: NTy): Handle ! {div, overflow} {
+  let c := match value_type { NRef(t) => t, other => other }
+  let addr := match find(&ts, c) {
+    None => 0
+    Some(d) => match from_flat(&mut h, &ts, &d, &Flat { words: vec_of(b.words), blob: vec_of(b.blob) }) { Ok(a) => a, Err(_) => 0 }
+  }
+  match value_type {
+    NRef(t) => borrow_value(&mut h, Handle { ty: t, addr: addr })
+    _ => Handle { ty: value_type, addr: addr }
+  }
+}
+
+pub fn drop_kept(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, kept: &mut Kept): Bool ! {div, overflow} { true }
+
+pub fn take_declared(d: &mut Declared, kept: &mut Kept): List(Fact) ! {div, overflow} {
+  let facts := in_order(d.events, Nil)
+  d.events := Nil
+  facts
+}
+pub fn join_declared(d: &mut Declared, more: Declared): Unit ! {div} { d.events := List::append(more.events, d.events) }
+pub fn release_declared_facts(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, d: &mut Declared): Bool ! {div, overflow} { d.events := Nil; true }
+pub fn audit_declared(h: &Heap, ts: &Types, n: &Numbering, a: &mut StoreAudit, d: &Declared): Unit ! {div, overflow} {}
+pub fn audit_kept(h: &Heap, ts: &Types, n: &Numbering, a: &mut StoreAudit, kept: &Kept): Unit ! {div, overflow} {}
+
+// ---- writing ----------------------------------------------------------------------------------
+
+pub fn put_component(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, s: &WorldStore, x: &mut Tx, id: u64, ty: u64, value: Handle): Result(Unit, Text) ! {div, overflow} {
+  wrote(&mut x)
+  match typed_value(&h, &ts, &n, ty, value) { Err(e) => Err(e), Ok(v) => txn_insert(catalog(store_inner(s)), &mut x.t, id, v) }
+}
+pub fn replace_component(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, s: &WorldStore, x: &mut Tx, id: u64, ty: u64, value: Handle): Result(Unit, Text) ! {div, overflow} {
+  wrote(&mut x)
+  match typed_value(&h, &ts, &n, ty, value) { Err(e) => Err(e), Ok(v) => txn_update(catalog(store_inner(s)), &mut x.t, id, v) }
+}
+pub fn remove_component(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, s: &WorldStore, x: &mut Tx, id: u64, ty: u64): Result(Unit, Text) ! {div, overflow} {
+  wrote(&mut x)
+  txn_remove(catalog(store_inner(s)), &mut x.t, id, ty)
+}
+pub fn despawn_entity(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, s: &WorldStore, x: &mut Tx, id: u64): Result(Unit, Text) ! {div, overflow} {
+  wrote(&mut x)
+  txn_despawn(catalog(store_inner(s)), &mut x.t, id)
+}
+pub fn spawn_entity(s: &mut WorldStore, x: &mut Tx): Result(u64, Text) ! {div, overflow} {
+  wrote(&mut x)
+  txn_spawn(store_inner_mut(&mut s), &mut x.t)
+}
+
+pub fn put_state(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &WorldStore, x: &mut Tx, slot: u64, ty: u64, value: Handle): Result(Unit, Text) ! {div, overflow} {
+  wrote(&mut x)
+  match typed_value(&h, &ts, &n, ty, value) {
+    Err(e) => Err(e)
+    Ok(v) => match cell_set(catalog(store_inner(s)), &mut x.t, slot, v) { Ok(_) => Ok(()), Err(e) => Err(e) }
+  }
+}
+pub fn state_value(
+  h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &WorldStore, x: &mut Tx, slot: u64, ty: u64, default: Handle, result: NTy
+): Result(Handle, Text) ! {div, overflow} {
+  match typed_value(&h, &ts, &n, ty, default) {
+    Err(e) => Err(e)
+    Ok(v) => match cell_get(catalog(store_inner(s)), &mut x.t, slot, v) {
+      Err(e) => Err(e)
+      Ok(got) => match loaded(&mut h, &ts, &n, ty, &got.value) { Ok(a) => Ok(Handle { ty: result, addr: a }), Err(e) => Err(e) }
+    }
+  }
+}
+
+pub fn tick_in(h: &Heap, s: &WorldStore, x: &Tx): Result(i64, Text) ! {overflow} { Ok(tick_of(&x.t)) }
+pub fn advance_tick(h: &Heap, s: &WorldStore, x: &mut Tx): Result(Unit, Text) ! {overflow} { bump_tick(&mut x.t); Ok(()) }
+pub fn set_tick_to(x: &mut Tx, tick: i64): Unit { set_tick(&mut x.t, tick) }
+
+// ---- placing the declared entities (src/placement.taut) -------------------------------------------
+
+pub fn component_count(h: &Heap, ts: &Types, n: &Numbering, s: &WorldStore, x: &Tx, id: u64): Result(Option(u64), Text) ! {div, overflow} {
+  match txn_record(catalog(store_inner(s)), &x.t, id) {
+    Err(e) => Err(e)
+    Ok(None) => Ok(None)
+    Ok(Some(xs)) => Ok(Some(U64::of_nat(List::length(xs))))
+  }
+}
+// The value of component `ty` of entity `id` as the transaction sees it,
+// given to `read` (in a scratch heap of its own); nothing when the entity or
+// the component is not there.
+pub fn component_now<A>(
+  h: &Heap, ts: &Types, n: &Numbering, s: &WorldStore, x: &Tx, id: u64, ty: u64,
+  read: (&Heap, &Types, Handle) -> Result(A, Text) ! {div, overflow}
+): Result(Option(A), Text) ! {div, overflow} {
+  match txn_record(catalog(store_inner(s)), &x.t, id) {
+    Err(e) => Err(e)
+    Ok(None) => Ok(None)
+    Ok(Some(xs)) => match component(xs, ty) {
+      None => Ok(None)
+      Some(row) => {
+        var scratch := heap(false)
+        match loaded_handle(&mut scratch, &ts, &n, ty, &row.value) {
+          Err(e) => Err(e)
+          Ok(v) => match read(&scratch, &ts, v) { Ok(a) => Ok(Some(a)), Err(e) => Err(e) }
+        }
+      }
+    }
+  }
+}
+
+pub fn publish_placing(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, x: &mut Tx): Result(Declared, Text) ! {div, overflow} {
+  match x.t.events {
+    Nil => { abort(&mut x.t); Ok(nothing_declared()) }
+    _ => match commit(store_inner_mut(&mut s), &mut x.t) {
+      Ok(Published(_, events)) => Ok(Declared { events: events })
+      Ok(Conflict) => Err("entity definitions conflicted with the primary world")
+      Err(e) => Err(e)
+    }
+  }
+}

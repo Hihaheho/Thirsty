@@ -1,0 +1,127 @@
+@0.dump 228
+namespace before::a slot=0 tick=0 primary active
+  before::one id=0
+    before::val v1 {n=1}
+    before::id v1 {n=1}
+  before::two id=1
+    before::val v1 {n=2}
+    before::id v1 {n=2}
+namespace before::b slot=1 tick=0 inactive
+
+@1.dump 339
+namespace before::a slot=0 tick=1 primary active
+  before::one id=0
+    before::val v3 {n=20}
+    before::id v1 {n=1}
+  before::two id=1
+    before::val v1 {n=2}
+    before::id v1 {n=2}
+  world_state Adds v2 {n=2}
+  world_state Step v2 {n=1}
+  world_state Seen v2 {ub=1, rb=-1, kinds=1, fired=1}
+namespace before::b slot=1 tick=0 inactive
+
+@1.diagnostics 0
+
+@2.dump 314
+namespace before::a slot=0 tick=2 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  before::two id=1
+    before::val v2 {n=30}
+    before::id v1 {n=2}
+  world_state Adds v2 {n=2}
+  world_state Step v3 {n=2}
+  world_state Seen v3 {ub=2, rb=20, kinds=3, fired=2}
+namespace before::b slot=1 tick=0 inactive
+
+@2.diagnostics 0
+
+@3.dump 246
+namespace before::a slot=0 tick=3 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v4 {n=3}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@3.diagnostics 0
+
+@4.dump 246
+namespace before::a slot=0 tick=4 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v5 {n=4}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@4.diagnostics 0
+
+@5.dump 246
+namespace before::a slot=0 tick=5 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v6 {n=5}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@5.diagnostics 0
+
+@6.dump 246
+namespace before::a slot=0 tick=6 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v7 {n=6}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@6.diagnostics 0
+
+@7.dump 246
+namespace before::a slot=0 tick=7 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v8 {n=7}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@7.diagnostics 0
+
+@8.dump 246
+namespace before::a slot=0 tick=8 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v9 {n=8}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@8.diagnostics 0
+
+@9.dump 247
+namespace before::a slot=0 tick=9 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v10 {n=9}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@9.diagnostics 0
+
+@10.dump 249
+namespace before::a slot=0 tick=10 primary active
+  before::one id=0
+    before::id v1 {n=1}
+  world_state Adds v2 {n=2}
+  world_state Step v11 {n=10}
+  world_state Seen v4 {ub=-1, rb=30, kinds=2, fired=3}
+namespace before::b slot=1 tick=0 inactive
+
+@10.diagnostics 0
+

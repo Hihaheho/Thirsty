@@ -1,0 +1,105 @@
+// Values built by the author functions before the registry is applied.
+pub(open) enum UpdatePolicy {
+  Force,
+  NeverUpdate,
+  KeepDirty,
+}
+
+// The value of a declared field: an `i64`, a `Bool`, a `Float` or a `Text`.
+// `InitUnstored(reason)` stands for a field of any other type, which a
+// declaration cannot give (`@component!` writes it; see `init_unstored`).
+pub(open) enum InitScalar {
+  InitInt(i64),
+  InitBool(Bool),
+  InitFloat(Float),
+  InitText(Text),
+  InitUnstored(Text),
+}
+
+// A named field of a declared component value. The engine builds the stored
+// component from these in the order of its type (`src/placement.taut`).
+pub(open) struct InitField {
+  name: Text,
+  value: InitScalar,
+}
+
+pub(open) struct InitValue {
+  variant: Option(Text),
+  fields: List(InitField),
+}
+
+pub(open) struct FieldUpdate {
+  name: Text,
+  update: UpdatePolicy,
+}
+
+pub(open) struct ComponentType {
+  id: Text,
+  type_name: Text,
+}
+
+pub(open) struct ComponentInit {
+  id: Text,
+  type_name: Text,
+  value: InitValue,
+  update: UpdatePolicy,
+  field_updates: List(FieldUpdate),
+}
+
+pub(open) struct TemplateRef {
+  id: Text,
+}
+
+pub(open) struct TemplateSpec {
+  inherits: List(TemplateRef),
+  components: List(ComponentInit),
+}
+
+pub(open) struct EntitySpec {
+  definition: TemplateSpec,
+  update: UpdatePolicy,
+}
+
+pub(open) enum Declaration {
+  DeclaredTemplate(TemplateRef, TemplateSpec),
+  DeclaredEntity(Text, EntitySpec),
+}
+
+pub fn init_int(name: Text, value: i64): InitField {
+  InitField { name: name, value: InitInt(value) }
+}
+
+pub fn init_bool(name: Text, value: Bool): InitField {
+  InitField { name: name, value: InitBool(value) }
+}
+
+pub fn init_float(name: Text, value: Float): InitField {
+  InitField { name: name, value: InitFloat(value) }
+}
+
+pub fn init_text(name: Text, value: Text): InitField {
+  InitField { name: name, value: InitText(value) }
+}
+
+// A field the declaration cannot give: `@component!` writes it for a field
+// whose type is not `i64`, `Bool`, `Float` or `Text`. Declaring such a
+// component in an entity is rejected with `reason`; systems still insert it.
+pub fn init_unstored(name: Text, reason: Text): InitField {
+  InitField { name: name, value: InitUnstored(reason) }
+}
+
+// A component type. `@component!("feature::name") => instance Component` on
+// a struct or an enum writes the instance: `registered()` is its ID and type
+// name (the engine reads the registration from this method's export), and
+// `stored(value)` is the value as the engine stores it.
+pub(open) class Component(T: Shared) {
+  fn registered(): ComponentType
+  fn stored(value: T): InitValue
+}
+
+// A component of an entity or template declaration:
+// `components: [init(Position { x: 1, y: 2 }), init(Chop {})]`.
+pub fn init<T: Shared>(value: T): ComponentInit where Component(T) {
+  let ty := Component(T)::registered()
+  ComponentInit { id: ty.id, type_name: ty.type_name, value: Component(T)::stored(value), update: KeepDirty, field_updates: Nil }
+}

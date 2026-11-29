@@ -1,0 +1,165 @@
+// The running machine owns these fiber pages until the host captures its
+// live graph or consumes its result. Frame references and control cycles
+// are translated by identity, independently of the order of traversal.
+import std::base
+import nir::model { NTy }
+import "isa.taut" { Image, Local, Site }
+import "types.taut" { find }
+import "pages.taut" { Heap, next_detached_owner }
+import "pool.taut" { Pool, fiber_pool, take, release_pool, keep_until_rewind }
+import "transfer.taut" { References, references, copy_out, pop_control_ref, release_references }
+import "memory.taut" { read_word, write_word, copy_words }
+
+pub struct Detached { initialized: Bool, pool: Pool, refs: References, nodes: List(u64 × u64) }
+pub fn detached(): Detached { Detached { initialized: false, pool: fiber_pool(0), refs: references(), nodes: Nil } }
+pub fn close_detached(h: &mut Heap, store: &mut Pool, img: &Image, d: &mut Detached): Bool ! {div, overflow} {
+  let ok := release_references(&mut h, &mut store, &img.types, &mut d.refs)
+  release_pool(&mut h, &mut d.pool)
+  d.nodes := Nil
+  ok
+}
+fn word(h: &Heap, p: u64): u64 { match read_word(&h.mem, p) { Some(x) => x, None => 0 } }
+fn put(h: &mut Heap, p: u64, x: u64): Unit { let wrote := write_word(&mut h.mem, p, x) }
+fn lookup(xs: List(u64 × u64), p: u64): Option(u64) {
+  match xs { Nil => None, Cons(x, more) => if p == x.fst || p == x.snd { Some(x.snd) } else { lookup(more, p) } }
+}
+struct CopiedFrame { src: u64, dst: u64, words: u64 }
+struct Row { src: u64, dst: u64, ty: NTy }
+struct Patch { dst: u64, ptr: u64 }
+struct Item { kind: u64, src: u64, dst: u64 }
+struct Work { queue: Vec(Item), frames: List(CopiedFrame), locals: List(Row), patches: List(Patch) }
+effect invalid(): Never resume 0
+fn node(h: &mut Heap, d: &mut Detached, w: &mut Work, p: u64, kind: u64): u64 ! {div, overflow} {
+  if p == 0 { 0 } else { match lookup(d.nodes, p) {
+    Some(dst) => dst
+    None => {
+      let size: u64 := if kind == 1 { 8 } else if kind == 4 { 2 } else { 9 }
+      let dst := take(&mut h, &mut d.pool, size)
+      d.nodes := Cons(#(p,dst), d.nodes)
+      Vec::push(&mut w.queue, Item { kind: kind, src: p, dst: dst })
+      dst
+    }
+  } }
+}
+fn remap(frames: List(CopiedFrame), ptr: u64): Option(u64) ! {overflow} {
+  match frames { Nil => None, Cons(f, rest) => if ptr >= f.src && ptr - f.src < f.words { Some(f.dst + (ptr - f.src)) } else { remap(rest, ptr) } }
+}
+fn live(sites: List(Site), pc: u64): List(Local) ! {invalid} {
+  match sites { Nil => perform invalid(), Cons(s, rest) => if s.pc == pc { s.bound } else { live(rest, pc) } }
+}
+fn queue_rows(w: &mut Work, src: u64, dst: u64, ls: List(Local)): Unit ! {div, overflow} {
+  match ls { Nil => {}, Cons(l, rest) => {
+    w.locals := Cons(Row { src: src + 3 + l.slot.offset, dst: dst + 3 + l.slot.offset, ty: l.slot.ty }, w.locals)
+    queue_rows(&mut w, src, dst, rest)
+  } }
+}
+fn stack(h: &mut Heap, img: &Image, d: &mut Detached, w: &mut Work, src: u64, body: u64, pc: u64): u64 ! {div, overflow, invalid} {
+  let b := match Vec::get(&img.bodies, body) { Some(b) => b, None => perform invalid() }
+  let width := b.slots + 7
+  let dst := match remap(w.frames, src) {
+    Some(p) => p
+    None => {
+      let p := take(&mut h, &mut d.pool, width)
+      w.frames := Cons(CopiedFrame { src: src, dst: p, words: width }, w.frames)
+      p
+    }
+  }
+  queue_rows(&mut w, src, dst, live(b.sites, pc - 4))
+  let parent := word(&h, src)
+  let result := word(&h, src + 2)
+  let return_pc := word(&h, src + 1)
+  let meta := 3 + b.slots
+  let next := if parent == 0 { 0 } else { stack(&mut h, &img, &mut d, &mut w, parent, word(&h, src + meta), return_pc) }
+  put(&mut h, dst, next)
+  put(&mut h, dst + 1, return_pc)
+  if parent == 0 {
+    put(&mut h, dst + 2, take(&mut h, &mut d.pool, b.result.width))
+  } else { w.patches := Cons(Patch { dst: dst + 2, ptr: result }, w.patches) }
+  let copied := copy_words(&mut h.mem, dst + meta, src + meta, 4)
+  dst
+}
+fn edge(h: &mut Heap, d: &mut Detached, w: &mut Work, x: Item, offset: u64, kind: u64): Unit ! {div, overflow} {
+  let target := node(&mut h, &mut d, &mut w, word(&h, x.src + offset), kind)
+  put(&mut h, x.dst + offset, target)
+}
+fn visit(h: &mut Heap, img: &Image, d: &mut Detached, w: &mut Work, x: Item): Unit ! {div, overflow, invalid} {
+  if x.kind == 1 {
+    edge(&mut h, &mut d, &mut w, x, 0, 1)
+    edge(&mut h, &mut d, &mut w, x, 1, 1)
+    put(&mut h, x.dst + 2, word(&h, x.src + 2))
+    w.patches := Cons(Patch { dst: x.dst + 3, ptr: word(&h, x.src + 3) }, w.patches)
+    put(&mut h, x.dst + 4, word(&h, x.src + 4))
+    edge(&mut h, &mut d, &mut w, x, 5, 2)
+    put(&mut h, x.dst + 6, word(&h, x.src + 6))
+    edge(&mut h, &mut d, &mut w, x, 7, 1)
+  } else if x.kind == 4 {
+    edge(&mut h, &mut d, &mut w, x, 0, 1)
+    edge(&mut h, &mut d, &mut w, x, 1, 3)
+  } else {
+    let frame := stack(&mut h, &img, &mut d, &mut w, word(&h, x.src), word(&h, x.src + 1), word(&h, x.src + 2))
+    put(&mut h, x.dst, frame)
+    let copied := copy_words(&mut h.mem, x.dst + 1, x.src + 1, 8)
+    edge(&mut h, &mut d, &mut w, x, 3, 1)
+    edge(&mut h, &mut d, &mut w, x, 4, 1)
+    edge(&mut h, &mut d, &mut w, x, 5, 4)
+    if x.kind == 3 { w.patches := Cons(Patch { dst: x.dst + 7, ptr: word(&h, x.src + 7) }, w.patches) }
+  }
+}
+fn move_row(h: &mut Heap, img: &Image, d: &mut Detached, w: &mut Work, r: Row): Unit ! {div, overflow, invalid} {
+  match r.ty {
+    NRef(_) | NRefMut(_) => { w.patches := Cons(Patch { dst: r.dst, ptr: word(&h, r.src) }, w.patches) }
+    _ => match find(&img.types, r.ty) {
+      None => perform invalid()
+      Some(desc) => match copy_out(&mut h, &mut d.pool, &img.types, r.ty, r.src, &mut d.refs, true) {
+        Err(_) => perform invalid()
+        Ok(box) => {
+          var running := true
+          while running { match pop_control_ref(&mut d.refs) {
+            None => { running := false }
+            Some(slot) => { let ptr := node(&mut h, &mut d, &mut w, word(&h, slot), 1); put(&mut h, slot, ptr) }
+          } }
+          let copied := copy_words(&mut h.mem, r.dst, box + 1, desc.words)
+        }
+      }
+    }
+  }
+}
+pub fn capture_detached(h: &mut Heap, img: &Image, d: &mut Detached, arm: u64): Option(u64) ! {div, overflow} {
+  handle {
+    if not(d.initialized) { d.pool := fiber_pool(next_detached_owner(&mut h)); d.initialized := true }
+    var w := Work { queue: Vec::new(), frames: Nil, locals: Nil, patches: Nil }
+    let result := node(&mut h, &mut d, &mut w, arm, 1)
+    var i: u64 := 0
+    var more := true
+    while more {
+      while i < Vec::len(&w.queue) {
+        let x := match Vec::get(&w.queue,i) { Some(x) => Item { kind: x.kind, src: x.src, dst: x.dst }, None => perform invalid() }
+        visit(&mut h, &img, &mut d, &mut w, x)
+        i := i + 1
+      }
+      match w.locals {
+        Nil => { more := false }
+        Cons(r, rest) => { w.locals := rest; move_row(&mut h, &img, &mut d, &mut w, r) }
+      }
+    }
+    var patches := w.patches
+    var done := false
+    while not(done) { match patches {
+      Nil => { done := true }
+      Cons(p, rest) => {
+        let addr := match remap(w.frames,p.ptr) { Some(a) => a, None => perform invalid() }
+        put(&mut h,p.dst,addr)
+        patches := rest
+      }
+    } }
+    Some(result)
+  } with { invalid() => None }
+}
+
+// A synchronous raw execute borrows its input rows for its entire call.
+// Their store roots still hold each retained link when the call returns.
+pub fn keep_result(h: &mut Heap, store: &mut Pool, img: &Image, d: &mut Detached): Bool ! {div, overflow} {
+  let ok := release_references(&mut h, &mut store, &img.types, &mut d.refs)
+  keep_until_rewind(&mut h, &mut d.pool)
+  ok
+}

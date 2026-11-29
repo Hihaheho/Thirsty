@@ -1,0 +1,203 @@
+import std::text_ops
+import std::base
+import std::list
+import api::worlds { NamespaceDeclaration, WorldDeclaration, WorldRegistration }
+
+// Worlds and namespaces from the registered declarations of the enabled
+// packages (docs/design/worlds.md). `main` exists without a declaration. If no
+// package declares a namespace of `main`, it gets the namespace `main::main`,
+// which is primary.
+
+// A namespace of a world, by its slot in the world's pool.
+pub(open) struct WorldNamespace { slot: Nat }
+pub fn namespace_eq(a: WorldNamespace, b: WorldNamespace): Bool { Nat::eq(a.slot, b.slot) }
+
+pub(open) struct LocatedRegistration { package: Text, registration: WorldRegistration }
+
+pub(open) struct WorldPool {
+  id: Text,
+  package: Text,
+  // Namespace IDs in registration order; slot numbers follow this order.
+  names: List(Text),
+  primary: Nat,
+  // Whether a save holds this world (`main` always).
+  saved: Bool,
+  // Whether its clock is free-running (`@world!(#("id", free))`,
+  // concurrency.md 「今の実装」); otherwise it follows main's ticks.
+  free: Bool,
+  // Whether it starts paused (`@world!(#("id", paused))`, worlds.md
+  // 「paused な world」).
+  paused: Bool,
+  // The slots of the non-primary namespaces declared `active`: active from
+  // the start (namespaces.md).
+  active: List(Nat),
+}
+
+pub(open) struct Registered { worlds: List(WorldPool) }
+
+pub fn main_world_id(): Text { "main" }
+pub fn default_namespace_id(): Text { "main::main" }
+
+effect rejected(reason: Text): Never resume 0
+
+fn feature_of(package: Text): Text ! {div} {
+  match first_dot(package, 0) {
+    Some(i) => match Text::slice(package, 0, i) { Some(f) => f, None => package }
+    None => package
+  }
+}
+
+fn first_dot(t: Text, i: u64): Option(u64) ! {div} {
+  if i >= Text::len(t) { None } else {
+    match Text::byte(t, i) {
+      Some(46) => Some(i)
+      Some(45) => Some(i)
+      _ => first_dot(t, handle { i + 1 } with { overflow() => i })
+    }
+  }
+}
+
+fn starts_with(t: Text, p: Text): Bool {
+  match Text::slice(t, 0, Text::len(p)) {
+    Some(s) => s == p && Text::len(t) > Text::len(p)
+    None => false
+  }
+}
+
+// An ID declared by `package` is written `feature::name`, with the
+// package's feature (the part before the first `.` or `-`).
+fn check_id(what: Text, id: Text, package: Text): Unit ! {rejected, div} {
+  let feature := feature_of(package)
+  if not(starts_with(id, concat(feature, "::"))) {
+    perform rejected(Text::join("", [what, " ", id, " declared in ", package, " must be written ", feature, "::<name>"]))
+  }
+}
+
+fn worlds_of(items: List(LocatedRegistration)): List(LocatedRegistration × WorldDeclaration) {
+  match items {
+    Nil => Nil
+    Cons(item, rest) => match item.registration {
+      RegisteredWorld(w) => Cons(#(item, w), worlds_of(rest))
+      RegisteredNamespace(_) => worlds_of(rest)
+    }
+  }
+}
+
+fn namespaces_of(items: List(LocatedRegistration)): List(LocatedRegistration × NamespaceDeclaration) {
+  match items {
+    Nil => Nil
+    Cons(item, rest) => match item.registration {
+      RegisteredNamespace(n) => Cons(#(item, n), namespaces_of(rest))
+      RegisteredWorld(_) => namespaces_of(rest)
+    }
+  }
+}
+
+fn check_worlds(ws: List(LocatedRegistration × WorldDeclaration), seen: List(Text)): Unit ! {rejected, div} {
+  match ws {
+    Nil => #()
+    Cons(w, rest) => {
+      let id := w.snd.id
+      if id == main_world_id() {
+        perform rejected(Text::join("", ["world main is declared by the engine; ", w.fst.package, " cannot declare it again"]))
+      }
+      check_id("world", id, w.fst.package)
+      if List::any((s: &Text) => s == id, &seen) {
+        perform rejected(Text::join("", ["duplicate world ", id, " declared again in ", w.fst.package]))
+      }
+      check_worlds(rest, Cons(id, seen))
+    }
+  }
+}
+
+fn check_namespaces(
+  ns: List(LocatedRegistration × NamespaceDeclaration), worlds: List(Text), seen: List(Text)
+): Unit ! {rejected, div} {
+  match ns {
+    Nil => #()
+    Cons(n, rest) => {
+      let id := n.snd.id
+      check_id("namespace", id, n.fst.package)
+      if List::any((s: &Text) => s == id, &seen) {
+        perform rejected(Text::join("", ["duplicate namespace ", id, " declared again in ", n.fst.package]))
+      }
+      if not(List::any((w: &Text) => w == n.snd.world, &worlds)) {
+        perform rejected(Text::join("", ["namespace ", id, " in ", n.fst.package, " names unknown world ", n.snd.world]))
+      }
+      check_namespaces(rest, worlds, Cons(id, seen))
+    }
+  }
+}
+
+fn names_in(ns: List(LocatedRegistration × NamespaceDeclaration), world: Text): List(NamespaceDeclaration × Text) {
+  match ns {
+    Nil => Nil
+    Cons(n, rest) => if n.snd.world == world { Cons(#(n.snd, n.fst.package), names_in(rest, world)) } else { names_in(rest, world) }
+  }
+}
+
+fn primaries(ns: List(NamespaceDeclaration × Text), slot: Nat): List(Nat × (Text × Text)) {
+  match ns {
+    Nil => Nil
+    Cons(n, rest) => {
+      let tail := primaries(rest, Succ(slot))
+      if n.fst.primary { Cons(#(slot, #(n.fst.id, n.snd)), tail) } else { tail }
+    }
+  }
+}
+
+// The slots of the namespaces declared `active` that are not the primary.
+fn actives(ns: List(NamespaceDeclaration × Text), slot: Nat): List(Nat) {
+  match ns {
+    Nil => Nil
+    Cons(n, rest) => if n.fst.active && not(n.fst.primary) { Cons(slot, actives(rest, Succ(slot))) } else { actives(rest, Succ(slot)) }
+  }
+}
+
+// The tote that declares a world decides its primary. `main` is declared by
+// the engine, so a game's tote that adds namespaces to `main` decides it.
+fn build_world(id: Text, package: Text, saved: Bool, free: Bool, paused: Bool, ns: List(LocatedRegistration × NamespaceDeclaration)): WorldPool ! {rejected, div} {
+  let mine := names_in(ns, id)
+  match mine {
+    Nil => if id == main_world_id() {
+      WorldPool { id: id, package: package, names: [default_namespace_id()], primary: Zero, saved: true, free: false, paused: false, active: Nil }
+    } else { perform rejected(Text::join("", ["world ", id, " in ", package, " has no namespace"])) }
+    Cons(_, _) => match primaries(mine, Zero) {
+      Nil => perform rejected(Text::join("", ["world ", id, " has no primary namespace; mark one #(World::world, \"id\", primary)"]))
+      Cons(p, Nil) => {
+        if id != main_world_id() && p.snd.snd != package {
+          perform rejected(Text::join("", ["namespace ", p.snd.fst, " in ", p.snd.snd, " cannot be the primary of world ", id,
+            ": only ", package, ", which declares the world, decides it"]))
+        }
+        WorldPool { id: id, package: package, names: List::map((n: NamespaceDeclaration × Text) => n.fst.id, mine), primary: p.fst, saved: saved || id == main_world_id(), free: free && id != main_world_id(), paused: paused && id != main_world_id(), active: actives(mine, Zero) }
+      }
+      Cons(p, Cons(q, _)) => perform rejected(Text::join("", ["world ", id, " has more than one primary namespace: ", p.snd.fst, " and ", q.snd.fst]))
+    }
+  }
+}
+
+fn build_all(ws: List(LocatedRegistration × WorldDeclaration), ns: List(LocatedRegistration × NamespaceDeclaration)): List(WorldPool) ! {rejected, div} {
+  match ws {
+    Nil => Nil
+    Cons(w, rest) => Cons(build_world(w.snd.id, w.fst.package, w.snd.saved, w.snd.free, w.snd.paused, ns), build_all(rest, ns))
+  }
+}
+
+pub fn register_worlds(items: List(LocatedRegistration)): Result(Registered, Text) ! {div} {
+  handle {
+    let ws := worlds_of(items)
+    let ns := namespaces_of(items)
+    check_worlds(ws, Nil)
+    let ids := Cons(main_world_id(), List::map((w: LocatedRegistration × WorldDeclaration) => w.snd.id, ws))
+    check_namespaces(ns, ids, Nil)
+    let main := build_world(main_world_id(), "engine", true, false, false, ns)
+    Ok(Registered { worlds: Cons(main, build_all(ws, ns)) })
+  } with { rejected(reason) => Err(reason) }
+}
+
+pub fn main_of(r: &Registered): WorldPool {
+  match r.worlds {
+    Cons(w, _) => w
+    Nil => WorldPool { id: main_world_id(), package: "engine", names: [default_namespace_id()], primary: Zero, saved: true, free: false, paused: false, active: Nil }
+  }
+}

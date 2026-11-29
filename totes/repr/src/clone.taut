@@ -1,0 +1,96 @@
+import std::base
+import nir::model { NTy, NIndirect }
+import "descriptor.taut" { Field, Descriptor, Variant }
+import "types.taut" { Types, find_ref, number_at, row_ref, type_needs_clone }
+import "pages.taut" { Heap, allocate }
+import "memory.taut" { read_word, write_word, copy_words }
+
+fn word(h: &Heap, p: u64): u64 { match read_word(&h.mem, p) { Some(w) => w, None => 0 } }
+fn put(h: &mut Heap, p: u64, w: u64): Unit { let ok := write_word(&mut h.mem, p, w) }
+
+// Whether a value of `ty` has to be cloned to be owned twice (types.taut).
+pub fn needs_clone(ts: &Types, ty: NTy): Bool ! {div, overflow} { type_needs_clone(&ts, ty) }
+
+// The fields of variant `i`, lent; `None` for a tag that is not a variant.
+fn variant_fields(vs: &List(Variant), i: u64): Option(&List(Field)) ! {overflow} {
+  match vs { Nil => None, Cons(v, rest) => if i == 0 { Some(&v.fields) } else { variant_fields(rest, i - 1) } }
+}
+
+mutual {
+  pub fn clone_row(
+    h: &mut Heap,
+    ts: &Types,
+    d: &Descriptor,
+    src: u64,
+    dst: u64
+  ): Bool ! {div, overflow} {
+    let copied := copy_words(&mut h.mem, dst, src, d.words)
+    copied && match d.ty {
+      NVec(t) => match find_ref(&ts, t) {
+        None => false
+        Some(elem) => {
+          let original := word(&h, src)
+          let data := word(&h, original)
+          let n := word(&h, original + 1)
+          let vec := allocate(&mut h, 3)
+          let buf := allocate(&mut h, n * elem.words)
+          put(&mut h, vec, buf)
+          put(&mut h, vec + 1, n)
+          put(&mut h, vec + 2, n)
+          put(&mut h, dst, vec)
+          var i: u64 := 0
+          var ok := true
+          while i < n && ok {
+            let offset := i * elem.words
+            ok := clone_row(&mut h, &ts, elem, data + offset, buf + offset)
+            i := i + 1
+          }
+          ok
+        }
+      }
+      _ => match d.variants {
+        Nil => true
+        _ => {
+          let tag := match d.ty { NPair(_, _) => 0, _ => word(&h, src) }
+          match variant_fields(&d.variants, tag) {
+            None => false
+            Some(fs) => clone_fields(&mut h, &ts, fs, src, dst)
+          }
+        }
+      }
+    }
+  }
+
+  fn clone_fields(
+    h: &mut Heap,
+    ts: &Types,
+    fs: &List(Field),
+    src: u64,
+    dst: u64
+  ): Bool ! {div, overflow} {
+    match fs {
+      Nil => true
+      Cons(f, rest) => {
+        let a := src + f.offset
+        let b := dst + f.offset
+        let ok := match f.storage {
+          NShared => true
+          storage => match row_ref(&ts, number_at(&ts, f.row, &f.ty)) {
+            None => false
+            Some(d) => match storage {
+              NUnique => {
+                let old := word(&h, a)
+                let p := allocate(&mut h, 1 + d.words)
+                put(&mut h, p, 18446744073709551615)
+                put(&mut h, b, p)
+                clone_row(&mut h, &ts, d, old + 1, p + 1)
+              }
+              _ => clone_row(&mut h, &ts, d, a, b)
+            }
+          }
+        }
+        ok && clone_fields(&mut h, &ts, rest, src, dst)
+      }
+    }
+  }
+}

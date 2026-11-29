@@ -1,0 +1,29 @@
+// The interface of a rendering pipeline plugin (docs/users-guide/rendering.md
+// 「pipeline」). The engine owns the window, the GPU device and the target
+// (a window surface or an offscreen RGBA8 texture); a pipeline turns what
+// content presented (`present_frame`, a value the engine does not look into)
+// into its own frame type `F` and draws it, keeping its GPU objects in `S`.
+//
+// - `decode` runs on the engine task, once per presented value: deep code is
+//   fine there. It gets the presented value where it lies in the engine's
+//   heap (totes/repr), with the heap and the types of its image, and keeps
+//   nothing of the heap in the frame. An `Err` stops the run with that message.
+// - `size` is the frame's own pixel size, used offscreen when no `--size`.
+// - `init`, `resize`, `draw` and `close` run on the process main thread next
+//   to the window (shallow code). `init` gets the target and its pixel size;
+//   `resize` the new size of the same target; `draw` clears and draws the
+//   whole target and submits (on a window it returns the surface status, see
+//   draw/totes/wgpu); `close` releases what `init` made (not the target).
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle }
+import wgpu::render { Device, FrameStatus, Target }
+
+pub(open) struct Plugin(F: Shared, S: Shared) {
+  decode: (&Heap, &Types, Handle) -> Result(F, Text) ! {div, divzero, overflow},
+  size: (&F) -> i64 × i64,
+  init: (&mut Device, Target, i64, i64) -> Result(S, Text) ! {div, divzero, overflow},
+  resize: (S, i64, i64) -> S,
+  draw: (&mut Device, S, &F) -> Result(S × FrameStatus, Text) ! {div, divzero, overflow},
+  close: (&mut Device, S) -> Unit,
+}

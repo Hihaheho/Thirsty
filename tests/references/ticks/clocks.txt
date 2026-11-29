@@ -1,0 +1,125 @@
+@0.dump 163
+namespace main::main slot=0 tick=0 primary active
+namespace clocks::ahead_ns slot=0 tick=0 primary active
+namespace clocks::behind_ns slot=0 tick=0 primary active
+
+@1.dump 262
+namespace main::main slot=0 tick=1 primary active
+  world_state Steps v2 {count=1}
+namespace clocks::ahead_ns slot=0 tick=3 primary active
+  world_state Steps v4 {count=3}
+namespace clocks::behind_ns slot=0 tick=1 primary active
+  world_state Steps v2 {count=1}
+
+@1.diagnostics 0
+
+@2.dump 262
+namespace main::main slot=0 tick=2 primary active
+  world_state Steps v3 {count=2}
+namespace clocks::ahead_ns slot=0 tick=6 primary active
+  world_state Steps v7 {count=6}
+namespace clocks::behind_ns slot=0 tick=2 primary active
+  world_state Steps v3 {count=2}
+
+@2.diagnostics 0
+
+@3.dump 263
+namespace main::main slot=0 tick=3 primary active
+  world_state Steps v4 {count=3}
+namespace clocks::ahead_ns slot=0 tick=9 primary active
+  world_state Steps v10 {count=9}
+namespace clocks::behind_ns slot=0 tick=3 primary active
+  world_state Steps v4 {count=3}
+
+@3.diagnostics 0
+
+@4.dump 265
+namespace main::main slot=0 tick=4 primary active
+  world_state Steps v5 {count=4}
+namespace clocks::ahead_ns slot=0 tick=12 primary active
+  world_state Steps v13 {count=12}
+namespace clocks::behind_ns slot=0 tick=4 primary active
+  world_state Steps v5 {count=4}
+
+@4.diagnostics 0
+
+@5.dump 265
+namespace main::main slot=0 tick=5 primary active
+  world_state Steps v6 {count=5}
+namespace clocks::ahead_ns slot=0 tick=15 primary active
+  world_state Steps v16 {count=15}
+namespace clocks::behind_ns slot=0 tick=5 primary active
+  world_state Steps v6 {count=5}
+
+@5.diagnostics 0
+
+@6.dump 265
+namespace main::main slot=0 tick=6 primary active
+  world_state Steps v7 {count=6}
+namespace clocks::ahead_ns slot=0 tick=18 primary active
+  world_state Steps v19 {count=18}
+namespace clocks::behind_ns slot=0 tick=6 primary active
+  world_state Steps v7 {count=6}
+
+@6.diagnostics 0
+
+@7.dump 265
+namespace main::main slot=0 tick=7 primary active
+  world_state Steps v8 {count=7}
+namespace clocks::ahead_ns slot=0 tick=21 primary active
+  world_state Steps v22 {count=21}
+namespace clocks::behind_ns slot=0 tick=7 primary active
+  world_state Steps v8 {count=7}
+
+@7.diagnostics 0
+
+@8.dump 265
+namespace main::main slot=0 tick=8 primary active
+  world_state Steps v9 {count=8}
+namespace clocks::ahead_ns slot=0 tick=24 primary active
+  world_state Steps v25 {count=24}
+namespace clocks::behind_ns slot=0 tick=8 primary active
+  world_state Steps v9 {count=8}
+
+@8.diagnostics 0
+
+@9.dump 267
+namespace main::main slot=0 tick=9 primary active
+  world_state Steps v10 {count=9}
+namespace clocks::ahead_ns slot=0 tick=27 primary active
+  world_state Steps v28 {count=27}
+namespace clocks::behind_ns slot=0 tick=9 primary active
+  world_state Steps v10 {count=9}
+
+@9.diagnostics 0
+
+@10.dump 271
+namespace main::main slot=0 tick=10 primary active
+  world_state Steps v11 {count=10}
+namespace clocks::ahead_ns slot=0 tick=30 primary active
+  world_state Steps v31 {count=30}
+namespace clocks::behind_ns slot=0 tick=10 primary active
+  world_state Steps v11 {count=10}
+
+@10.diagnostics 0
+
+@11.dump 271
+namespace main::main slot=0 tick=11 primary active
+  world_state Steps v12 {count=11}
+namespace clocks::ahead_ns slot=0 tick=33 primary active
+  world_state Steps v34 {count=33}
+namespace clocks::behind_ns slot=0 tick=11 primary active
+  world_state Steps v12 {count=11}
+
+@11.diagnostics 0
+
+@12.dump 271
+namespace main::main slot=0 tick=12 primary active
+  world_state Steps v13 {count=12}
+namespace clocks::ahead_ns slot=0 tick=36 primary active
+  world_state Steps v37 {count=36}
+namespace clocks::behind_ns slot=0 tick=12 primary active
+  world_state Steps v13 {count=12}
+
+@12.diagnostics 0
+

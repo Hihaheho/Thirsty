@@ -1,0 +1,50 @@
+@0.dump 273
+namespace main::main slot=0 tick=0 primary active
+namespace sleeper::doze slot=0 tick=0 primary active paused
+namespace sleeper::dream slot=1 tick=0 active paused
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=0 primary active
+
+@0.schedule 406
+node 7 sleeper.systems::count order=7
+node 12 sleeper.systems::stir order=12
+node 16 sleeper.systems::listen order=16
+node 24 sleeper.systems::ping order=24
+node 28 sleeper.systems::take order=28
+node 32 sleeper.systems::check order=32
+phase 0 sleeper.systems::primary::Tick par[7:-/- 12:-/- 16:-/- 24:-/- 28:-/- 32:-/- ]-/-
+members 0: 7,12,16,24,28,32
+batch 7
+batch 12
+batch 16
+batch 24
+batch 28
+batch 32
+
+@0.rules 189
+rule sleeper.systems::count everywhere local=0 across=0 cells=
+rule sleeper.systems::stir everywhere local=0 across=0 cells=
+rule sleeper.systems::listen everywhere local=0 across=0 cells=
+
+@0.placements 423
+placement sleeper.systems::count world=main slots=0,
+placement sleeper.systems::stir world=sleeper::nap slots=0,1,2,
+placement sleeper.systems::listen world=sleeper::nap slots=0,
+placement sleeper.systems::wake world=sleeper::nap slots=0,
+placement sleeper.systems::ping world=sleeper::copy slots=0,
+placement sleeper.systems::take world=sleeper::copy slots=0,
+placement sleeper.systems::check world=sleeper::copy slots=0,
+
+@0.triggers 53
+trigger sleeper.systems::wake main Tick while_paused
+
+@0.reads 133
+read sleeper.systems::ping sleeper::nap Nap
+read sleeper.systems::take sleeper::nap Nap
+read sleeper.systems::check sleeper::nap Nap
+
+@0.loaded 0
+
+@0.while_paused 45
+sleeper.systems::listen
+sleeper.systems::wake

@@ -1,0 +1,13 @@
+package {
+  name = "sand-entities"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../totes/api" }
+  macros { path = "../../../totes/macros" }
+  sand { path = "../components" }
+  world { path = "../../world/components" }
+}

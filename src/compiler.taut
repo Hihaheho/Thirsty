@@ -1,0 +1,1109 @@
+import api::text { glue, replace, split_text }
+import "io.taut" { die, list_dir, make_dir, read, remove, run_program, temp_dir, write }
+import std::text_ops { Text }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::base { List }
+import std::data { Option }
+import std::list { List }
+import eure::eure { parse }
+import eure::value { Key, Node, as_entries, as_items, as_text, at }
+import nir::blocks { b_children }
+import nir::model { NArg, NExport, NExpr, NKind, NOp, NOpArm, NPackage, NQuant, NStmt, NTy, n_ty_eq }
+import nir::read { nir_read }
+import nir::syntax { nir, nir::Closed }
+
+pub(open) struct SourceFile { path: Text, contents: Text }
+
+pub(open) enum EntryKind {
+  // The function a `SystemRegistration` (`@system!`) names as `run`: a system.
+  SystemEntry
+  // A `ScheduleDeclaration`.
+  ScheduleEntry
+  // A `Declaration` (`@entity!`), or a `List(Declaration)` a member computes.
+  EntitiesEntry
+  // A `ComponentType`: `Component(T)::registered()` of the instance `@component!` writes.
+  ComponentsEntry
+  // A `WorldDeclaration` or `NamespaceDeclaration` (`@world!`, `@namespace!`).
+  WorldsEntry
+  // The `placement` of a system's or trigger's registration, or
+  // `thirsty_placement_<name>()` of an action: where it runs.
+  PlacementEntry
+  // `thirsty_action_<name>(arg)` (`@effect!`): the handler that names a game action.
+  ActionEntry
+  // The function a `TriggerRegistration` (`@trigger!`) names as `run`: a
+  // trigger, called with its event.
+  TriggerEntry
+  // That trigger starts independently (`after_commit`, declarations.md 「trigger」).
+  StartEntry
+  // The `subscription` of that trigger: a `PhaseSubscription`, if any.
+  SubscriptionEntry
+  // The `runs` of a system: what decides where it starts (src/program.taut `RunRule`).
+  RunsEntry
+  // The `reads` of a system or trigger: its `WorldRead`s.
+  ReadsEntry
+}
+
+// `item`: how the entry gives its values. "" is a list (`List(Declaration)`);
+// "one" is one value; "RegisteredWorld" / "RegisteredNamespace" is a
+// declaration given as that `WorldRegistration` (src/compiler.taut
+// `typed_entry`). `part`: the field of the value that is the entry ("" for
+// the whole value): the parts of a system's or trigger's registration.
+pub(open) struct CompiledEntry { kind: EntryKind, name: Text, id: Nat, item: Text, part: Text }
+pub(open) struct CompiledAction {
+  registration: Text,
+  operation: Text,
+  owner: Text,
+}
+
+// `events`: the first parameter type of each trigger entry, by registration name;
+// the engine reads the event a trigger subscribes to from it.
+// `packages`: the directories of the MOD members, in their order.
+pub(open) struct Compiled { nir: Text, entries: List(CompiledEntry), actions: List(CompiledAction), events: List(Text × NTy), packages: List(Text) }
+
+// `.tauto-syntax` holds the parser tables of a tote's syntaxes, which the
+// compiler reads: they are read too, so that the content cache sees them.
+fn excluded(name: Text): Bool ! {div} {
+  (Text::starts_with(name, ".") && name != ".tauto-syntax") || name == "target" || name == "node_modules"
+}
+
+fn scan(dir: Text): List(SourceFile) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+  scan_names(dir, list_dir(dir))
+}
+
+fn scan_names(dir: Text, names: List(Text)): List(SourceFile) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+  match names {
+    Nil => Nil
+    Cons(name, tail) => if excluded(name) {
+      scan_names(dir, tail)
+    } else {
+      let path := Text::join("", [dir, "/", name])
+      let files := scan_path(path, name)
+      List::append(files, scan_names(dir, tail))
+    }
+  }
+}
+
+fn scan_path(path: Text, name: Text): List(SourceFile) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+  // A symlinked directory can escape the project or point to its ancestor.
+  match perform fs_read_link(path) {
+    Err(e) => die(path, e)
+    Ok(Some(_)) => Nil
+    Ok(None) => match perform fs_stat(path) {
+      Err(e) => die(path, e)
+      Ok(None) => Nil
+      Ok(Some(stat)) => match stat.kind {
+        IsDir => scan(path)
+        IsFile => if Text::ends_with(name, ".taut") || Text::ends_with(name, ".eure") || Text::ends_with(name, ".tables") || name == "Tauto.lock" {
+          Cons(SourceFile { path: path, contents: read(path) }, Nil)
+        } else { Nil }
+        IsOther => Nil
+      }
+    }
+  }
+}
+
+pub fn source_snapshot(root: Text): Result(List(SourceFile), Text) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, div, overflow} {
+  handle { Ok(scan(root)) } with { stop(message) => Err(message) }
+}
+
+pub fn same_source_snapshot(a: List(SourceFile), b: List(SourceFile)): Bool ! {div} {
+  match a {
+    Nil => match b {
+      Nil => true
+      Cons(_, _) => false
+    }
+    Cons(f, rest) => match b {
+      Nil => false
+      Cons(g, tail) => f.path == g.path && f.contents == g.contents && same_source_snapshot(rest, tail)
+    }
+  }
+}
+
+mutual {
+  fn action_arms(e: NExpr): List(Nat) ! {div} {
+    let children := arms_in_children(b_children(e, false))
+    match e.kind {
+      NHandleOf(h) => List::append(List::map((arm: NOpArm) => arm.op, h.arms), children)
+      _ => children
+    }
+  }
+
+  fn arms_in_children(values: List(NExpr)): List(Nat) ! {div} {
+    match values {
+      Nil => Nil
+      Cons(e, rest) => List::append(action_arms(e), arms_in_children(rest))
+    }
+  }
+}
+
+fn action_fn(fns: List(NFn), id: Nat): Option(NFn) {
+  match fns {
+    Nil => None
+    Cons(f, rest) => if Nat::eq(f.id,id) { Some(f) } else { action_fn(rest,id) }
+  }
+}
+
+fn action_type(datas: List(NData), name: Text): Option(NData) {
+  match datas {
+    Nil => None
+    Cons(d, rest) => if d.name == name { Some(d) } else { action_type(rest,name) }
+  }
+}
+
+fn matching_ops(ops: List(NOp), name: Text): List(NOp) {
+  match ops {
+    Nil => Nil
+    Cons(op, rest) => {
+      let remaining := matching_ops(rest,name)
+      if op.name == name { Cons(op,remaining) } else { remaining }
+    }
+  }
+}
+
+fn branch_named(owner: Text, compiled: Text, leaf: Text): Bool {
+  compiled == leaf || compiled == concat(concat(owner,"::"),leaf)
+}
+
+fn valid_action_shape(pkg: NPackage, owner: Text, ty: NTy, result: NTy): Bool ! {div} {
+  match action_type(pkg.datas,owner) {
+    Some(data) => match data.ctors {
+      Cons(exec, Cons(ret, Nil)) => match #(exec.fields,ret.fields) {
+        #(Cons(input,Nil), Cons(output,Nil)) =>
+          not(data.is_struct) && branch_named(owner,exec.name,"Execute") &&
+          branch_named(owner,ret.name,"Ret") && n_ty_eq(input.ty,ty) && n_ty_eq(output.ty,result)
+        _ => false
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn supported_action_quant(quant: NQuant): Bool {
+  match quant {
+    NQDirect => true
+    NQAtMostOne => true
+    NQMany => true
+    _ => false
+  }
+}
+
+fn resolve_action(pkg: NPackage, entry: CompiledEntry): Result(CompiledAction, Text) ! {div} {
+  let invalid := concat("invalid compiled action registration: ", entry.name)
+  match action_fn(pkg.fns,entry.id) {
+    None => Err(invalid)
+    Some(f) => match #(f.params,action_arms(f.body)) {
+      #(Cons(input,Nil),Cons(which,Nil)) => match List::nth(pkg.ops,which) {
+        Some(op) => match #(matching_ops(pkg.ops,op.name),op.params,op.result) {
+          #(Cons(_,Nil),Cons(ty,Nil),NData(owner,Nil)) =>
+            if supported_action_quant(op.quant) && n_ty_eq(ty,input.ty) && valid_action_shape(pkg,owner,ty,f.ret) {
+              Ok(CompiledAction { registration: entry.name, operation: op.name, owner: owner })
+            } else { Err(invalid) }
+          _ => Err(invalid)
+        }
+        None => Err(invalid)
+      }
+      _ => Err(invalid)
+    }
+  }
+}
+
+fn duplicate_action(actions: List(CompiledAction), action: CompiledAction): Bool {
+  match actions {
+    Nil => false
+    Cons(a,rest) => a.registration == action.registration || a.operation == action.operation ||
+      duplicate_action(rest,action)
+  }
+}
+
+fn find_actions(
+  pkg: NPackage, entries: List(CompiledEntry), found: List(CompiledAction)
+): Result(List(CompiledAction), Text) ! {div} {
+  match entries {
+    Nil => Ok(List::reverse(found))
+    Cons(entry,rest) => match entry.kind {
+      ActionEntry => match resolve_action(pkg,entry) {
+        Err(message) => Err(message)
+        Ok(action) => if duplicate_action(found,action) {
+          Err(concat("duplicate action registration: ",action.registration))
+        } else { find_actions(pkg,rest,Cons(action,found)) }
+      }
+      _ => find_actions(pkg,rest,found)
+    }
+  }
+}
+
+fn trigger_events(fns: List(NFn), entries: List(CompiledEntry)): List(Text × NTy) {
+  match entries {
+    Nil => Nil
+    Cons(e, rest) => match e.kind {
+      TriggerEntry => match action_fn(fns, e.id) {
+        Some(f) => match f.params {
+          Cons(p, _) => Cons(#(e.name, p.ty), trigger_events(fns, rest))
+          Nil => trigger_events(fns, rest)
+        }
+        None => trigger_events(fns, rest)
+      }
+      _ => trigger_events(fns, rest)
+    }
+  }
+}
+
+fn compile_to(program: Text, entry: Text, output: Text, exports: List(Text)): Result(Text, Text) ! {proc_run, fs_read, div} {
+  handle {
+    let result := run_program(program,List::append(["build", "--backend", "llvm", "--emit", "nir"], List::append(exports, ["-o", output, entry])))
+    match result.status {
+      Some(0) => Ok(read(output))
+      Some(code) => Err(Text::join("", [entry, ": compiler exited with ", Text::of_u64(code), "\n", result.stderr]))
+      None => Err(Text::join("", [entry, ": compiler interrupted\n", result.stderr]))
+    }
+  } with { stop(message) => Err(message) }
+}
+
+fn manifest_dependencies(path: Text): Result(List(Key × Node), Text) ! {fs_read, stop, div} {
+  match parse(read(path)) {
+    Err(#(_, reason)) => Err(Text::join("", [path, ": ", reason]))
+    Ok(doc) => match at(doc, ["dependencies"]) {
+      None => Ok(Nil)
+      Some(block) => match as_entries(block) {
+        None => Err(Text::join("", [path, ": dependencies must be a map"]))
+        Some(entries) => Ok(entries)
+      }
+    }
+  }
+}
+
+fn take_package(path: Text, packages: List(Text)): Option(List(Text)) {
+  match packages {
+    Nil => None
+    Cons(head, tail) => if head == path { Some(tail) } else {
+      match take_package(path, tail) {
+        None => None
+        Some(rest) => Some(Cons(head, rest))
+      }
+    }
+  }
+}
+
+// Resolve project-relative dependency paths using a reversed stack of parts.
+// A path that leaves the project belongs to the dependent tote's infrastructure.
+fn local_path(stack: List(Text), parts: List(Text)): Option(Text) ! {div} {
+  match parts {
+    Nil => Some(Text::join("/", List::reverse(stack)))
+    Cons(part, tail) => if part == "" || part == "." {
+      local_path(stack, tail)
+    } else if part == ".." {
+      match stack {
+        Nil => None
+        Cons(_, rest) => local_path(rest, tail)
+      }
+    } else { local_path(Cons(part, stack), tail) }
+  }
+}
+
+fn check_local_dependencies(package: Text, stack: List(Text), dependencies: List(Key × Node), packages: List(Text)): Result(Unit, Text) ! {div, overflow} {
+  match dependencies {
+    Nil => Ok(#())
+    Cons(#(_, dependency), tail) => match Option::bind(at(dependency, ["path"]), as_text) {
+      None => check_local_dependencies(package, stack, tail, packages)
+      Some(path) => if Text::starts_with(path, "/") {
+        Err(Text::join("", ["content package ", package, " uses an absolute dependency: ", path]))
+      } else {
+        match local_path(stack, Text::split_on(path, 47)) {
+          None => check_local_dependencies(package, stack, tail, packages)
+          Some(relative) => match take_package(relative, packages) {
+            None => Err(Text::join("", ["content package ", package, " requires an unlisted package: ", relative]))
+            Some(_) => check_local_dependencies(package, stack, tail, packages)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn check_packages(root: Text, remaining: List(Text), packages: List(Text)): Result(Unit, Text) ! {fs_read, stop, div, overflow} {
+  match remaining {
+    Nil => Ok(#())
+    Cons(package, tail) => match manifest_dependencies(Text::join("", [root, "/", package, "/Tauto.eure"])) {
+      Err(reason) => Err(reason)
+      Ok(dependencies) => match check_local_dependencies(package, List::reverse(Text::split_on(package, 47)), dependencies, packages) {
+        Err(reason) => Err(reason)
+        Ok(_) => check_packages(root, tail, packages)
+      }
+    }
+  }
+}
+
+// ---- MODs (eure.md 「content」) ----
+//
+// `content.mods` lists MODs: directories whose `Tauto.eure` is a workspace
+// without a package. The engine writes, under `<root>/target/thirsty/`, a root
+// tote that depends on every member by path and whose `src/main.taut` is
+// `#()`, compiles it with `--export '<tote>::*'` per member, and reads the
+// entries from the exports. A member's package ID is its directory under the
+// game root with `/` written `.` (`trio/systems` is `trio.systems`).
+//
+// Order: the members in the order of `mods`, then of each MOD's `members`;
+// inside a member, the order of its exports (by file path, then by position in the file).
+// Entities spawn in this order.
+
+pub(open) struct Member { dir: Text, tote: Text }
+
+fn manifest_of(path: Text): Result(Node, Text) ! {fs_read, stop, div} {
+  match parse(read(path)) {
+    Err(#(_, reason)) => Err(Text::join("", [path, ": ", reason]))
+    Ok(doc) => Ok(doc)
+  }
+}
+
+fn texts_of(path: Text, items: List(Node)): Result(List(Text), Text) {
+  match items {
+    Nil => Ok(Nil)
+    Cons(item, rest) => match as_text(item) {
+      None => Err(concat(path, ": workspace.members entries must be strings"))
+      Some(t) => match texts_of(path, rest) {
+        Err(reason) => Err(reason)
+        Ok(ts) => Ok(Cons(t, ts))
+      }
+    }
+  }
+}
+
+fn mod_members(root: Text, dir: Text): Result(List(Member), Text) ! {fs_read, stop, div} {
+  let path := Text::join("", [root, "/", dir, "/Tauto.eure"])
+  match manifest_of(path) {
+    Err(reason) => Err(reason)
+    Ok(doc) => match Option::bind(at(doc, ["workspace", "members"]), as_items) {
+      None => Err(concat(path, ": a MOD's Tauto.eure is `workspace { members = [...] }` without a package"))
+      Some(items) => match texts_of(path, items) {
+        Err(reason) => Err(reason)
+        Ok(names) => members_named(root, dir, names)
+      }
+    }
+  }
+}
+
+fn members_named(root: Text, dir: Text, names: List(Text)): Result(List(Member), Text) ! {fs_read, stop, div} {
+  match names {
+    Nil => Ok(Nil)
+    Cons(name, rest) => {
+      let member := Text::join("", [dir, "/", name])
+      let path := Text::join("", [root, "/", member, "/Tauto.eure"])
+      match manifest_of(path) {
+        Err(reason) => Err(reason)
+        Ok(doc) => match Option::bind(at(doc, ["package", "name"]), as_text) {
+          None => Err(concat(path, ": a MOD member needs package.name"))
+          Some(tote) => match members_named(root, dir, rest) {
+            Err(reason) => Err(reason)
+            Ok(ms) => Ok(Cons(Member { dir: member, tote: tote }, ms))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn all_members(root: Text, mods: List(Text)): Result(List(Member), Text) ! {fs_read, stop, div} {
+  match mods {
+    Nil => Ok(Nil)
+    Cons(m, rest) => match mod_members(root, m) {
+      Err(reason) => Err(reason)
+      Ok(ms) => match all_members(root, rest) {
+        Err(reason) => Err(reason)
+        Ok(more) => Ok(List::append(ms, more))
+      }
+    }
+  }
+}
+
+fn package_id(dir: Text): Text ! {div, overflow} { replace(dir, "/", ".") }
+
+// `up`: the way from the generated root back to the game root.
+fn root_manifest_at(members: List(Member), up: Text): Text ! {div} {
+  let deps := List::map((m: Member) => Text::join("", ["  ", m.tote, " { path = \"", up, m.dir, "\" }\n"]), members)
+  Text::join("", [
+    "// Written by Thirsty from the MODs in Thirsty.eure; it is rewritten at every compilation.\n",
+    "package {\n  name = \"thirsty-content\"\n  version = \"0.1.0\"\n}\n\ndependencies {\n",
+    Text::join("", deps), "}\n",
+  ])
+}
+
+// The manifest as the key of the content cache states it: the same for every
+// compilation of these members, wherever its root is written.
+fn root_manifest(members: List(Member)): Text ! {div} { root_manifest_at(members, "../../") }
+
+fn ensure_dir(path: Text): Unit ! {fs_stat, fs_create_dir, stop, div} {
+  match perform fs_stat(path) {
+    Err(e) => die(path, e)
+    Ok(Some(_)) => #()
+    Ok(None) => make_dir(path)
+  }
+}
+
+fn export_flags(members: List(Member)): List(Text) {
+  match members {
+    Nil => Nil
+    Cons(m, rest) => Cons("--export", Cons(concat(m.tote, "::*"), export_flags(rest)))
+  }
+}
+
+fn member_of(members: List(Member), tote: Text, i: Nat): Option(Nat × Text) ! {div, overflow} {
+  match members {
+    Nil => None
+    Cons(m, rest) => if m.tote == tote { Some(#(i, package_id(m.dir))) } else { member_of(rest, tote, Succ(i)) }
+  }
+}
+
+// The entry kinds an export of `@effect!` gives by its name: `thirsty_<kind>_<registration>`.
+fn named_kind(leaf: Text): Option(EntryKind × u64) ! {div} {
+  if Text::starts_with(leaf, "thirsty_action_") { Some(#(ActionEntry, 15)) } else if Text::starts_with(leaf, "thirsty_placement_") { Some(#(PlacementEntry, 18)) } else { None }
+}
+
+fn entry(kind: EntryKind, name: Text, id: Nat, item: Text, part: Text): CompiledEntry {
+  CompiledEntry { kind: kind, name: name, id: id, item: item, part: part }
+}
+
+// An exported function of no parameters that returns one of these types is a
+// registration: worlds and namespaces (`@world!`, `@namespace!`), entities
+// (`@entity!`), component types (the `registered()` of a `Component`
+// instance, `@component!`) and the schedule.
+fn typed_entry(f: NFn, package: Text): Option(CompiledEntry) {
+  match f.params {
+    Cons(_, _) => None
+    Nil => match f.ret {
+      NData(t, Nil) =>
+        if t == "WorldDeclaration" { Some(entry(WorldsEntry, package, f.id, "RegisteredWorld", "")) } else if t == "NamespaceDeclaration" { Some(entry(WorldsEntry, package, f.id, "RegisteredNamespace", "")) } else if t == "Declaration" { Some(entry(EntitiesEntry, package, f.id, "one", "")) } else if t == "ComponentType" { Some(entry(ComponentsEntry, package, f.id, "one", "")) } else if t == "ScheduleDeclaration" { Some(entry(ScheduleEntry, package, f.id, "one", "")) } else { None }
+      // A generated set of entities (cells' field): the list is computed, not written by hand.
+      NData(t, Cons(NData(e, Nil), Nil)) => if t == "List" && e == "Declaration" { Some(entry(EntitiesEntry, package, f.id, "", "")) } else { None }
+      _ => None
+    }
+  }
+}
+
+// The arguments of the record a registration's body builds: the record with
+// a `run` field, at the end of the body or bound in one of its blocks.
+mutual {
+  fn record_in(e: NExpr): Option(List(NArg)) ! {div} {
+    match e.kind {
+      NCtorOf(_, args) => match arg_named(args, "run") { Some(_) => Some(args), None => None }
+      NBlockOf(b) => match record_in_stmts(b.stmts) {
+        Some(args) => Some(args)
+        None => match b.tail { Some(t) => record_in(t), None => None }
+      }
+      _ => None
+    }
+  }
+
+  fn record_in_stmts(ss: List(NStmt)): Option(List(NArg)) ! {div} {
+    match ss {
+      Nil => None
+      Cons(s, rest) => match s {
+        NLet(_, _, init, _) => match record_in(init) { Some(args) => Some(args), None => record_in_stmts(rest) }
+        _ => record_in_stmts(rest)
+      }
+    }
+  }
+}
+
+fn record_args(e: NExpr): List(NArg) ! {div} {
+  match record_in(e) { Some(args) => args, None => Nil }
+}
+
+fn arg_named(args: List(NArg), label: Text): Option(NExpr) {
+  match args {
+    Nil => None
+    Cons(a, rest) => match a.label { Some(l) => if l == label { Some(a.value) } else { arg_named(rest, label) }, None => arg_named(rest, label) }
+  }
+}
+
+fn text_arg(args: List(NArg), label: Text): Option(Text) {
+  match arg_named(args, label) { Some(e) => match e.kind { NTextLit(t) => Some(t), _ => None }, None => None }
+}
+
+fn fn_arg(args: List(NArg), label: Text): Option(Nat) {
+  match arg_named(args, label) { Some(e) => match e.kind { NFnValue(id, _) => Some(id), _ => None }, None => None }
+}
+
+fn bool_arg(args: List(NArg), label: Text): Bool {
+  match arg_named(args, label) { Some(e) => match e.kind { NBoolLit(b) => b, _ => false }, None => false }
+}
+
+// A system's or trigger's registration (`api::entries`, `@system!` and
+// `@trigger!`): the function it names as `run`, then the parts the engine
+// evaluates. The macro writes `name`, `run` and `after_commit` as literals,
+// so they are read from the code here.
+fn registration_entries(f: NFn, package: Text, export: Text): Result(List(CompiledEntry), Text) ! {div} {
+  let kind := match #(f.params, f.ret) {
+    #(Nil, NData(t, Cons(_, Nil))) => if t == "SystemRegistration" { Some(SystemEntry) } else if t == "TriggerRegistration" { Some(TriggerEntry) } else { None }
+    _ => None
+  }
+  match kind {
+    None => Ok(Nil)
+    Some(k) => {
+      let args := record_args(f.body)
+      match #(text_arg(args, "name"), fn_arg(args, "run")) {
+        #(Some(n), Some(run)) => {
+          let name := Text::join("", [package, "::", n])
+          let reads := entry(ReadsEntry, name, f.id, "", "reads")
+          let placement := entry(PlacementEntry, name, f.id, "", "placement")
+          match k {
+            SystemEntry => Ok([entry(SystemEntry, name, run, "", ""), entry(RunsEntry, name, f.id, "", "runs"), reads, placement])
+            _ => Ok(List::append(
+              [entry(TriggerEntry, name, run, "", ""), entry(SubscriptionEntry, name, f.id, "", "subscription"), reads],
+              if bool_arg(args, "after_commit") { [entry(StartEntry, name, f.id, "", ""), placement] } else { [placement] }))
+          }
+        }
+        _ => Err(concat("a registration whose name and function are not written in it: ", export))
+      }
+    }
+  }
+}
+
+fn export_entry(fns: List(NFn), members: List(Member), ex: NExport): Result(List(Nat × CompiledEntry), Text) ! {div, overflow} {
+  let parts := split_text(ex.name, "::")
+  match #(parts, List::last(parts)) {
+    #(Cons(tote, _), Some(leaf)) => match member_of(members, tote, Zero) {
+      None => Ok(Nil)
+      Some(found) => match action_fn(fns, ex.inst) {
+        None => Err(concat("export without its function: ", ex.name))
+        Some(f) => match named_kind(leaf) {
+          Some(k) => {
+            let reg := Text::slice_or_empty(leaf, k.snd, Text::len(leaf))
+            let arity := match k.fst { ActionEntry => Succ(Zero), _ => Zero }
+            if reg == "" { Err(concat("entry without a registration name: ", ex.name)) } else if not(Nat::eq(List::length(f.params), arity)) { Err(concat("unexpected number of entry arguments: ", ex.name)) } else { Ok([#(found.fst, entry(k.fst, Text::join("", [found.snd, "::", reg]), f.id, "", ""))]) }
+          }
+          None => match typed_entry(f, found.snd) {
+            Some(e) => Ok([#(found.fst, e)])
+            None => match registration_entries(f, found.snd, ex.name) {
+              Err(m) => Err(m)
+              Ok(es) => Ok(List::map((e: CompiledEntry) => #(found.fst, e), es))
+            }
+          }
+        }
+      }
+    }
+    _ => Ok(Nil)
+  }
+}
+
+fn export_entries(fns: List(NFn), members: List(Member), exports: List(NExport)): Result(List(Nat × CompiledEntry), Text) ! {div, overflow} {
+  match exports {
+    Nil => Ok(Nil)
+    Cons(ex, rest) => match export_entry(fns, members, ex) {
+      Err(m) => Err(m)
+      Ok(found) => match export_entries(fns, members, rest) {
+        Err(m) => Err(m)
+        Ok(tail) => Ok(List::append(found, tail))
+      }
+    }
+  }
+}
+
+// The entries of each member in member order, keeping the export order inside one.
+fn in_member_order(found: List(Nat × CompiledEntry), i: Nat, n: Nat): List(CompiledEntry) ! {div} {
+  if Nat::eq(i, n) { Nil } else {
+    List::append(
+      List::map((e: Nat × CompiledEntry) => e.snd, List::filter((e: &(Nat × CompiledEntry)) => Nat::eq(e.fst, i), &found)),
+      in_member_order(found, Succ(i), n))
+  }
+}
+
+fn read_exports(source: Text, members: List(Member)): Result(Compiled, Text) ! {div, overflow} {
+  match nir::parse(source) {
+    Err(error) => Err(error.message)
+    Ok(tree) => match nir_read(tree) {
+      Err(message) => Err(message)
+      Ok(pkg) => match export_entries(pkg.fns, members, pkg.exports) {
+        Err(message) => Err(message)
+        Ok(found) => match in_member_order(found, Zero, List::length(members)) {
+          Nil => Err("the MODs export no Thirsty entries")
+          entries => match find_actions(pkg, entries, Nil) {
+            Err(message) => Err(message)
+            Ok(actions) => Ok(Compiled { nir: source, entries: entries, actions: actions, events: trigger_events(pkg.fns, entries),
+              packages: List::map((m: Member) => m.dir, members) })
+          }
+        }
+      }
+    }
+  }
+}
+
+// Compiles the MODs of `Thirsty.eure` (`content.mods`) with `tauto` from PATH.
+pub fn compile_content(root: Text, mods: List(Text)): Result(Compiled, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, div, overflow,
+} {
+  handle {
+    match all_members(root, mods) {
+      Err(reason) => Err(reason)
+      Ok(members) => compile_members("tauto", root, members)
+    }
+  } with { stop(message) => Err(message) }
+}
+
+// Compiles the members with `program`. Each compilation writes its root tote
+// in a directory of its own, `<root>/target/thirsty/run-<name>/` (the name is
+// that of the host's temporary directory of this compilation, which no other
+// run has), and removes it afterwards: two engines starting on the same game
+// do not write over each other's root.
+fn compile_members(program: Text, root: Text, members: List(Member)): Result(Compiled, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, stop, div, overflow,
+} {
+  let dirs := List::map((m: Member) => m.dir, members)
+  match check_packages(root, dirs, dirs) {
+    Err(reason) => Err(reason)
+    Ok(_) => {
+      let work := temp_dir()
+      let gen := Text::join("", [root, "/target/thirsty/run-", base_name(work)])
+      ensure_dir(concat(gen, "/src"))
+      write(concat(gen, "/Tauto.eure"), root_manifest_at(members, "../../../"))
+      write(concat(gen, "/src/main.taut"), "// Written by Thirsty: the entries come from the exports of the MOD members.\n#()\n")
+      let result := compile_to(program, concat(gen, "/src/main.taut"), concat(work, "/world.nir"), export_flags(members))
+      remove(work)
+      remove(gen)
+      match result {
+        Err(message) => Err(message)
+        Ok(source) => read_exports(source, members)
+      }
+    }
+  }
+}
+
+// The last part of a path.
+fn base_name(path: Text): Text ! {div} {
+  match List::reverse(named_parts(Text::split_on(path, 47))) { Cons(last, _) => last, Nil => path }
+}
+
+// ---- the content cache ----
+//
+// `compile_content_reused` (the engine) and `compile_content_cached` (the
+// tests) give what `compile_content` gives, but keep the NIR of successful
+// compilations of a root in `<root>/target/thirsty/cache/` and reuse one while
+// its key is the same. An entry is two files named by a digest of the key:
+// `<digest>.nir`, and `<digest>.key`, which holds the whole key and then the
+// length and a digest of that NIR (`seal`). An entry is used only when the
+// key file holds exactly the key of this compilation followed by the seal of
+// the NIR file as it is read now: a different key that has the same digest, a
+// NIR cut short or changed, or a pair half written by another run is a miss,
+// and the content is compiled again.
+//
+// The key holds every input of the compilation: the identity of the compiler
+// binary (`sha256 <hex>` of its contents), the command line but for its paths
+// (which only name the temporary root and output), the generated manifest, and
+// the full text of every `.taut`, `.eure`, `.tables` and `Tauto.lock` under
+// the root (its `Thirsty.eure` too) and under each directory reached by `path`
+// dependencies from the MOD members, transitively. A directory is taken as the
+// file system reads it: a MOD that is a link is read where it lies. The
+// standard library is part of the `tauto` binary (it is built into it), so the
+// binary's identity covers it. The child `tauto` gets an empty environment, so
+// nothing of the caller's environment is an input.
+//
+// The compiler's identity: for the tests, the SHA-256 in
+// `target/content-cache/tauto-id` under the directory this run is in, which
+// `src/verify.taut` writes at its start and removes at its end (without that
+// file the tests cache nothing). For the engine, the SHA-256 of the binary it
+// runs (`/usr/bin/shasum -a 256`), which it remembers in
+// `<root>/target/thirsty/cache/tauto-id` together with the binary's path,
+// device, inode, size and times of last change (`file_stamp`), and computes
+// again whenever one of those differs. The identity is taken again after the compilation, and
+// the entry is not kept when it changed meanwhile.
+
+fn normal_parts(stack: List(Text), parts: List(Text)): Text ! {div} {
+  match parts {
+    Nil => Text::join("/", List::reverse(stack))
+    Cons(part, tail) => if part == "" || part == "." {
+      normal_parts(stack, tail)
+    } else if part == ".." {
+      match stack {
+        Cons(top, rest) => if top == ".." { normal_parts(Cons(part, stack), tail) } else { normal_parts(rest, tail) }
+        Nil => normal_parts(Cons(part, Nil), tail)
+      }
+    } else { normal_parts(Cons(part, stack), tail) }
+  }
+}
+
+fn normal_path(path: Text): Text ! {div} {
+  let start := if Text::starts_with(path, "/") { "/" } else { "" }
+  concat(start, normal_parts(Nil, Text::split_on(path, 47)))
+}
+
+fn seen_dir(dirs: List(Text), dir: Text): Bool {
+  match dirs { Nil => false, Cons(d, rest) => d == dir || seen_dir(rest, dir) }
+}
+
+fn dependency_dirs(base: Text, dependencies: List(Key × Node)): List(Text) ! {div} {
+  match dependencies {
+    Nil => Nil
+    Cons(#(_, dependency), tail) => match Option::bind(at(dependency, ["path"]), as_text) {
+      None => dependency_dirs(base, tail)
+      Some(path) => {
+        let dir := if Text::starts_with(path, "/") { normal_path(path) } else { normal_path(Text::join("", [base, "/", path])) }
+        Cons(dir, dependency_dirs(base, tail))
+      }
+    }
+  }
+}
+
+fn named_parts(parts: List(Text)): List(Text) {
+  match parts { Nil => Nil, Cons(p, rest) => if p == "" { named_parts(rest) } else { Cons(p, named_parts(rest)) } }
+}
+
+// `path` as the file system reads it: every symbolic link on the way is
+// followed (at most `links` of them). A MOD that is a link to a directory
+// elsewhere has its `path` dependencies relative to where it
+// really lies, not to where the link is.
+mutual {
+  fn followed(path: Text, links: u64): Text ! {fs_read_link, div, overflow} {
+    let p := normal_path(path)
+    walked(if Text::starts_with(p, "/") { "/" } else { "" }, named_parts(Text::split_on(p, 47)), links)
+  }
+  fn walked(done: Text, parts: List(Text), links: u64): Text ! {fs_read_link, div, overflow} {
+    match parts {
+      Nil => done
+      Cons(part, rest) => {
+        let next := if done == "" || done == "/" { concat(done, part) } else { Text::join("", [done, "/", part]) }
+        let link: Option(Text) := if part == ".." || links == 0 { None } else { match perform fs_read_link(next) { Ok(Some(target)) => Some(target), _ => None } }
+        match link {
+          None => walked(next, rest, links)
+          Some(target) => {
+            let to := if Text::starts_with(target, "/") || done == "" { target } else if done == "/" { concat("/", target) } else { Text::join("", [done, "/", target]) }
+            followed(Text::join("/", Cons(to, rest)), links - 1)
+          }
+        }
+      }
+    }
+  }
+}
+
+// Every directory reached by `path` dependencies from `queue`, `seen` first,
+// each as the file system reads it.
+fn reached_dirs(queue: List(Text), seen: List(Text)): List(Text) ! {fs_read, fs_read_link, stop, div, overflow} {
+  match queue {
+    Nil => List::reverse(seen)
+    Cons(link, rest) => { let dir := followed(link, 40)
+      if seen_dir(seen, dir) { reached_dirs(rest, seen) } else {
+      match manifest_dependencies(concat(dir, "/Tauto.eure")) {
+        Err(reason) => perform stop(reason)
+        Ok(dependencies) => reached_dirs(List::append(rest, dependency_dirs(dir, dependencies)), Cons(dir, seen))
+      }
+    }
+    }
+  }
+}
+
+fn inside(root: Text, dir: Text): Bool ! {div} { dir == root || Text::starts_with(dir, concat(root, "/")) }
+
+fn member_dirs(root: Text, members: List(Member)): List(Text) ! {div} {
+  match members { Nil => Nil, Cons(m, rest) => Cons(normal_path(Text::join("", [root, "/", m.dir])), member_dirs(root, rest)) }
+}
+
+fn outside_of(top: Text, dirs: List(Text)): List(Text) ! {div} {
+  match dirs { Nil => Nil, Cons(d, rest) => if inside(top, d) { outside_of(top, rest) } else { Cons(d, outside_of(top, rest)) } }
+}
+
+fn snapshot_text(files: List(SourceFile)): List(Text) {
+  match files {
+    Nil => Nil
+    Cons(f, rest) => Cons(f.path, Cons("\n", Cons(Text::of_u64(Text::len(f.contents)), Cons("\n", Cons(f.contents, Cons("\n", snapshot_text(rest)))))))
+  }
+}
+
+fn snapshots(dirs: List(Text)): List(Text) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+  match dirs {
+    Nil => Nil
+    Cons(dir, rest) => List::append(Cons(concat("== ", dir), Cons("\n", snapshot_text(scan(dir)))), snapshots(rest))
+  }
+}
+
+// What identifies the `tauto` binary (its SHA-256, which `src/verify.taut` writes
+// at its start and removes at its end), or None outside such a run.
+fn tool_identity(): Option(Text) ! {fs_read, fs_stat, stop, div} {
+  read_if_present("target/content-cache/tauto-id")
+}
+
+// The directories whose sources are in the key: the root, then every
+// directory outside it that the MOD members reach.
+fn key_dirs(root: Text, members: List(Member)): List(Text) ! {fs_read_link, fs_read, stop, div, overflow} {
+  let top := normal_path(root)
+  Cons(top, outside_of(followed(top, 40), reached_dirs(member_dirs(root, members), Nil)))
+}
+// The same for the MODs `mods` of the game at `root`, for the tests.
+pub fn cache_inputs(root: Text, mods: List(Text)): Result(List(Text), Text) ! {fs_read_link, fs_read, div, overflow} {
+  handle {
+    match all_members(root, mods) { Err(reason) => Err(reason), Ok(members) => Ok(key_dirs(root, members)) }
+  } with { stop(message) => Err(message) }
+}
+
+fn cache_key(tool: Text, root: Text, members: List(Member), manifest: Text): Text ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+  glue(List::append(
+    ["thirsty content cache 2\n", tool, "\ntauto build --backend llvm --emit nir ", Text::join(" ", export_flags(members)), " -o OUTPUT ROOT/src/main.taut\n", manifest, "\n"],
+    snapshots(key_dirs(root, members)),
+  ))
+}
+
+fn read_if_present(path: Text): Option(Text) ! {fs_read, fs_stat, stop, div} {
+  match perform fs_stat(path) {
+    Err(e) => die(path, e)
+    Ok(None) => None
+    Ok(Some(_)) => Some(read(path))
+  }
+}
+
+fn hex_digit(d: i64): Text ! {div, overflow} {
+  Text::slice_or_empty("0123456789abcdef", U64::of_i64(d), U64::of_i64(d) + 1)
+}
+
+fn hex(n: i64, digits: u64): Text ! {div, divzero, overflow} {
+  if digits == 0 { "" } else { concat(hex(div(n, 16), digits - 1), hex_digit(mod(n, 16))) }
+}
+
+// A digest of `t` in 16 hexadecimal digits: two polynomial hashes modulo
+// primes below 2^32. It names an entry and seals its NIR; it decides nothing
+// by itself (the whole key is compared).
+pub fn digest(t: Text): Text ! {div, overflow} {
+  handle {
+    var a: i64 := 1
+    var b: i64 := 7
+    var i: u64 := 0
+    let n := Text::len(t)
+    while i < n {
+      let c: i64 := match Text::byte(t, i) { Some(x) => I64::of_u64(U64::of_u8(x)), None => 0 }
+      a := mod(a * 257 + c + 1, 4294967291)
+      b := mod(b * 65599 + c + 3, 4294967279)
+      i := i + 1
+    }
+    concat(hex(a, 8), hex(b, 8))
+  } with { divzero() => "0000000000000000" }
+}
+
+// What follows the key in a key file: the length and digest of its NIR.
+fn seal(code: Text): Text ! {div, overflow} {
+  Text::join("", ["\n== nir ", Text::of_u64(Text::len(code)), " ", digest(code), "\n"])
+}
+
+fn cache_dir(root: Text): Text ! {div} { concat(root, "/target/thirsty/cache") }
+
+// The NIR of the entry for `key` under `dir`, when there is a whole one.
+fn entry_nir(dir: Text, slot: Text, key: Text): Option(Text) ! {fs_read, fs_stat, stop, div, overflow} {
+  match read_if_present(Text::join("", [dir, "/", slot, ".key"])) {
+    None => None
+    Some(old) => if Text::starts_with(old, key) {
+      match read_if_present(Text::join("", [dir, "/", slot, ".nir"])) {
+        None => None
+        Some(code) => if old == concat(key, seal(code)) { Some(code) } else { None }
+      }
+    } else { None }
+  }
+}
+
+// The compiled content of the entry for `key`, when there is a whole one that
+// reads as content (one that does not is a miss as well).
+fn lookup(dir: Text, key: Text, members: List(Member)): Option(Compiled) ! {fs_read, fs_stat, stop, div, overflow} {
+  match entry_nir(dir, digest(key), key) {
+    None => None
+    Some(code) => match read_exports(code, members) { Ok(c) => Some(c), Err(_) => None }
+  }
+}
+
+// At most this many entries are kept for a game; past it, the directory is
+// emptied before the next entry is written (edits and their reverts, a
+// headless and a drawing run of each version, fit in it).
+fn entry_limit(): u64 { 32 }
+
+fn key_files(names: List(Text)): u64 ! {div, overflow} {
+  match names { Nil => 0, Cons(n, rest) => if Text::ends_with(n, ".key") { key_files(rest) + 1 } else { key_files(rest) } }
+}
+
+fn remove_all(dir: Text, names: List(Text)): Unit ! {fs_remove, stop, div} {
+  match names {
+    Nil => #()
+    Cons(n, rest) => {
+      if n != "tauto-id" { remove(Text::join("", [dir, "/", n])) }
+      remove_all(dir, rest)
+    }
+  }
+}
+
+fn prune(dir: Text): Unit ! {fs_list_dir, fs_remove, stop, div, overflow} {
+  let names := list_dir(dir)
+  if key_files(names) >= entry_limit() {
+    remove_all(dir, names)
+  }
+}
+
+// Writes `contents` to `path` whole or not at all: into a file of its own
+// next to it, then renamed over it.
+fn write_whole(path: Text, contents: Text, unique: Text): Unit ! {fs_write, fs_rename, stop, div} {
+  let temp := Text::join("", [path, ".tmp-", unique])
+  write(temp, contents)
+  match perform fs_rename(temp, path) { Ok(_) => #(), Err(e) => die(path, e) }
+}
+
+// Keeps an entry, the NIR first; a failure to keep it leaves the run as it is.
+fn keep(dir: Text, key: Text, code: Text): Unit ! {fs_temp_dir, fs_list_dir, fs_remove, fs_write, fs_rename, fs_create_dir, fs_stat, div, overflow} {
+  handle {
+    ensure_dir(dir)
+    prune(dir)
+    let work := temp_dir()
+    let unique := base_name(work)
+    remove(work)
+    let slot := Text::join("", [dir, "/", digest(key)])
+    write_whole(concat(slot, ".nir"), code, unique)
+    write_whole(concat(slot, ".key"), concat(key, seal(code)), unique)
+  } with { stop(_) => #() }
+}
+
+// The SHA-256 of the file at `path`, as `/usr/bin/shasum` gives it.
+fn sha256(path: Text): Option(Text) ! {proc_run, div} {
+  handle {
+    let out := run_program("/usr/bin/shasum", ["-a", "256", path])
+    match #(out.status, Text::of_bytes(out.stdout)) {
+      #(Some(0), Some(text)) => match Text::slice(text, 0, 64) { Some(h) => Some(concat("sha256 ", h)), None => None }
+      _ => None
+    }
+  } with { stop(_) => None }
+}
+
+// The device, inode, size, and times of last change of contents and of status
+// (to the microsecond) of the file at `path`, read by `/usr/bin/perl`: the
+// binary lies outside what this run may read itself. A file written or put
+// there anew has another status time, which no program can set back.
+fn file_stamp(path: Text): Option(Text) ! {proc_run, div} {
+  handle {
+    let out := run_program("/usr/bin/perl", ["-MTime::HiRes=stat", "-e", "my @s = stat(shift) or exit 1; print join(q( ), @s[0, 1, 7, 9, 10])", path])
+    match #(out.status, Text::of_bytes(out.stdout)) {
+      #(Some(0), Some(text)) => if text == "" { None } else { Some(text) }
+      _ => None
+    }
+  } with { stop(_) => None }
+}
+
+// The identity of the compiler binary at `path` (see above): what the
+// identity file of `dir` says while the binary's path and `file_stamp` are
+// those it names, else its SHA-256 computed now (and written there).
+fn binary_identity(dir: Text, path: Text): Option(Text) ! {fs_read, fs_write, fs_stat, fs_create_dir, proc_run, div, overflow} {
+  let stamp: Option(Text) := match file_stamp(path) {
+    Some(s) => Some(Text::join("", [path, "\n", s, "\n"]))
+    None => None
+  }
+  let file := concat(dir, "/tauto-id")
+  let known: Option(Text) := match stamp {
+    None => None
+    Some(s) => match handle { read_if_present(file) } with { stop(_) => None } {
+      Some(old) => if Text::starts_with(old, s) { Text::slice(old, Text::len(s), Text::len(old)) } else { None }
+      None => None
+    }
+  }
+  match known {
+    Some(id) => if Text::starts_with(id, "sha256 ") { Some(id) } else { None }
+    None => match sha256(path) {
+      None => None
+      Some(id) => {
+        match stamp {
+          Some(s) => handle { ensure_dir(dir); write(file, concat(s, id)) } with { stop(_) => #() }
+          None => #()
+        }
+        Some(id)
+      }
+    }
+  }
+}
+
+fn reuse(root: Text, members: List(Member), program: Text, tool: Text, fresh: Bool, recheck: Bool): Result(Compiled × Bool, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stop, div, overflow,
+} {
+  let dir := cache_dir(root)
+  let key := cache_key(tool, root, members, root_manifest(members))
+  match if fresh { None } else { lookup(dir, key, members) } {
+    Some(compiled) => Ok(#(compiled, true))
+    None => match compile_members(program, root, members) {
+      Err(reason) => Err(reason)
+      Ok(compiled) => {
+        let same := if recheck { binary_identity(dir, program) == Some(tool) } else { true }
+        if same { keep(dir, key, compiled.nir) }
+        Ok(#(compiled, false))
+      }
+    }
+  }
+}
+
+// `compile_content` for the engine, with the cache above: the compiler is the
+// binary at `program` (an absolute path; None: `tauto` from PATH, which this
+// run cannot identify, so nothing is cached). `fresh`: an entry is not used,
+// but the result is kept. The `Bool` says whether an entry was used.
+pub fn compile_content_reused(root: Text, mods: List(Text), program: Option(Text), fresh: Bool): Result(Compiled × Bool, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+} {
+  handle {
+    match all_members(root, mods) {
+      Err(reason) => Err(reason)
+      Ok(members) => match program {
+        None => match compile_members("tauto", root, members) { Err(r) => Err(r), Ok(c) => Ok(#(c, false)) }
+        Some(path) => match binary_identity(cache_dir(root), path) {
+          None => match compile_members(path, root, members) { Err(r) => Err(r), Ok(c) => Ok(#(c, false)) }
+          Some(tool) => reuse(root, members, path, tool, fresh, true)
+        }
+      }
+    }
+  } with { stop(message) => Err(message) }
+}
+
+// The same with the compiler's identity given (the tests of the cache): it
+// is trusted to identify `program`.
+pub fn compile_content_as(root: Text, mods: List(Text), program: Text, tool: Text, fresh: Bool): Result(Compiled × Bool, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+} {
+  handle {
+    match all_members(root, mods) {
+      Err(reason) => Err(reason)
+      Ok(members) => reuse(root, members, program, tool, fresh, false)
+    }
+  } with { stop(message) => Err(message) }
+}
+
+// `compile_content` with the cache above, for the tests: the identity is that
+// of `tool_identity`, and the entry is written in place (the tests run one at
+// a time; the seal tells a pair half written).
+pub fn compile_content_cached(root: Text, mods: List(Text)): Result(Compiled, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+} {
+  handle {
+    match tool_identity() {
+      None => compile_content(root, mods)
+      Some(tool) => match all_members(root, mods) {
+        Err(reason) => Err(reason)
+        Ok(members) => {
+          let dir := cache_dir(root)
+          let key := cache_key(concat("sha256 ", tool), root, members, root_manifest(members))
+          match lookup(dir, key, members) {
+            Some(compiled) => Ok(compiled)
+            None => match compile_members("tauto", root, members) {
+              Err(reason) => Err(reason)
+              Ok(compiled) => {
+                ensure_dir(dir)
+                prune(dir)
+                let slot := Text::join("", [dir, "/", digest(key)])
+                // The key goes first: until the NIR is whole, the seal does not match.
+                write(concat(slot, ".key"), concat(key, seal(compiled.nir)))
+                write(concat(slot, ".nir"), compiled.nir)
+                Ok(compiled)
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { stop(message) => Err(message) }
+}
+
+// For the tests of the cache: the key of the MODs `mods` of the game at
+// `root` with the compiler identity `tool`, and the identity of the binary at
+// `path` with the identity file of the game at `root`.
+pub fn content_key(root: Text, mods: List(Text), tool: Text): Result(Text, Text) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, div, overflow} {
+  handle {
+    match all_members(root, mods) { Err(reason) => Err(reason), Ok(members) => Ok(cache_key(tool, root, members, root_manifest(members))) }
+  } with { stop(message) => Err(message) }
+}
+
+pub fn compiler_identity(root: Text, path: Text): Option(Text) ! {fs_read, fs_write, fs_stat, fs_create_dir, proc_run, div, overflow} {
+  binary_identity(cache_dir(root), path)
+}

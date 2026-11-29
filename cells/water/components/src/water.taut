@@ -1,0 +1,9 @@
+// A drop of water. Flows in flow_water.
+import macros::component { component }
+
+@component!("water::water") => instance Component
+pub(open) enum Water {
+  Drop,
+}
+
+// The only constructor.

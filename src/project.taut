@@ -1,0 +1,158 @@
+import std::text { Text }
+import "io.taut" { read }
+import std::text_ops { Text }
+import std::base { List }
+import std::builtin::host { fs_read, stop }
+import std::data { Option }
+import std::list { List }
+import eure::eure { parse }
+import eure::value { Node, as_items, as_nat, as_text, at }
+import "registration.taut" { WorldNamespace }
+
+pub(open) struct Project {
+  names: List(Text),
+  // The slot of the primary namespace of `main` in `names`.
+  primary: Nat,
+  tick_duration_ms: Nat,
+  // `simulation.free-steps-per-tick`: how many steps each free-running world
+  // makes after each tick of main (default 1; concurrency.md 「今の実装」).
+  free_steps: Nat,
+  default_phase: Text,
+  packages: List(Text),
+}
+
+fn lookup(names: List(Text), name: Text, slot: Nat): Option(WorldNamespace) {
+  match names {
+    Nil => None
+    Cons(head, tail) => if Text::eq(head, name) {
+      Some(WorldNamespace { slot: slot })
+    } else { lookup(tail, name, Succ(slot)) }
+  }
+}
+
+pub fn resolve_namespace(project: &Project, name: Text): Option(WorldNamespace) {
+  lookup(project.names, name, Zero)
+}
+
+fn valid_package_parts(parts: List(Text)): Bool {
+  match parts {
+    Nil => true
+    Cons(part, rest) => part != "" && part != "." && part != ".." && valid_package_parts(rest)
+  }
+}
+
+fn mod_paths(items: List(Node), seen: List(Text)): Result(List(Text), Text) ! {div, overflow} {
+  match items {
+    Nil => Ok(List::reverse(seen))
+    Cons(item, tail) => match as_text(item) {
+      None => Err("content.mods entries must be strings")
+      Some(path) => if valid_package_parts(Text::split_on(path, 47)) {
+        if List::any((previous) => previous == path, &seen) {
+          Err(Text::join("", ["duplicate MOD: ", path]))
+        } else { mod_paths(tail, Cons(path, seen)) }
+      } else { Err(Text::join("", ["a MOD must be a relative project path: ", path])) }
+    }
+  }
+}
+
+// `content.mods` lists the MODs (eure.md 「content」). They end up in
+// `packages`; after compiling, `with_packages` replaces the list with the
+// member packages. The namespace pool comes from the registered declarations;
+// the engine fills `names` and `primary` with `with_namespaces`.
+fn configured_world(doc: Node, duration: Nat, free: Nat, phase: Text): Result(Project, Text) ! {div, overflow} {
+  match at(doc, ["content", "mods"]) {
+    Some(node) => match as_items(node) {
+      Some(Cons(first, rest)) => match mod_paths(Cons(first, rest), Nil) {
+        Err(reason) => Err(reason)
+        Ok(mods) => Ok(Project {
+          names: Nil, primary: Zero, tick_duration_ms: duration, free_steps: free, default_phase: phase, packages: mods,
+        })
+      }
+      _ => Err("content.mods must be a nonempty array")
+    }
+    None => match at(doc, ["content", "packages"]) {
+      Some(_) => Err("content.packages is no longer read: list the MODs in content.mods (eure.md 「content」)")
+      None => Err("content.mods must be a nonempty array")
+    }
+  }
+}
+
+// The `render` section (eure.md 「render」, rendering.md): `pipeline` names
+// the rendering pipeline plugin that draws the game (none: the game runs
+// headless), `mods` the MODs that build its frames. The mods are loaded
+// after `content.mods` only when the run draws (window or `--frames`), so a
+// headless run compiles and shows exactly the game. Absent means none.
+pub(open) struct Render { pipeline: Option(Text), mods: List(Text) }
+
+pub fn render_settings(source: Text): Result(Render, Text) ! {div, overflow} {
+  match parse(source) {
+    Err(#(_, reason)) => Err(Text::join("", ["invalid Eure: ", reason]))
+    Ok(doc) => match at(doc, ["content", "view-mods"]) {
+      Some(_) => Err("content.view-mods is no longer read: name the pipeline and the MODs that build its frames in the render section (render.pipeline, render.mods; docs/users-guide/rendering.md)")
+      None => {
+        let pipeline := match at(doc, ["render", "pipeline"]) {
+          None => Ok(None)
+          Some(node) => match as_text(node) { Some(name) => Ok(Some(name)), None => Err("render.pipeline must be a string") }
+        }
+        match pipeline {
+          Err(reason) => Err(reason)
+          Ok(name) => match at(doc, ["render", "mods"]) {
+            None => Ok(Render { pipeline: name, mods: Nil })
+            Some(node) => match as_items(node) {
+              Some(items) => match mod_paths(items, Nil) { Err(reason) => Err(reason), Ok(mods) => Ok(Render { pipeline: name, mods: mods }) }
+              None => Err("render.mods must be an array")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// The project whose content is these packages (the members of its MODs).
+pub fn with_packages(p: Project, packages: List(Text)): Project {
+  Project { names: p.names, primary: p.primary, tick_duration_ms: p.tick_duration_ms, free_steps: p.free_steps, default_phase: p.default_phase, packages: packages }
+}
+
+// The project with the namespace pool of the main world. `primary` is a slot of `names`.
+pub fn with_namespaces(p: Project, names: List(Text), primary: Nat): Result(Project, Text) {
+  if primary < List::length(names) {
+    Ok(Project { names: names, primary: primary, tick_duration_ms: p.tick_duration_ms, free_steps: p.free_steps, default_phase: p.default_phase, packages: p.packages })
+  } else { Err("primary namespace slot outside the registered pool") }
+}
+
+pub fn parse_project(source: Text): Result(Project, Text) ! {div, overflow} {
+  match parse(source) {
+    Err(#(_, reason)) => Err(Text::join("", ["invalid Eure: ", reason]))
+    Ok(doc) => {
+      let duration := Option::bind(at(doc, ["simulation", "tick-duration-ms"]), as_nat)
+      let phase := Option::bind(at(doc, ["defaults", "schedule", "phase"]), as_text)
+      match duration {
+        Some(Succ(ms)) => match phase {
+          Some(p) => if Text::eq(p, "") { Err("defaults.schedule.phase is empty") } else {
+            match at(doc, ["namespaces"]) {
+              Some(_) => Err("the namespaces section is no longer read: declare namespaces in a tote with @namespace!(#(Main::world, \"feature::name\", primary)) (docs/design/worlds.md)")
+              None => match at(doc, ["simulation", "free-steps-per-tick"]) {
+                None => configured_world(doc, Succ(ms), Succ(Zero), p)
+                Some(node) => match as_nat(node) {
+                  Some(Succ(n)) => configured_world(doc, Succ(ms), Succ(n), p)
+                  _ => Err("simulation.free-steps-per-tick must be a positive integer")
+                }
+              }
+            }
+          }
+          None => Err("defaults.schedule.phase must name a phase")
+        }
+        _ => Err("simulation.tick-duration-ms must be a positive integer")
+      }
+    }
+  }
+}
+
+pub fn load_project(root: Text): Project ! {fs_read, stop, div, overflow} {
+  let path := Text::join("", [root, "/Thirsty.eure"])
+  match parse_project(read(path)) {
+    Ok(project) => project
+    Err(e) => perform stop(Text::join("", [path, ": ", e]))
+  }
+}

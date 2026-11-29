@@ -1,0 +1,110 @@
+import std::text_ops
+import std::base
+import std::list
+import repr::pages { Heap }
+import repr::types { Types, at }
+import repr::view { Handle }
+import "stores/worlds.taut" { Numbering, WorldStore, store_primary }
+import "stores/saved.taut" { SavedCell, SavedRow, export_namespace }
+import "registration.taut" { WorldPool }
+import "engine.taut" { Engine, Realm, image }
+import "across.taut" { observations_text }
+import "placement.taut" { EntityBinding, authored_key }
+import "text.taut" { render_value }
+
+// The text of the worlds (`--dump`), read from the store; the files of
+// tests/references/ hold this text. Each namespace, its
+// entities in the store's order (archetypes as they first appeared, rows as
+// they were added) with their components in the order of their type
+// numbers, then its State values.
+
+fn rendered(h: &Heap, ts: &Types, x: Handle): Result(Text, Text) ! {div, overflow} { render_value(&h.mem, &ts, x.ty, x.addr) }
+
+fn entity_lines(xs: List(SavedRow(Text)), bindings: &List(EntityBinding)): List(Text) ! {div} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => {
+      let tail := entity_lines(rest, bindings)
+      match x {
+        RowArchetype(_) => tail
+        RowEntity(id) => Cons(Text::join("", ["  ", match authored_key(bindings, id) { None => "entity", Some(name) => name }, " id=", Text::of_u64(id), "\n"]), tail)
+        RowComponent(key, version, value) => Cons(Text::join("", ["    ", key.id, " v", Text::of_u64(version), " ", value, "\n"]), tail)
+      }
+    }
+  }
+}
+
+// State cells as `state OWNER TYPE` and WorldState cells as `world_state TYPE`.
+fn state_lines(xs: List(SavedCell(Text))): List(Text) ! {div} {
+  match xs {
+    Nil => Nil
+    Cons(s, rest) => {
+      let head := if s.owner == "" { concat("  world_state ", s.key.id) } else { Text::join("", ["  state ", s.owner, " ", s.key.id]) }
+      Cons(Text::join("", [head, " v", Text::of_u64(s.version), " ", s.value, "\n"]), state_lines(rest))
+    }
+  }
+}
+
+fn namespace_text(
+  h: &Heap, ts: &Types, im: &Numbering, w: &WorldStore, bindings: &List(EntityBinding), name: Text, slot: u64, paused: Bool
+): Result(Text, Text) ! {div, overflow} {
+  match export_namespace(&h, &ts, &im, &w, slot, rendered) {
+    None => Ok("")
+    Some(Err(e)) => Err(e)
+    Some(Ok(x)) => Ok(Text::join("", [
+      "namespace ", name, " slot=", Text::of_u64(slot), " tick=", Text::of_i64(x.tick),
+      if slot == store_primary(&w) { " primary" } else { "" }, if x.active { " active" } else { " inactive" },
+      if paused { " paused" } else { "" }, "\n",
+      Text::join("", entity_lines(x.rows, bindings)), Text::join("", state_lines(x.cells))
+    ]))
+  }
+}
+
+fn namespaces_text(
+  h: &Heap, ts: &Types, im: &Numbering, w: &WorldStore, bindings: &List(EntityBinding), names: List(Text), slot: u64, paused: Bool
+): Result(Text, Text) ! {div, overflow} {
+  match names {
+    Nil => Ok("")
+    Cons(name, rest) => match #(namespace_text(&h, &ts, &im, &w, bindings, name, slot, paused), namespaces_text(&h, &ts, &im, &w, bindings, rest, slot + 1, paused)) {
+      #(Ok(one), Ok(more)) => Ok(concat(one, more))
+      #(Err(e), _) | #(_, Err(e)) => Err(e)
+    }
+  }
+}
+
+fn names_of_world(ws: List(WorldPool), id: Text): List(Text) {
+  match ws { Nil => Nil, Cons(w, t) => if w.id == id { w.names } else { names_of_world(t, id) } }
+}
+
+// The namespaces of `main`, then those of the other worlds in registration
+// order; a paused world other than `main` says so on each of its namespaces.
+fn worlds_text(e: &Engine, ts: &Types): Result(Text, Text) ! {div, overflow} {
+  var i: u64 := 0
+  var parts: List(Text) := Nil
+  var failure: Option(Text) := None
+  while i < Vec::len(&e.worlds) && failure == None {
+    match Vec::get(&e.worlds, i) {
+      None => {}
+      Some(r) => {
+        let names := if i == 0 { e.program.project.names } else { names_of_world(e.program.registered.worlds, r.id) }
+        match namespaces_text(&e.heap, &ts, &e.generation.map, &r.named, &e.bindings, names, 0, i != 0 && r.paused) {
+          Ok(t) => { parts := Cons(t, parts) }
+          Err(m) => { failure := Some(m) }
+        }
+      }
+    }
+    i := i + 1
+  }
+  match failure { Some(m) => Err(m), None => Ok(Text::join("", List::reverse(parts))) }
+}
+
+// The worlds, then what the systems read in the last step that tools show.
+pub fn inspect_world(e: &Engine): Result(Text, Text) ! {div, overflow} {
+  match image(&e) {
+    None => Err("the generation in use has no image")
+    Some(img) => match worlds_text(&e, &img.types) {
+      Ok(worlds) => Ok(concat(worlds, observations_text(&e)))
+      Err(m) => Err(m)
+    }
+  }
+}

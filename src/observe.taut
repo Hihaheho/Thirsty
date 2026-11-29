@@ -1,0 +1,87 @@
+import std::text_ops
+import std::base
+import std::list
+import api::entity_spec { InitField, InitScalar, InitValue }
+import repr::pages { Heap }
+import repr::types { Types, at }
+import repr::view { Handle }
+import "stores/worlds.taut" { Numbering, WorldStore, store_primary }
+import "stores/saved.taut" { SavedCell, SavedRow, export_namespace }
+import "registration.taut" { WorldPool }
+import "engine.taut" { Engine, Realm, image, world_index }
+import "placement.taut" { EntityBinding, authored_key }
+import "stored.taut" { declared_value }
+
+// The worlds as values, for tests and tools that look at one entity, one
+// component or one State cell instead of the whole text (src/inspect.taut
+// gives the text). A stored value is seen as a declaration writes it
+// (src/stored.taut `declared_value`): its constructor and its fields by
+// name, each an integer, a Bool, a Float or a Text.
+
+pub(open) struct ObservedComponent { name: Text, version: Nat, value: InitValue }
+// `key`: the ID the entity was declared with, when it was declared.
+pub(open) struct ObservedEntity { id: Nat, key: Option(Text), components: List(ObservedComponent) }
+// A State cell of system `owner`, or a WorldState cell (`owner` is "").
+pub(open) struct ObservedState { owner: Text, ty: Text, version: Nat, value: InitValue }
+pub(open) struct ObservedNamespace {
+  name: Text, slot: Nat, primary: Bool, active: Bool, tick: i64,
+  entities: List(ObservedEntity), states: List(ObservedState)
+}
+
+fn seen(h: &Heap, ts: &Types, x: Handle): Result(InitValue, Text) ! {div, overflow} { declared_value(&h, &ts, x) }
+
+// The rows of an export are an entity and then its components; they come
+// here newest first.
+fn entities_of(rows: List(SavedRow(InitValue)), bindings: &List(EntityBinding), components: List(ObservedComponent), done: List(ObservedEntity)): List(ObservedEntity) {
+  match rows {
+    Nil => done
+    Cons(x, rest) => match x {
+      RowArchetype(_) => entities_of(rest, bindings, components, done)
+      RowComponent(key, version, value) => entities_of(rest, bindings, Cons(ObservedComponent { name: key.id, version: Nat::of_u64(version), value: value }, components), done)
+      RowEntity(id) => entities_of(rest, bindings, Nil, Cons(ObservedEntity { id: Nat::of_u64(id), key: authored_key(bindings, id), components: components }, done))
+    }
+  }
+}
+
+fn states_of(xs: List(SavedCell(InitValue))): List(ObservedState) {
+  match xs { Nil => Nil, Cons(s, rest) => Cons(ObservedState { owner: s.owner, ty: s.key.id, version: Nat::of_u64(s.version), value: s.value }, states_of(rest)) }
+}
+
+fn namespaces_of(
+  h: &Heap, ts: &Types, im: &Numbering, w: &WorldStore, bindings: &List(EntityBinding), names: List(Text), slot: u64
+): List(ObservedNamespace) ! {div, overflow} {
+  match names {
+    Nil => Nil
+    Cons(name, rest) => {
+      let later := namespaces_of(&h, &ts, &im, &w, bindings, rest, slot + 1)
+      match export_namespace(&h, &ts, &im, &w, slot, seen) {
+        Some(Ok(x)) => Cons(ObservedNamespace {
+          name: name, slot: Nat::of_u64(slot), primary: slot == store_primary(&w), active: x.active, tick: x.tick,
+          entities: entities_of(List::reverse(x.rows), bindings, Nil, Nil), states: states_of(x.cells)
+        }, later)
+        _ => later
+      }
+    }
+  }
+}
+
+fn names_of_world(ws: List(WorldPool), id: Text): List(Text) {
+  match ws { Nil => Nil, Cons(w, t) => if w.id == id { w.names } else { names_of_world(t, id) } }
+}
+
+// The namespaces of world `id`, in slot order; none when no such world is
+// registered. A namespace whose values cannot be read is left out.
+pub fn observe_world_of(e: &Engine, id: Text): List(ObservedNamespace) ! {div, overflow} {
+  match #(image(&e), world_index(&e, id)) {
+    #(Some(img), Some(i)) => match Vec::get(&e.worlds, i) {
+      None => Nil
+      Some(r) => {
+        let names := if i == 0 { e.program.project.names } else { names_of_world(e.program.registered.worlds, id) }
+        namespaces_of(&e.heap, &img.types, &e.generation.map, &r.named, &e.bindings, names, 0)
+      }
+    }
+    _ => Nil
+  }
+}
+// The namespaces of `main`.
+pub fn observe_world(e: &Engine): List(ObservedNamespace) ! {div, overflow} { observe_world_of(e, "main") }

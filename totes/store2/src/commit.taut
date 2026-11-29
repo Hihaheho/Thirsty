@@ -1,0 +1,290 @@
+import std::base
+import std::map
+import std::list
+import "value.taut" { Registry, type_count }
+import "chunk.taut" { Row }
+import "version.taut" { Version, Cell, Component, location, unpacked, component_at, version_at, pin }
+import "draft.taut" { Draft, DArch, OpenPage, draft_of, draft_held, draft_unhold, draft_hold, draft_location, draft_types, draft_component, draft_has, draft_append, draft_set, draft_set_at, draft_moved, draft_version, draft_remove, draft_set_cell, draft_set_tick, finish }
+import "conflict.taut" { Changes, Reads, ColumnSet, validates }
+import "txn.taut" { Transaction, Move, Mutation, cmp, component, abort }
+import "table.taut" { table, table_get, table_put, sort_pairs }
+import "world.taut" { World, meta, meta_mut, version_of, records_of, put_version, put_records, next_stamp, finish_stamps, record_limit }
+
+pub(open) enum Outcome { Published(u64, List(Mutation)), Conflict }
+fn changes(rev: u64): Changes { Changes { revision: rev, columns: Nil, arches: Nil, entered: Nil, states: Nil, tick: false } }
+// What a commit changed, gathered as bitsets while it applies its log: one
+// bit per archetype whose membership changed (`arches`), and per written
+// archetype (`col_at`: archetype -> slot) `width` words of type bits in
+// `col_words`. The record is made from them once (`marked`).
+struct Marks { arches: Vec(u64), width: u64, col_at: Ordmap(u64, u64), col_words: Vec(u64) }
+fn marks_for(types: u64): Marks ! {overflow} { Marks { arches: Vec::new(), width: U64::shr(types, 6) + 1, col_at: Ordmap::empty(), col_words: Vec::new() } }
+fn set_bit(v: &mut Vec(u64), i: u64): Unit ! {div, overflow} {
+  let k := U64::shr(i, 6)
+  while Vec::len(&v) <= k { Vec::push(&mut v, 0) }
+  match Vec::get_mut(&mut v, k) { Some(w) => { *w := U64::or(w, U64::shl(1, U64::and(i, 63))) }, None => {} }
+}
+fn mark_arch(m: &mut Marks, a: u64): Unit ! {div, overflow} { set_bit(&mut m.arches, a) }
+fn mark_column(m: &mut Marks, a: u64, ty: u64): Unit ! {div, overflow} {
+  let s := match Ordmap::get(m.col_at, a, cmp) {
+    Some(s) => s
+    None => {
+      let s := Vec::len(&m.col_words)
+      var i: u64 := 0
+      while i < m.width { Vec::push(&mut m.col_words, 0); i := i + 1 }
+      m.col_at := Ordmap::insert(m.col_at, a, s, cmp)
+      s
+    }
+  }
+  if U64::shr(ty, 6) < m.width { match Vec::get_mut(&mut m.col_words, s + U64::shr(ty, 6)) { Some(w) => { *w := U64::or(w, U64::shl(1, U64::and(ty, 63))) }, None => {} } }
+}
+fn word_of(v: &Vec(u64), i: u64): u64 { match Vec::get(&v, i) { Some(w) => w, None => 0 } }
+fn marked_arches(m: &Marks, d: &Draft): List(u64 × List(u64)) ! {div, overflow} {
+  var out: List(u64 × List(u64)) := Nil
+  var k := Vec::len(&m.arches)
+  while k > 0 {
+    k := k - 1
+    let w := word_of(&m.arches, k)
+    if w != 0 {
+      var b: u64 := 64
+      while b > 0 { b := b - 1; if U64::and(w, U64::shl(1, b)) != 0 { let a := k * 64 + b; out := Cons(#(a, draft_types(&d, a)), out) } }
+    }
+  }
+  out
+}
+fn marked_columns(m: &Marks): List(ColumnSet) ! {div, overflow} {
+  var out: List(ColumnSet) := Nil
+  var rest := List::reverse(Ordmap::entries(m.col_at))
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(e, tail) => {
+        var ws: Vec(u64) := Vec::new()
+        var i: u64 := 0
+        while i < m.width { Vec::push(&mut ws, word_of(&m.col_words, e.snd + i)); i := i + 1 }
+        out := Cons(ColumnSet { arch: e.fst, types: &rc ws }, out)
+        rest := tail
+      }
+    }
+  }
+  out
+}
+fn note_location(d: &Draft, id: u64, marks: &mut Marks): Unit ! {div, overflow} {
+  match unpacked(draft_location(&d, id)) {
+    None => {}
+    Some(pos) => mark_arch(&mut marks, pos.arch)
+  }
+}
+// A value the transaction did not change since its snapshot (same version
+// number): a commit over a newer version keeps that version's value.
+fn unchanged(r: &Registry, snapshot: &Version, id: u64, x: &Component): Bool ! {div, overflow} {
+  match version_at(&r, &snapshot, id, x.ty) { Some(old) => old == x.value.version, None => false }
+}
+fn move_values(r: &Registry, snapshot: &Version, d: &Draft, id: u64, staged: List(Component), fields: List(Component)): List(Component) ! {div, overflow} {
+  match fields {
+    Nil => Nil
+    Cons(field, rest) => {
+      let candidate := match component(staged, field.ty) { Some(row) => Component { ty: field.ty, value: row }, None => field }
+      let chosen := if unchanged(&r, &snapshot, id, &candidate) {
+        match draft_component(&d, id, field.ty) { Some(now) => Component { ty: field.ty, value: now }, None => candidate }
+      } else { candidate }
+      Cons(chosen, move_values(&r, &snapshot, &d, id, staged, rest))
+    }
+  }
+}
+// `last`: this is the entity's last move in the commit; an Enter that is
+// not last holds the entity (`draft_hold`) rather than appending a row
+// that a later move would take away again. The archetypes it passes
+// through are numbered and recorded as they would be.
+fn move_entity(r: &Registry, tx: &Transaction, snapshot: &Version, d: &mut Draft, op: Move, last: Bool, marks: &mut Marks): Result(Unit, Text) ! {div, overflow} {
+  let id := match op { Enter(n, _) | Leave(n) => n }
+  let values := match op {
+    Leave(_) => Nil
+    Enter(_, fields) => {
+      let staged := match Ordmap::get(tx.entities, id, cmp) { Some(Some(xs)) => xs, _ => Nil }
+      move_values(&r, &snapshot, &d, id, staged, fields)
+    }
+  }
+  let left := match draft_held(&d, id) {
+    Some(a) => { mark_arch(&mut marks, a); draft_unhold(&mut d, id); Ok(()) }
+    None => if draft_location(&d, id) == 0 { Ok(()) } else { note_location(&d, id, &mut marks); draft_remove(&mut d, id) }
+  }
+  match left {
+    Err(e) => Err(e)
+    Ok(_) => match op {
+      Leave(_) => Ok(())
+      Enter(_, _) => if last {
+        match draft_append(&mut d, &r, id, values) { Err(e) => Err(e), Ok(_) => { note_location(&d, id, &mut marks); Ok(()) } }
+      } else {
+        match draft_hold(&mut d, &r, id, values) { Err(e) => Err(e), Ok(a) => { mark_arch(&mut marks, a); Ok(()) } }
+      }
+    }
+  }
+}
+// `same`: the draft is built on the snapshot itself, so an entity the
+// commit did not move has the snapshot's row at its draft position.
+fn write_values(r: &Registry, snapshot: &Version, same: Bool, d: &mut Draft, id: u64, xs: List(Component), moved: Bool, marks: &mut Marks): Result(Unit, Text) ! {div, overflow} {
+  match unpacked(draft_location(&d, id)) {
+    None => Ok(())
+    Some(pos) => {
+      let here := same && not(draft_moved(&d, id))
+      var todo := xs
+      var result: Result(Unit, Text) := Ok(())
+      var more := true
+      while more && result == Ok(()) {
+        match todo {
+          Nil => { more := false }
+          Cons(x, rest) => {
+            let kept := if here { draft_version(&d, &pos, x.ty) == Some(x.value.version) } else { unchanged(&r, &snapshot, id, &x) }
+            if not(kept) {
+              mark_column(&mut marks, pos.arch, x.ty)
+              // A row the moves appended already holds the final values: writing
+              // them again would leave its blobs dead in the chunk.
+              if not(moved) && draft_has(&d, id, x.ty) { result := draft_set_at(&mut d, &pos, &x) }
+            }
+            todo := rest
+          }
+        }
+      }
+      result
+    }
+  }
+}
+// The transaction's log applied to `base` (the snapshot itself, to learn
+// the write set, or the namespace's newest version).
+fn apply(r: &Registry, tx: &Transaction, base: &Version, same: Bool, number: u64, stamp: u64): Result(Version × u64 × Changes, Text) ! {div, overflow} {
+  {
+      var d := draft_of(&base, stamp)
+      var info := changes(number)
+      var marks := marks_for(type_count(&r))
+      // The membership log is newest first: the first move of an entity met
+      // there is its last. `entered`: each moved entity, true when its last
+      // move appended its row (an Enter); `lasts`: per move, oldest first,
+      // whether it is its entity's last.
+      var entered := table()
+      var ids: Vec(u64) := Vec::new()
+      var lasts: List(Bool) := Nil
+      var prev: u64 := 18446744073709551615
+      var ms := tx.membership
+      var more := true
+      while more {
+        match ms {
+          Nil => { more := false }
+          Cons(m, rest) => {
+            let n := match m { Enter(x, _) | Leave(x) => x }
+            let first := n != prev && table_get(&entered, n) == None
+            if first { table_put(&mut entered, n, match m { Enter(_, _) => 1, Leave(_) => 0 }); Vec::push(&mut ids, n) }
+            lasts := Cons(first, lasts)
+            prev := n
+            ms := rest
+          }
+        }
+      }
+      info.entered := ascending_ids(ids)
+      var moves := List::reverse(tx.membership)
+      var error: Option(Text) := None
+      more := true
+      while more && error == None {
+        match #(moves, lasts) {
+          #(Cons(m, rest), Cons(l, ls)) => { match move_entity(&r, &tx, &tx.base, &mut d, m, l, &mut marks) { Err(e) => { error := Some(e) }, Ok(_) => {} }; moves := rest; lasts := ls }
+          _ => { more := false }
+        }
+      }
+      var es := Ordmap::entries(tx.entities)
+      more := true
+      while more && error == None {
+        match es {
+          Nil => { more := false }
+          Cons(e, rest) => { match e.snd { None => {}, Some(xs) => match write_values(&r, &tx.base, same, &mut d, e.fst, xs, table_get(&entered, e.fst) == Some(1), &mut marks) { Err(m) => { error := Some(m) }, Ok(_) => {} } }; es := rest }
+        }
+      }
+      var states := List::reverse(tx.set_order)
+      more := true
+      while more && error == None {
+        match states {
+          Nil => { more := false }
+          Cons(key, rest) => { match Ordmap::get(tx.states, key, cmp) { None => {}, Some(v) => { draft_set_cell(&mut d, key, v.version, v.value, 0); info.states := Cons(key, info.states) } }; states := rest }
+        }
+      }
+      match tx.tick { Some(n) => { draft_set_tick(&mut d, U64::of_i64(n)); info.tick := true }, None => {} }
+      match error {
+        Some(e) => Err(e)
+        None => {
+          info.arches := marked_arches(&marks, &d)
+          info.columns := marked_columns(&marks)
+          match finish(d) { Err(e) => Err(e), Ok(done) => Ok(#(done.fst, #(done.snd, compacted(info)))) }
+        }
+      }
+  }
+}
+fn keep_records(xs: List(Changes), n: u64): List(Changes) ! {overflow} {
+  match xs { Nil => Nil, Cons(c, rest) => if n == 0 { Nil } else { Cons(c, keep_records(rest, n - 1)) } }
+}
+fn oldest(xs: List(Changes)): u64 { match xs { Nil => 0, Cons(c, rest) => match rest { Nil => c.revision, _ => oldest(rest) } } }
+// The registry is read while the world's namespace is written; the commit
+// copies what it reads of the namespace first.
+fn run_commit(w: &mut World, tx: &mut Transaction): Result(Outcome, Text) ! {div, overflow} {
+  match #(meta(&w, tx.namespace), version_of(&w, tx.namespace)) {
+    #(Some(m), Some(latest)) => if m.epoch != tx.epoch || tx.number < m.floor { Ok(Conflict) } else {
+      let records := records_of(&w, tx.namespace)
+      let number := m.number + 1
+      let valid := if m.number == tx.number { Ok(true) } else {
+        match apply(&w.catalog, &tx, &tx.base, true, number, 0) {
+          Err(e) => Err(e)
+          Ok(test) => Ok(validates(records, tx.number, m.floor, m.epoch, tx.epoch, &test.snd.snd, &tx.reads))
+        }
+      }
+      match valid {
+        Err(e) => Err(e)
+        Ok(false) => Ok(Conflict)
+        Ok(true) => match apply(&w.catalog, &tx, &latest, m.number == tx.number, number, next_stamp(&w)) {
+          Err(e) => Err(e)
+          Ok(done) => {
+            finish_stamps(&mut w, done.snd.fst)
+            put_version(&mut w, tx.namespace, done.fst)
+            var list := Cons(done.snd.snd, records)
+            var kept := m.kept + 1
+            var floor := m.floor
+            // The record list is bounded: a snapshot older than the oldest
+            // record left can no longer be validated.
+            if kept > 2 * record_limit() { list := keep_records(list, record_limit()); floor := oldest(list); kept := record_limit() }
+            put_records(&mut w, tx.namespace, list)
+            match meta_mut(&mut w, tx.namespace) { Some(mm) => { mm.number := number; mm.kept := kept; mm.floor := floor }, None => {} }
+            Ok(Published(number, tx.events))
+          }
+        }
+      }
+    }
+    _ => Ok(Conflict)
+  }
+}
+pub fn commit(w: &mut World, tx: &mut Transaction): Result(Outcome, Text) ! {div, overflow} {
+  let result := run_commit(&mut w, &mut tx)
+  abort(&mut tx)
+  result
+}
+// A commit record as sets: each (archetype, column), archetype, entity and
+// State slot once, ascending (`Marks` and `entered` give the first three).
+fn unique(xs: List(u64)): List(u64) ! {div, overflow} {
+  var m: Ordmap(u64, Unit) := Ordmap::empty()
+  var rest := xs
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { m := Ordmap::insert(m, x, (), cmp); rest := tail } } }
+  List::map((e: u64 × Unit) => e.fst, Ordmap::entries(m))
+}
+// The IDs, ascending (the membership log gives them newest first, mostly
+// descending).
+fn ascending_ids(ids: Vec(u64)): List(u64) ! {div, overflow} {
+  let n := Vec::len(&ids)
+  var zero: Vec(u64) := Vec::new()
+  var i: u64 := 0
+  while i < n { Vec::push(&mut zero, 0); i := i + 1 }
+  let sorted := sort_pairs(ids, zero)
+  var out: List(u64) := Nil
+  var k := n
+  while k > 0 { k := k - 1; match Vec::get(&sorted.fst, k) { Some(x) => { out := Cons(U64::or(x, 0), out) }, None => {} } }
+  out
+}
+fn compacted(c: Changes): Changes ! {div, overflow} {
+  Changes { revision: c.revision, columns: c.columns, arches: c.arches, entered: c.entered, states: unique(c.states), tick: c.tick }
+}

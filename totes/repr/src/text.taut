@@ -1,0 +1,46 @@
+import std::list
+import "memory.taut" { Memory, read_word, reserve_words, write_word }
+
+// The last word includes room for the trailing zero even at a word boundary.
+pub fn text_words(t: &Text): u64 ! {overflow} { 3 + U64::shr(Text::len(&t), 3) }
+pub fn write_text(m: &mut Memory, base: u64, count: u64, t: &Text): u64 ! {overflow, div, divzero} {
+  let bytes := Text::len(&t)
+  let wrote_count := write_word(&mut m, base, count)
+  let wrote_size := write_word(&mut m, base + 1, bytes)
+  let terminated := write_word(&mut m, base + 2 + U64::shr(bytes, 3), 0)
+  var i: u64 := 0
+  var packed: u64 := 0
+  while i < bytes {
+    let byte := match Text::byte(&t, i) { Some(b) => U64::of_u8(b), None => 0 }
+    let shift := U64::shl(U64::and(i, 7), 3)
+    packed := U64::or(packed, U64::shl(byte, shift))
+    if U64::and(i, 7) == 7 || i + 1 == bytes {
+      let wrote := write_word(&mut m, base + 2 + U64::shr(i, 3), packed)
+      packed := 0
+    }
+    i := i + 1
+  }
+  base
+}
+
+pub fn get_text(m: &Memory, base: u64): Option(Text) ! {div, overflow} {
+  match read_word(&m, base + 1) {
+    None => None
+    Some(len) => {
+      var i := len
+      var bytes: List(u8) := Nil
+      var valid := true
+      while i > 0 && valid {
+        i := i - 1
+        match read_word(&m, base + 2 + U64::shr(i, 3)) {
+          Some(w) => {
+            let shifted := U64::shr(w, U64::shl(U64::and(i, 7), 3))
+            bytes := Cons(U8::of_u64(U64::and(shifted, 255)), bytes)
+          }
+          None => { valid := false }
+        }
+      }
+      if valid { Text::of_utf8(bytes) } else { None }
+    }
+  }
+}

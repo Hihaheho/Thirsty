@@ -1,0 +1,45 @@
+// Registration of worlds and namespaces (docs/design/worlds.md).
+//
+// `@world!("feature::name") => fn Name::world` and
+// `@namespace!(#(Name::world, "feature::name")) => fn Name::namespace` build
+// these values. IDs are written qualified by the declaring feature; the engine
+// checks the prefix against the package that registers them. Content names a
+// namespace by calling the imported def.
+
+// `saved`: whether a save holds this world (persistence.md 「save と load」);
+// `@world!(#("feature::name", unsaved))` declares a world that it does not.
+// `free`: its clock runs free (`@world!(#("feature::name", free))`,
+// concurrency.md 「今の実装」); otherwise it takes one step per tick of main.
+// `paused`: it starts paused (`@world!(#("feature::name", paused))`, worlds.md
+// 「paused な world」); content resumes it with `resume_world`.
+pub(open) struct WorldDeclaration { id: Text, saved: Bool, free: Bool, paused: Bool }
+
+// `primary` marks the namespace that is primary when the world starts;
+// `active` a non-primary one that is active from the start
+// (`@namespace!(#(World::world, "feature::name", active))`, namespaces.md).
+// The primary is always active.
+pub(open) struct NamespaceDeclaration { world: Text, id: Text, primary: Bool, active: Bool }
+
+pub(open) enum WorldRegistration {
+  RegisteredWorld(WorldDeclaration),
+  RegisteredNamespace(NamespaceDeclaration),
+}
+
+pub fn world_registration(w: WorldDeclaration): WorldRegistration ! {} { RegisteredWorld(w) }
+pub fn namespace_registration(n: NamespaceDeclaration): WorldRegistration ! {} { RegisteredNamespace(n) }
+
+// The default world. The engine declares it; a game adds namespaces to it.
+pub struct Main {}
+pub fn Main::world(): WorldDeclaration ! {} { WorldDeclaration { id: "main", saved: true, free: false, paused: false } }
+
+// `trigger: PhaseDone(World, Phase)` subscribes to `World` (the struct carrying
+// `@world!`) finishing `Phase` (a marker type named after the phase).
+// `@trigger!` writes the subscription in its registration (`api::entries`).
+// `while_paused`: `@trigger!("name, while_paused")`, the trigger also fires
+// while its own world is paused (worlds.md 「paused な world」).
+pub(open) struct PhaseDone(W: Shared, P: Shared) {}
+pub(open) struct PhaseSubscription { world: Text, phase: Text, while_paused: Bool }
+
+// A world that content reads with `query_in_world(W, T)`: the world's ID and
+// the name of its struct `W` as written in the effect row.
+pub(open) struct WorldRead { world: Text, name: Text }

@@ -1,0 +1,41 @@
+import "../src/world.taut" { world }
+import "../src/trigger.taut" { trigger }
+import api::worlds { PhaseDone, PhaseSubscription }
+
+@world!("maps::minimap") => fn Minimap::world
+pub struct Minimap {}
+
+// A phase of the minimap world's schedule, named by a marker type.
+pub struct Last {}
+
+@trigger!("collect") => fn collect::trigger
+pub fn collect(trigger: PhaseDone(Minimap, Last)): Unit { #() }
+
+fn subscribed(s: Option(PhaseSubscription)): PhaseSubscription {
+  match s { Some(x) => x, None => PhaseSubscription { world: "", phase: "", while_paused: false } }
+}
+
+perform test("PhaseDone(World, Phase) becomes a phase subscription", () => {
+  let sub := subscribed(collect::trigger().subscription)
+  expect(sub.world == "maps::minimap" && sub.phase == "Last", "world ID and phase name")
+})
+
+// An independent trigger may commit and wait; the macro marks it with `after_commit`.
+pub(open) struct Ping {}
+effect commit(): Unit
+effect wait(ticks: i64): Unit
+
+@trigger!("shout, after_commit") => fn shout::trigger
+pub fn shout(trigger: Ping): Unit ! {commit, wait} { #() }
+
+perform test("trigger! \"name, after_commit\" marks the trigger and allows commit and wait", () => {
+  expect(shout::trigger().after_commit && not(collect::trigger().after_commit), "start mark")
+})
+
+@trigger!("watch, while_paused") => fn watch::trigger
+pub fn watch(trigger: PhaseDone(Minimap, Last)): Unit { #() }
+
+perform test("trigger! \"name, while_paused\" marks the PhaseDone subscription", () => {
+  expect(subscribed(watch::trigger().subscription).while_paused, "while_paused")
+  expect(not(subscribed(collect::trigger().subscription).while_paused), "a trigger does not fire while paused unless marked")
+})

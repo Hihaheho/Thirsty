@@ -1,0 +1,14 @@
+// Open air below, falls straight down.
+
+$variant: entity
+id: sand::sand-high
+$world.update: keep_dirty
+
+components {
+  @ "world::position"
+  x = 0
+  y = 2
+
+  @ "sand::sand"
+  $variant: Grain
+}

@@ -1,0 +1,61 @@
+// The engine and the binary `thirsty` (src/main.taut; docs/users-guide/running.md).
+package {
+  name = "thirsty"
+  version = "0.1.0"
+  additional-sources = ["tests", "cases"]
+}
+
+dependencies {
+  nir {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/nir"
+  }
+  repr { path = "totes/repr" }
+  store2 { path = "totes/store2" }
+  api { path = "totes/api" }
+  eure {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/eure"
+  }
+  macros { path = "totes/macros" }
+  scheduler { path = "totes/scheduler" }
+  frames { path = "totes/frames" }
+  // The host (src/host.taut) opens the window and the GPU device with these.
+  wgpu {
+    git = "https://github.com/tauto-lang/draw.git"
+    ref = "refs/heads/main"
+    dir = "totes/wgpu"
+  }
+  winit {
+    git = "https://github.com/tauto-lang/draw.git"
+    ref = "refs/heads/main"
+    dir = "totes/winit"
+  }
+  pipeline { path = "totes/pipeline" }
+  rects { path = "plugins/rects" }
+  iso { path = "plugins/iso" }
+}
+
+// The window needs the process main thread on macOS; the engine runs as a
+// task with a large stack (src/host.taut).
+rust {
+  main-thread = true
+  executor = "threads"
+}
+
+// - extern: the engine opens the window and the GPU device itself (winit and
+//   wgpu bridges); a game's rendering pipeline is a plugin on top of them.
+// - run.env: src/verify.taut starts `tauto` and cargo as children; they need
+//   these three variables from the caller's environment and nothing else.
+// - run.div: a game runs until it is stopped, so the host's step limit is off.
+// The engine reads and compiles games under thirsty/ and writes their
+// `target/thirsty/` and `--frames` images there, inside this tote.
+trust {
+  extern = ["wgpu", "winit"]
+  run {
+    env = ["PATH", "HOME", "TMPDIR"]
+    div = true
+  }
+}

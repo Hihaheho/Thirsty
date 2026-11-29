@@ -1,0 +1,50 @@
+import "../src/memory.taut" { memory, read_word, reserve_words, size, write_word, copy_words }
+
+perform test("reserve and read a word on either side of the boundary", () => {
+  var m := memory()
+  let base := handle { reserve_words(&mut m, 3) } with { overflow() => 9 }
+  expect(base == 0 && size(&m) == 3, "three words")
+  expect(write_word(&mut m, 2, 15), "last word")
+  expect(match read_word(&m, 2) { Some(n) => n == 15, None => false }, "read last word")
+  expect(not(write_word(&mut m, 3, 0)), "end is outside")
+})
+
+// Twelve words 100, 101, …; then `count` words copied from `src` to `dst`.
+fn copied(dst: u64, src: u64, count: u64): Option(List(u64)) ! {div, overflow} {
+  var m := memory()
+  let base := reserve_words(&mut m, 12)
+  var i: u64 := 0
+  while i < 12 { let wrote := write_word(&mut m, i, 100 + i); i := i + 1 }
+  if copy_words(&mut m, dst, src, count) {
+    var out: List(u64) := Nil
+    var j: u64 := 12
+    while j > 0 { j := j - 1; out := Cons(match read_word(&m, j) { Some(w) => w, None => 0 }, out) }
+    Some(out)
+  } else { None }
+}
+// What the copy has to give: every word of the target is the word the source had before.
+fn wanted(dst: u64, src: u64, count: u64): List(u64) ! {div, overflow} {
+  var out: List(u64) := Nil
+  var j: u64 := 12
+  while j > 0 { j := j - 1; out := Cons(if j >= dst && j < dst + count { 100 + src + (j - dst) } else { 100 + j }, out) }
+  out
+}
+
+perform test("a copy of any length gives the source's words, forwards, backwards and overlapping, and is refused outside", () => {
+  let ok := handle {
+    var good := true
+    var count: u64 := 0
+    while good && count <= 6 {
+      // Apart, the target just after and just before the source, and overlapping by all but one word either way.
+      good := copied(6, 0, count) == Some(wanted(6, 0, count)) && copied(0, 6, count) == Some(wanted(0, 6, count)) &&
+        copied(3, 2, count) == Some(wanted(3, 2, count)) && copied(2, 3, count) == Some(wanted(2, 3, count)) &&
+        copied(4, 4, count) == Some(wanted(4, 4, count)) &&
+        copied(12 - count, 0, count) == Some(wanted(12 - count, 0, count)) && copied(0, 12 - count, count) == Some(wanted(0, 12 - count, count))
+      count := count + 1
+    }
+    // A zero-width row may start at the end; nothing else reaches past it.
+    good && copied(12, 12, 0) != None && copied(13, 0, 0) == None && copied(12, 0, 1) == None && copied(0, 12, 1) == None &&
+      copied(11, 0, 2) == None && copied(0, 11, 2) == None && copied(10, 0, 3) == None && copied(0, 10, 3) == None && copied(8, 0, 5) == None && copied(0, 8, 5) == None
+  } with { overflow() => false }
+  expect(ok, "the words as they were before the copy")
+})

@@ -1,0 +1,218 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// The engine right after install, against the reference files of
+// tests/references/install/: a project and its compiled content give the
+// dump text, the schedule and its plan of tick 0, and the decoded
+// registrations (run rules, placements, `PhaseDone` triggers, world reads,
+// `ToteLoaded` triggers, `while_paused` content) the reference has, or are
+// rejected with the same reason. The heap passes its check after the
+// install and once the events of the declared entities are released.
+//
+// The references hold what the engine on `Cell` values gave
+// (cases/references.taut). Run from thirsty/ with read access to the games
+// and permission to invoke the compiler.
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import scheduler::schedule { Node, Phase, PlanInput, PlanResult, SchedStep, ScheduleBody, SpecStep, Tree, phase_members, plan }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/content.taut" { Availability, ReadDef, TriggerDef }
+import "../src/registration.taut" { WorldNamespace }
+import "../src/project.taut" { Project, parse_project }
+import "../src/engine.taut" { check_store, release_declared }
+import "harness.taut" { dump_of, rules_text, started }
+import "references.taut" { Reference, part, read_reference }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn ids(xs: List(i64)): Text ! {div} {
+  match xs { Nil => "", Cons(x, Nil) => Text::of_i64(x), Cons(x, rest) => Text::join("", [Text::of_i64(x), ",", ids(rest)]) }
+}
+fn opt(x: Option(i64)): Text { match x { Some(n) => Text::of_i64(n), None => "-" } }
+
+mutual {
+  fn tree_text(t: Tree): Text ! {div} {
+    match t {
+      Sequence(ts, a, b) => Text::join("", ["seq[", trees_text(ts), "]", opt(a), "/", opt(b)])
+      Parallel(ts, a, b) => Text::join("", ["par[", trees_text(ts), "]", opt(a), "/", opt(b)])
+      Target(id, a, b) => Text::join("", [Text::of_i64(id), ":", opt(a), "/", opt(b)])
+    }
+  }
+  fn trees_text(ts: List(Tree)): Text ! {div} {
+    match ts { Nil => "", Cons(t, rest) => Text::join("", [tree_text(t), " ", trees_text(rest)]) }
+  }
+}
+fn sched_steps(xs: List(SchedStep)): Text ! {div} {
+  match xs {
+    Nil => ""
+    Cons(s, rest) => Text::join("", [match s { SchedStep::Batch(ns) => concat("batch ", ids(ns)), SchedStep::Chain(ns) => concat("chain ", ids(ns)) }, "\n", sched_steps(rest)])
+  }
+}
+fn spec_steps(xs: List(SpecStep)): Text ! {div} {
+  match xs {
+    Nil => ""
+    Cons(s, rest) => Text::join("", [match s { SpecStep::Batch(ns) => concat("batch ", ids(ns)), SpecStep::Chain(ns) => concat("chain ", ids(ns)), SpecStep::Wave(w) => concat("wave ", ids(w.nodes)) }, "\n", spec_steps(rest)])
+  }
+}
+fn plan_text(r: PlanResult): Text ! {div} {
+  match r {
+    PlanError(_) => "plan error\n"
+    Plan(s) => match s.body {
+      ScheduleBody::Serial(xs) => Text::join("", ["serial ", ids(xs), "\n"])
+      ScheduleBody::Scheduled(steps) => sched_steps(steps)
+      ScheduleBody::Speculative(steps) => spec_steps(steps)
+    }
+  }
+}
+fn node_lines(xs: List(Node)): Text ! {div} {
+  match xs { Nil => "", Cons(n, rest) => Text::join("", ["node ", Text::of_i64(n.id), " ", n.label, " order=", Text::of_i64(n.reg_order), "\n", node_lines(rest)]) }
+}
+fn phase_lines(xs: List(Phase)): Text ! {div} {
+  match xs { Nil => "", Cons(p, rest) => Text::join("", ["phase ", Text::of_i64(p.id), " ", p.label, " ", tree_text(p.body), "\n", phase_lines(rest)]) }
+}
+fn member_lines(xs: List(i64 × List(i64))): Text ! {div} {
+  match xs { Nil => "", Cons(m, rest) => Text::join("", ["members ", Text::of_i64(m.fst), ": ", ids(m.snd), "\n", member_lines(rest)]) }
+}
+// The schedule a plan is made from and the plan of tick 0: the nodes with
+// their IDs, the phases with their trees and the members of each (the
+// system order per phase), then the planned steps.
+fn schedule_text(input: PlanInput): Text ! {div} {
+  Text::join("", [node_lines(input.nodes), phase_lines(input.phases), member_lines(phase_members(&input)), plan_text(plan(input, 0))])
+}
+
+fn slots(xs: List(WorldNamespace)): Text ! {div} {
+  match xs { Nil => "", Cons(n, rest) => Text::join("", [Text::of_nat(n.slot), ",", slots(rest)]) }
+}
+fn placement_lines(xs: List(Availability)): Text ! {div} {
+  match xs { Nil => "", Cons(p, rest) => Text::join("", ["placement ", p.name, " world=", p.world, if p.primary { " primary" } else { "" }, " slots=", slots(p.targets), "\n", placement_lines(rest)]) }
+}
+fn trigger_lines(xs: List(TriggerDef)): Text ! {div} {
+  match xs { Nil => "", Cons(t, rest) => Text::join("", ["trigger ", t.name, " ", t.subscription.world, " ", t.subscription.phase, if t.subscription.while_paused { " while_paused" } else { "" }, "\n", trigger_lines(rest)]) }
+}
+fn read_lines(xs: List(ReadDef)): Text ! {div} {
+  match xs { Nil => "", Cons(d, rest) => Text::join("", ["read ", d.name, " ", d.read.world, " ", d.read.name, "\n", read_lines(rest)]) }
+}
+
+fn lines_from(a: List(Text), b: List(Text), n: i64): Option(Text) ! {div, overflow} {
+  match #(a, b) {
+    #(Nil, Nil) => None
+    #(Cons(x, xs), Cons(y, ys)) => if x == y { lines_from(xs, ys, n + 1) } else { Some(Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine `", y, "`"])) }
+    #(Cons(x, _), Nil) => Some(Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine has no such line"]))
+    #(Nil, Cons(y, _)) => Some(Text::join("", ["line ", Text::of_i64(n), ": reference has no such line, engine `", y, "`"]))
+  }
+}
+// Nothing when the two texts are the same bytes; else the first line that differs.
+fn first_difference(wanted: Text, got: Text): Option(Text) ! {div, overflow} {
+  if wanted == got { None } else {
+    match lines_from(Text::split_on(wanted, 10), Text::split_on(got, 10), 1) { Some(d) => Some(d), None => Some("the texts differ only in their line breaks") }
+  }
+}
+// Part `what` of the reference against what the engine gives.
+fn same(r: &Reference, what: Text, shown: Text, game: Text, got: Text): Unit ! {scenario_failed, div, overflow} {
+  match part(r, 0, what) {
+    None => perform scenario_failed(Text::join("", [game, ": ", r.path, " has no `", what, "`"]))
+    Some(wanted) => match first_difference(wanted, got) {
+      None => #()
+      Some(d) => perform scenario_failed(Text::join("", [game, ": ", shown, " differs at ", d]))
+    }
+  }
+}
+
+fn compiled(root: Text): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read(concat(root, "/Thirsty.eure"))))
+    #(project, result(compile_content_cached(root, project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+// `tracked`: the game is under Git, and so is its reference; one that is not
+// has its reference in tests/references/untracked/ and is left out where the
+// game or the reference is absent.
+struct Installed { name: Text, root: Text, tracked: Bool }
+fn reference_path(g: &Installed): Text {
+  if g.tracked { Text::join("", ["tests/references/install/", g.name, ".txt"]) } else { Text::join("", ["tests/references/untracked/install-", g.name, ".txt"]) }
+}
+
+fn installed_alike(r: &Reference, root: Text, project: Project, content: Compiled): Text ! {div, overflow, divzero, scenario_failed} {
+  var e := result(started(project, content))
+  let dump := result(dump_of(&e))
+  same(r, "dump", "the dump", root, dump)
+  same(r, "schedule", "the schedule and its plan", root, schedule_text(e.program.schedule))
+  same(r, "rules", "the run rules", root, rules_text(&e))
+  same(r, "placements", "the placements", root, placement_lines(e.program.placements))
+  same(r, "triggers", "the PhaseDone triggers", root, trigger_lines(e.program.triggers))
+  same(r, "reads", "the world reads", root, read_lines(e.program.reads))
+  same(r, "loaded", "the ToteLoaded triggers", root, Text::join("\n", e.program.loaded))
+  same(r, "while_paused", "the while_paused content", root, Text::join("\n", e.program.while_paused))
+  let chunks := match check_store(&e) { Ok(n) => n, Err(m) => perform scenario_failed(Text::join("", [root, ": ", m])) }
+  if not(release_declared(&mut e)) { perform scenario_failed(concat(root, ": the events of the declared entities were not released")) }
+  match check_store(&e) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [root, " after releasing the declared events: ", m])) }
+  if e.heap.used != 0 { perform scenario_failed(concat(root, ": the run area is not empty after install")) }
+  Text::join("", [root, ": ", Text::of_nat(List::length(Text::split_on(dump, 10))), " dump lines, ", Text::of_u64(chunks), " store chunks"])
+}
+
+// Installs `g` and compares it with its reference. Gives the number of
+// lines of the dump and of store chunks in use.
+fn compare(g: Installed): Text ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  if not(g.tracked) {
+    match perform fs_read(concat(g.root, "/Thirsty.eure")) { Ok(_) => #(), Err(_) => { return Text::join("", [g.name, ": no ", g.root, "/Thirsty.eure here, left out"]) } }
+  }
+  let r := match read_reference(reference_path(&g)) {
+    Ok(found) => found
+    Err(m) => if g.tracked { perform scenario_failed(m) } else { return Text::join("", [g.name, ": ", m, ", left out"]) }
+  }
+  let input := compiled(g.root)
+  match part(&r, 0, "rejected") {
+    None => installed_alike(&r, g.root, input.fst, input.snd)
+    Some(reason) => match started(input.fst, input.snd) {
+      Ok(_) => perform scenario_failed(Text::join("", [g.root, ": the reference rejects the content and the engine installs it: ", reason]))
+      Err(m) => match first_difference(reason, m) {
+        None => Text::join("", [g.root, ": rejected as in the reference: ", reason])
+        Some(d) => perform scenario_failed(Text::join("", [g.root, ": the reason the install is rejected differs at ", d]))
+      }
+    }
+  }
+}
+
+fn game(name: Text, root: Text, tracked: Bool): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test(Text::join("", ["install.taut::", root, " installs as its reference says"]), () => {
+  handle {
+    let summary := compare(Installed { name: name, root: root, tracked: tracked })
+    expect(true, summary)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs. A game that is
+// absent is left out.
+pub fn install_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  game("boids", "boids", true)
+  game("cells", "cells", true)
+  game("spawning", "fixtures/spawning", true)
+  game("values", "fixtures/values", true)
+  game("events", "fixtures/events", true)
+  game("placing", "fixtures/placing", true)
+  game("potions", "fixtures/potions", true)
+  game("lookup", "fixtures/lookup", true)
+  game("before", "fixtures/before", true)
+  game("clocks", "fixtures/clocks", true)
+  game("dice", "fixtures/dice", true)
+  game("follow", "fixtures/follow", true)
+  game("ghosts", "fixtures/ghosts", true)
+  game("lanes", "fixtures/lanes", true)
+  game("reloading", "fixtures/reloading", true)
+  game("saving", "fixtures/saving", true)
+  game("sleeper", "fixtures/sleeper", true)
+  game("starts", "fixtures/starts", true)
+  game("trio", "fixtures/trio", true)
+}

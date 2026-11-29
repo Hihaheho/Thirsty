@@ -1,0 +1,19 @@
+// Fixed-width tick. One tick runs each scheduled phase in order.
+// Systems with no explicit placement join Fall.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: world.systems::primary::Fall
+
+@ content
+mods = ["world", "board", "stone", "sand", "water", "wood", "health", "fire", "field"]
+
+// How the game is drawn (docs/users-guide/rendering.md): the engine's
+// standard pipeline plugin `rects`, fed by the game's own `render` MOD (the same in every
+// game) and its view MOD. A headless run (`--headless`)
+// does not load these MODs.
+@ render
+pipeline = "rects"
+mods = ["render", "view"]

@@ -1,0 +1,184 @@
+// An index kept by content (docs/users-guide/indexes.md): Spots finds the
+// spots by `x`. Four spots, authored in this order: a (x 1, name 1),
+// b (x 2, name 2), c (x 1, name 3, also Lit, so another archetype),
+// d (x 1, name 4). Rows are written as their names, two digits each, in
+// increasing order.
+// - finder (every tick): Found = the lookup of x 1, Walk = a walk of every
+//   spot keeping x 1, Empty = how many rows x 7 has. At tick 0 it then moves
+//   b onto x 1 and d onto x 3 and looks up x 1 again in the same run:
+//   Staged (the index without the run's own moves: d is gone, b is not there
+//   yet) and Own (the run's view with its move of b applied).
+// - bumper: its rows are the index's and Named; it adds 10 to the name of
+//   every spot at x 1. It runs after finder, so it sees finder's moves.
+// - clock: counts the ticks in the seed's Clock.
+import std::base
+import std::list
+import macros::system { system }
+import macros::entity { entity }
+import macros::component { component }
+import macros::trigger { trigger }
+import std::map
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Place, entity_not_found, component_not_found, Added, Updated, Removed, Before, Or, query, get, update, world_state_get, world_state_set, place_here, System }
+
+@component!("lookup::spot") => instance Component
+pub(open) struct Spot { x: i64 }
+@component!("lookup::name") => instance Component
+pub(open) struct Name { n: i64 }
+@component!("lookup::lit") => instance Component
+pub(open) struct Lit {}
+@component!("lookup::clock") => instance Component
+pub(open) struct Clock { n: i64 }
+
+// ---- the spots by x, kept by hand (docs/users-guide/indexes.md)
+
+// The ids at each x. A trigger gives the Spot each changed entity had
+// before, so a move or a removal finds the entry to drop.
+pub(open) struct Spots { at: Ordmap(i64, List(i64)) }
+pub(open) struct SpotsRow { entity: Entity, spot: &Spot }
+
+fn cmp(m: i64, n: i64): Ordering { if m < n { Less } else if m > n { Greater } else { Equal } }
+fn no_spots(): Spots { Spots { at: Ordmap::empty() } }
+fn ids_at(s: &Spots, x: i64): List(i64) { match Ordmap::get(s.at, x, cmp) { Some(ids) => ids, None => Nil } }
+fn others(s: &Spots, id: i64, x: i64): List(i64) { List::filter((n: &i64) => n != id, &ids_at(s, x)) }
+
+// `s` with `id` at `x`; a run that moves a spot puts it in its own copy to see the move.
+pub fn Spots::put(s: Spots, id: i64, x: i64): Spots { Spots { at: Ordmap::insert(s.at, x, Cons(id, others(&s, id, x)), cmp) } }
+fn take(s: Spots, was: Before(Spot)): Spots {
+  match others(&s, was.entity.id, was.value.x) { Nil => Spots { at: Ordmap::remove(s.at, was.value.x, cmp) }, left => Spots { at: Ordmap::insert(s.at, was.value.x, left, cmp) } }
+}
+fn x_now(e: Entity): Option(i64) ! {get(SpotsRow)} {
+  handle { Some(perform get(<T: SpotsRow>, e).spot.x) } with { entity_not_found(_) => None, component_not_found(_) => None }
+}
+fn put_now(s: Spots, e: Entity): Spots ! {get(SpotsRow)} { match x_now(e) { Some(x) => Spots::put(s, e.id, x), None => s } }
+// Direct recursion, not `List::foldl`: `put_now` performs `get`.
+fn put_all(s: Spots, es: List(Entity)): Spots ! {get(SpotsRow)} { match es { Nil => s, Cons(e, rest) => put_all(put_now(s, e), rest) } }
+
+// Drop each changed spot from the x it was at, and put each added or moved
+// one at its x now. A despawn is a Removed(Spot).
+@trigger!("spots_changed") => fn spots_changed::trigger
+pub fn spots_changed(event: Or(Added(Spot), Or(Updated(Spot), Removed(Spot)))): Unit ! {get(SpotsRow), world_state_get(Spots), world_state_set(Spots)} {
+  let moved := match event.right { Some(o) => o.left, None => None }
+  let gone := match event.right { Some(o) => o.right, None => None }
+  let old := List::append(match moved { Some(updated) => updated.before, None => Nil }, match gone { Some(removed) => removed.before, None => Nil })
+  let now := List::append(match event.left { Some(added) => added.entities, None => Nil }, match moved { Some(updated) => updated.entities, None => Nil })
+  perform world_state_set(put_all(List::foldl(take, perform world_state_get(no_spots()), old), now))
+}
+
+// The spots at `x` in `s`, in the order they were put there, that are still
+// at `x` in this run. `s` is the WorldState as the run started, or that with
+// the run's own moves put in.
+pub fn Spots::at(s: &Spots, x: i64): List(Entity) ! {get(SpotsRow), place_here} {
+  let here := perform place_here()
+  still_at(here, x, List::reverse(ids_at(s, x)))
+}
+// The entities of `ids` in `here` that are at `x` now, in the order of `ids`.
+fn still_at(here: Place, x: i64, ids: List(i64)): List(Entity) ! {get(SpotsRow)} {
+  match ids {
+    Nil => Nil
+    Cons(id, rest) => {
+      let e := Place::entity(&here, id)
+      let now := x_now(e)
+      let more := still_at(here, x, rest)
+      if now == Some(x) { Cons(e, more) } else { more }
+    }
+  }
+}
+
+pub fn Spots::find(x: i64): List(Entity) ! {get(SpotsRow), world_state_get(Spots), place_here} { Spots::at(&perform world_state_get(no_spots()), x) }
+
+// The Named rows of `es`, skipping the entities the row does not match.
+fn rows_of(es: List(Entity)): List(Named) ! {get(Named)} {
+  match es {
+    Nil => Nil
+    Cons(e, rest) => match handle { Some(perform get(<T: Named>, e)) } with { entity_not_found(_) => None, component_not_found(_) => None } { Some(r) => Cons(r, rows_of(rest)), None => rows_of(rest) }
+  }
+}
+
+fn spot(x: i64, n: i64, lit: Bool): EntitySpec {
+  let base := [init(Spot { x: x }), init(Name { n: n })]
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: if lit { List::append(base, [init(Lit {})]) } else { base } },
+    update: KeepDirty,
+  }
+}
+
+@entity!("lookup::a") => fn a::registration
+pub fn a(): EntitySpec { spot(1, 1, false) }
+@entity!("lookup::b") => fn b::registration
+pub fn b(): EntitySpec { spot(2, 2, false) }
+@entity!("lookup::c") => fn c::registration
+pub fn c(): EntitySpec { spot(1, 3, true) }
+@entity!("lookup::d") => fn d::registration
+pub fn d(): EntitySpec { spot(1, 4, false) }
+@entity!("lookup::seed") => fn seed::registration
+pub fn seed(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Clock { n: 0 })] }, update: KeepDirty }
+}
+
+pub(open) struct Named { entity: Entity, spot: &Spot, name: &Name }
+pub(open) struct Clocks { entity: Entity, clock: &Clock }
+
+pub(open) struct Found { rows: i64 }
+pub(open) struct Walk { rows: i64 }
+pub(open) struct Empty { count: i64 }
+pub(open) struct Staged { rows: i64 }
+pub(open) struct Own { rows: i64 }
+
+fn insert_sorted(n: i64, xs: List(i64)): List(i64) {
+  match xs { Nil => [n], Cons(h, rest) => if n < h { Cons(n, xs) } else { Cons(h, insert_sorted(n, rest)) } }
+}
+
+fn sorted_names(rows: List(Named)): List(i64) {
+  match rows { Nil => Nil, Cons(r, rest) => insert_sorted(r.name.n, sorted_names(rest)) }
+}
+
+fn digits(acc: i64, xs: List(i64)): i64 ! {overflow} { match xs { Nil => acc, Cons(n, rest) => digits(acc * 100 + n, rest) } }
+
+fn names(rows: List(Named)): i64 ! {overflow} { digits(0, sorted_names(rows)) }
+
+fn at_one(rows: List(Named)): List(Named) {
+  match rows { Nil => Nil, Cons(r, rest) => if r.spot.x == 1 { Cons(r, at_one(rest)) } else { at_one(rest) } }
+}
+
+fn count<A: Shared>(rows: List(A)): i64 ! {overflow} { match rows { Nil => 0, Cons(_, rest) => count(rest) + 1 } }
+
+fn named(rows: List(Named), n: i64): Option(Named) {
+  match rows { Nil => None, Cons(r, rest) => if r.name.n == n { Some(r) } else { named(rest, n) } }
+}
+
+fn tick_of(xs: List(Clocks)): i64 { match xs { Cons(row, _) => row.clock.n, Nil => -1 } }
+
+@system!("finder") => fn finder::system
+pub fn finder(): Unit ! {
+  query(Named), query(Clocks), ^query(SpotsRow), get(Named), get(SpotsRow), world_state_get(Spots), place_here, update(Spot),
+  world_state_set(Found), world_state_set(Walk), world_state_set(Empty), world_state_set(Staged), world_state_set(Own), System,
+} {
+  let rows := perform query(<T: Named>)
+  perform world_state_set(Found { rows: names(rows_of(Spots::find(1))) })
+  perform world_state_set(Walk { rows: names(at_one(rows.iter())) })
+  perform world_state_set(Empty { count: count(Spots::find(7)) })
+  if tick_of(perform query(<T: Clocks>).iter()) == 0 {
+    let all := rows.iter()
+    let view := match named(all, 2) {
+      Some(r) => {
+        perform update(r.entity, Spot { x: 1 })
+        Spots::put(perform world_state_get(no_spots()), r.entity.id, 1)
+      }
+      None => perform world_state_get(no_spots())
+    }
+    match named(all, 4) { Some(r) => perform update(r.entity, Spot { x: 3 }), None => #() }
+    perform world_state_set(Staged { rows: names(rows_of(Spots::find(1))) })
+    perform world_state_set(Own { rows: names(rows_of(Spots::at(&view, 1))) })
+  }
+}
+
+@system!("bumper") => fn bumper::system
+pub fn bumper(): Unit ! {^query(Named), ^query(SpotsRow), get(Named), get(SpotsRow), world_state_get(Spots), place_here, update(Name), System} {
+  each(rows_of(Spots::find(1)), (r: Named) => { perform update(r.entity, Name { n: r.name.n + 10 }) })
+}
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {query(Clocks), update(Clock), System} {
+  each(perform query(<T: Clocks>).iter(), (row: Clocks) => { perform update(row.entity, Clock { n: row.clock.n + 1 }) })
+}

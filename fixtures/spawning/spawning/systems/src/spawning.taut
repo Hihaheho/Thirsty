@@ -1,0 +1,201 @@
+// Spawn and despawn from content (declarations.md 「mutation」). Main has one
+// seed whose Seed `n` is the tick (`clock` counts it up last). By tick:
+// - 0: `maker` spawns a kid with Kid 1 and queries the kids in the same
+//   transaction (SameTxn); `counter` sees it after maker's commit (Counted).
+// - 1: `maker` despawns every kid, finds the despawned one gone
+//   (`entity_not_found`, Stale), spawns a second kid with Kid 2 and queries
+//   again (SameTxn2).
+// - 2: `maker` adds and updates a Loop on the kid (see `looper` below).
+// Every Spawned appends 1 to the WorldState Log, every Despawned 2, and the
+// independent `loud`, started after each execution that added a Kid, 3.
+// The ahead world starts empty; its PhaseDone(Main, Go) trigger spawns a kid
+// there with Kid 9 every tick: the kids stay in that world, not in main.
+import macros::system { system }
+import macros::trigger { trigger }
+import macros::world { world, namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Spawned, Despawned, Added, Updated, Placement, named, commit, wait, query, spawn, despawn, insert, update, world_state_get, world_state_set, System, entity_not_found }
+import api::worlds { Main, PhaseDone, NamespaceDeclaration, WorldDeclaration, world_registration, namespace_registration }
+
+@world!("spawning::ahead") => fn Ahead::world
+pub struct Ahead {}
+
+@namespace!(#(Ahead::world, "spawning::ahead_ns", primary)) => fn AheadNs::namespace
+pub struct AheadNs {}
+
+@component!("spawning::seed") => instance Component
+pub(open) struct Seed { n: i64 }
+@component!("spawning::kid") => instance Component
+pub(open) struct Kid { n: i64 }
+
+
+@entity!("spawning::seed") => fn seed::registration
+pub fn seed(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Seed { n: 0 })] }, update: KeepDirty }
+}
+
+pub(open) struct Seeds { entity: Entity, seed: &Seed }
+pub(open) struct Kids { entity: Entity, kid: &Kid }
+
+pub(open) struct Log { digits: i64 }
+pub(open) struct FirstKid { id: i64 }
+pub(open) struct SecondKid { id: i64 }
+pub(open) struct SameTxn { count: i64 }
+pub(open) struct SameTxn2 { count: i64 }
+pub(open) struct Stale { n: i64 }
+pub(open) struct Counted { count: i64 }
+
+// The phase marker of `PhaseDone(Main, Go)`.
+pub struct Go {}
+
+fn length(xs: List(Kids)): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(_, rest) => length(rest) + 1 }
+}
+
+fn tick_of(xs: List(Seeds)): i64 {
+  match xs { Cons(s, _) => s.seed.n, Nil => -1 }
+}
+
+fn despawn_each(xs: List(Kids)): Unit ! {despawn, System} {
+  match xs { Nil => #(), Cons(k, rest) => { perform despawn(k.entity); despawn_each(rest) } }
+}
+
+// 1 when an update of `e` reports `entity_not_found`, 0 when it passes.
+fn stale(e: Entity): i64 ! {update(Kid), System} {
+  handle {
+    perform update(e, Kid { n: 5 })
+    0
+  } with { entity_not_found(_) => 1 }
+}
+
+@system!("maker") => fn maker::system
+pub fn maker(): Unit ! {
+  query(Seeds), query(Kids), spawn, despawn, insert(Kid), update(Kid), insert(Loop), update(Loop), world_state_set(FirstKid), world_state_set(SecondKid), world_state_set(SameTxn), world_state_set(SameTxn2), world_state_set(Stale), System,
+} {
+  let t := tick_of(perform query(<T: Seeds>).iter())
+  if t == 0 {
+    let kid := perform spawn()
+    perform insert(kid, Kid { n: 1 })
+    perform world_state_set(FirstKid { id: kid.id })
+    perform world_state_set(SameTxn { count: length(perform query(<T: Kids>).iter()) })
+  }
+  if t == 1 {
+    let kids := perform query(<T: Kids>).iter()
+    despawn_each(kids)
+    match kids {
+      Cons(k, _) => perform world_state_set(Stale { n: stale(k.entity) })
+      Nil => #()
+    }
+    let kid := perform spawn()
+    perform insert(kid, Kid { n: 2 })
+    perform world_state_set(SecondKid { id: kid.id })
+    perform world_state_set(SameTxn2 { count: length(perform query(<T: Kids>).iter()) })
+  }
+  if t == 2 {
+    match perform query(<T: Kids>).iter() {
+      Cons(k, _) => {
+        perform insert(k.entity, Loop { n: 0 })
+        perform update(k.entity, Loop { n: 1 })
+      }
+      Nil => #()
+    }
+  }
+}
+
+@system!("counter") => fn counter::system
+pub fn counter(): Unit ! {query(Kids), world_state_set(Counted), overflow} {
+  perform world_state_set(Counted { count: length(perform query(<T: Kids>).iter()) })
+}
+
+fn clock_each(xs: List(Seeds)): Unit ! {update(Seed), System} {
+  match xs {
+    Nil => #()
+    Cons(s, rest) => {
+      perform update(s.entity, Seed { n: s.seed.n + 1 })
+      clock_each(rest)
+    }
+  }
+}
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {query(Seeds), update(Seed), System} {
+  clock_each(perform query(<T: Seeds>).iter())
+}
+
+fn log(d: i64): Unit ! {world_state_get(Log), world_state_set(Log), overflow} {
+  let l := perform world_state_get(Log { digits: 0 })
+  perform world_state_set(Log { digits: l.digits * 10 + d })
+}
+
+@trigger!("on_spawned") => fn on_spawned::trigger
+pub fn on_spawned(trigger: Spawned): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(1) }
+
+@trigger!("on_despawned") => fn on_despawned::trigger
+pub fn on_despawned(trigger: Despawned): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(2) }
+
+@trigger!(#("ahead_kid", Placement { namespaces: [named(AheadNs::namespace())] })) => fn ahead_kid::trigger
+pub fn ahead_kid(trigger: PhaseDone(Main, Go)): Unit ! {spawn, insert(Kid), System} {
+  match trigger { PhaseDone {} => #() }
+  let kid := perform spawn()
+  perform insert(kid, Kid { n: 9 })
+}
+
+// Independent triggers (declarations.md 「trigger」): `loud` starts after the
+// execution that added a Kid has published, in its own transaction, and may
+// commit. At tick 2 `maker` adds and updates a Loop on the kid: `looper`
+// (inherit) updates Loop on every update, so the chain exceeds its budget and
+// maker's changes are dropped; `heard_loop`, fired by the same judgement and
+// queued before the chain failed, does not start.
+pub(open) struct LoudAfter { n: i64 }
+pub(open) struct HeardLoop { n: i64 }
+@component!("spawning::loop") => instance Component
+pub(open) struct Loop { n: i64 }
+
+@trigger!("loud, after_commit") => fn loud::trigger
+pub fn loud(trigger: Added(Kid)): Unit ! {world_state_get(Log), world_state_set(Log), world_state_get(LoudAfter), world_state_set(LoudAfter), commit, overflow} {
+  log(3)
+  perform commit()
+  let a := perform world_state_get(LoudAfter { n: 0 })
+  perform world_state_set(LoudAfter { n: a.n + 1 })
+}
+
+@trigger!("heard_loop, after_commit") => fn heard_loop::trigger
+pub fn heard_loop(trigger: Added(Loop)): Unit ! {world_state_set(HeardLoop)} {
+  perform world_state_set(HeardLoop { n: 1 })
+}
+
+fn loop_each(xs: List(Entity)): Unit ! {update(Loop), System} {
+  match xs { Nil => #(), Cons(e, rest) => { perform update(e, Loop { n: 2 }); loop_each(rest) } }
+}
+
+@trigger!("looper") => fn looper::trigger
+pub fn looper(trigger: Updated(Loop)): Unit ! {update(Loop), System} { loop_each(trigger.entities) }
+
+// A judgement point at `wait`: at tick 3 `napper` adds Mark to the seed and
+// waits two ticks, keeping the tick in a local. `on_mark` fires when napper
+// reaches the wait, before it resumes; napper records the kept tick in Woke
+// when it wakes.
+pub(open) struct MarkSeen { n: i64 }
+pub(open) struct Woke { n: i64 }
+@component!("spawning::mark") => instance Component
+pub(open) struct Mark { n: i64 }
+
+@system!("napper") => fn napper::system
+pub fn napper(): Unit ! {query(Seeds), insert(Mark), world_state_set(Woke), wait, System} {
+  match perform query(<T: Seeds>).iter() {
+    Cons(s, _) => if s.seed.n == 3 {
+      let before := s.seed.n
+      perform insert(s.entity, Mark { n: 0 })
+      perform wait(2)
+      perform world_state_set(Woke { n: before })
+    }
+    Nil => #()
+  }
+}
+
+@trigger!("on_mark") => fn on_mark::trigger
+pub fn on_mark(trigger: Added(Mark)): Unit ! {world_state_set(MarkSeen)} {
+  perform world_state_set(MarkSeen { n: 1 })
+}

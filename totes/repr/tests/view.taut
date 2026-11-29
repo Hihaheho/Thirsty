@@ -1,0 +1,320 @@
+import std::base
+import nir::model { NTy, NWidth }
+import "../src/compile.taut" { compile }
+import "../src/isa.taut" { Image }
+import "../src/interpreter.taut" { Halt, start, drive }
+import "../src/pages.taut" { Heap, heap, allocate, mark }
+import "../src/types.taut" { Types, HostFunction, register_host, intern }
+import "../src/view.taut" { Handle, handle_at, ctor_name, ctor_index, field, field_at, field_count, option, list_next, list_items, as_i64, as_u64, as_bool, as_float, as_text, as_unit, as_type, host_closure_parts, equals, show }
+import "../src/build.taut" { Part, construct, construct_labelled, scalar, int_value, bool_value, float_value, text_value, unit_value, some_value, none_value, list_value, host_closure, write_into, arguments }
+
+// `keep` names every type the tests build, so the image has their descriptors.
+fn source(): Text {
+  "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\ndata shared struct Pos clone as \"Pos\" {\n  Pos::Mk(x: i64, y: i64),\n}\ndata shared enum Shape clone {\n  Shape::Dot,\n  Shape::At(Pos, Text),\n  Shape::Path(shared List(Pos), Option(Text)),\n}\nfn keep@0(s#0: Shape, o#1: Option(Shape), xs#2: List(Shape), f#3: Float, b#4: Bool, u#5: Unit, small#6: u8, big#7: u64, call#8: fn(i64) -> i64 shared S): i64 M = 0i64\nfn make@1(n#0: i64): Shape M = { let p#1 := Pos::Mk(x = copy n#0, y = 2i64): Pos; Shape::At(move p#1, \"made\"): Shape }\n"
+}
+fn pos(): NTy { NData("Pos", Nil) }
+fn shape(): NTy { NData("Shape", Nil) }
+fn list_of(t: NTy): NTy { NData("List", [t]) }
+
+fn check(ok: Bool, why: Text): Result(Unit, Text) { if ok { Ok(()) } else { Err(why) } }
+fn all(xs: List(Result(Unit, Text))): Result(Unit, Text) {
+  match xs { Nil => Ok(()), Cons(Err(e), _) => Err(e), Cons(Ok(_), rest) => all(rest) }
+}
+fn report(r: Result(Unit, Text), what: Text): Unit ! {fail(Text)} {
+  match r { Ok(_) => expect(true, what), Err(e) => expect(false, e) }
+}
+fn refusal(r: Result(Handle, Text), wanted: Text): Result(Unit, Text) {
+  match r { Ok(_) => Err(concat("accepted: ", wanted)), Err(e) => check(e == wanted, concat(concat(e, " <> "), wanted)) }
+}
+
+fn at_shape(h: &mut Heap, ts: &Types, x: i64, y: i64, name: Text): Result(Handle, Text) ! {div, overflow, divzero} {
+  match construct_labelled(&mut h, &ts, pos(), "Mk", [#("y", PInt(y)), #("x", PInt(x))]) {
+    Err(e) => Err(e)
+    Ok(p) => construct(&mut h, &ts, shape(), "At", [PValue(p), PText(name)])
+  }
+}
+fn path_shape(h: &mut Heap, ts: &Types, note: Option(Text)): Result(Handle, Text) ! {div, overflow, divzero} {
+  let label := match note { Some(t) => some_value(&mut h, &ts, NOption(NText), PText(t)), None => none_value(&mut h, &ts, NOption(NText)) }
+  match #(construct(&mut h, &ts, pos(), "Mk", [PInt(1), PInt(2)]), construct(&mut h, &ts, pos(), "Mk", [PInt(3), PInt(-4)]), label) {
+    #(Ok(a), Ok(b), Ok(tag)) => match list_value(&mut h, &ts, list_of(pos()), [a, b]) {
+      Err(e) => Err(e)
+      Ok(points) => construct(&mut h, &ts, shape(), "Path", [PValue(points), PValue(tag)])
+    }
+    #(Err(e), _, _) => Err(e)
+    #(_, Err(e), _) => Err(e)
+    #(_, _, Err(e)) => Err(e)
+  }
+}
+fn i64_of(h: &Heap, r: Result(Handle, Text)): Option(i64) ! {div, overflow} {
+  match r { Ok(x) => match as_i64(&h, x) { Ok(n) => Some(n), Err(_) => None }, Err(_) => None }
+}
+fn text_of(h: &Heap, r: Result(Handle, Text)): Option(Text) ! {div, overflow} {
+  match r { Ok(x) => match as_text(&h, x) { Ok(t) => Some(t), Err(_) => None }, Err(_) => None }
+}
+
+fn nested(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      match #(at_shape(&mut h, &img.types, 3, 4, "名前"), at_shape(&mut h, &img.types, 3, 4, "名前"), at_shape(&mut h, &img.types, 3, 5, "名前"),
+        path_shape(&mut h, &img.types, Some("p")), path_shape(&mut h, &img.types, Some("p")), path_shape(&mut h, &img.types, None), construct(&mut h, &img.types, shape(), "Dot", Nil)) {
+        #(Ok(a), Ok(same), Ok(other), Ok(path), Ok(path_again), Ok(bare), Ok(dot)) => {
+          let place := field_at(&h, &img.types, a, 0)
+          let points := match field_at(&h, &img.types, path, 0) { Ok(xs) => list_items(&h, &img.types, xs), Err(e) => Err(e) }
+          let second_y := match points { Ok(Cons(_, Cons(p, Nil))) => i64_of(&h, field(&h, &img.types, p, "y")), _ => None }
+          let note := match field_at(&h, &img.types, path, 1) { Ok(o) => option(&h, &img.types, o), Err(e) => Err(e) }
+          let no_note := match field_at(&h, &img.types, bare, 1) { Ok(o) => option(&h, &img.types, o), Err(e) => Err(e) }
+          all([
+            check(ctor_name(&h, &img.types, a) == Ok("At") && ctor_index(&h, &img.types, a) == Ok(1), "constructor of At"),
+            check(ctor_name(&h, &img.types, dot) == Ok("Dot") && field_count(&h, &img.types, dot) == Ok(0), "constructor of Dot"),
+            check(field_count(&h, &img.types, a) == Ok(2), "field count of At"),
+            check(match place { Ok(p) => i64_of(&h, field(&h, &img.types, p, "x")) == Some(3) && i64_of(&h, field(&h, &img.types, p, "y")) == Some(4) && i64_of(&h, field_at(&h, &img.types, p, 1)) == Some(4), Err(_) => false }, "Pos fields by label and by position"),
+            check(text_of(&h, field_at(&h, &img.types, a, 1)) == Some("名前"), "Text field"),
+            check(second_y == Some(-4), "second item of the boxed List"),
+            check(match note { Ok(Some(t)) => as_text(&h, t) == Ok("p"), _ => false }, "Option Some"),
+            check(match no_note { Ok(None) => true, _ => false }, "Option None"),
+            check(equals(&h, &img.types, a, same) && not(equals(&h, &img.types, a, other)) && not(equals(&h, &img.types, a, dot)), "At equality"),
+            check(equals(&h, &img.types, path, path_again) && not(equals(&h, &img.types, path, bare)), "Path equality through the box"),
+            check(show(&h, &img.types, a) == Some("Shape.At#1 _=Pos.Mk#0 x=3 y=4 _=\"名前\""), "displayed At")
+          ])
+        }
+        #(Err(e), _, _, _, _, _, _) => Err(e)
+        #(_, Err(e), _, _, _, _, _) => Err(e)
+        #(_, _, Err(e), _, _, _, _) => Err(e)
+        #(_, _, _, Err(e), _, _, _) => Err(e)
+        #(_, _, _, _, Err(e), _, _) => Err(e)
+        #(_, _, _, _, _, Err(e), _) => Err(e)
+        #(_, _, _, _, _, _, Err(e)) => Err(e)
+      }
+    }
+  }
+}
+
+perform test("built struct, enum, List, Option and Text values read back and compare equal", () => {
+  let r := handle { nested() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "Shape.At, Shape.Path with a boxed List(Pos) and Option(Text), and Shape.Dot round-trip")
+})
+
+fn collections(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      match #(at_shape(&mut h, &img.types, 1, 1, "a"), construct(&mut h, &img.types, shape(), "Dot", Nil)) {
+        #(Ok(a), Ok(dot)) => match #(list_value(&mut h, &img.types, list_of(shape()), [a, dot, a]), list_value(&mut h, &img.types, list_of(shape()), Nil),
+          some_value(&mut h, &img.types, NOption(shape()), PValue(a)), none_value(&mut h, &img.types, NOption(shape()))) {
+          #(Ok(xs), Ok(empty), Ok(present), Ok(absent)) => {
+            let before := mark(&h)
+            let items := list_items(&h, &img.types, xs)
+            let names := match items {
+              Ok(Cons(x, Cons(y, Cons(z, Nil)))) => ctor_name(&h, &img.types, x) == Ok("At") && ctor_name(&h, &img.types, y) == Ok("Dot") && equals(&h, &img.types, x, z) && equals(&h, &img.types, x, a)
+              _ => false
+            }
+            let first := match list_next(&h, &img.types, xs) { Ok(Some(step)) => equals(&h, &img.types, step.fst, a) && ctor_name(&h, &img.types, step.snd) == Ok("Cons"), _ => false }
+            let inner := match option(&h, &img.types, present) { Ok(Some(x)) => equals(&h, &img.types, x, a), _ => false }
+            let after := mark(&h)
+            let slot := allocate(&mut h, 3)
+            let placed := match write_into(&mut h, &img.types, slot, present) { Ok(_) => equals(&h, &img.types, handle_at(NOption(shape()), slot), present), Err(_) => false }
+            all([
+              check(names, "three List items in order"),
+              check(first, "one List step gives the head and the rest"),
+              check(list_items(&h, &img.types, empty) == Ok(Nil) && ctor_name(&h, &img.types, empty) == Ok("Nil"), "empty List"),
+              check(inner, "Option(Shape) Some"),
+              check(option(&h, &img.types, absent) == Ok(None), "Option(Shape) None"),
+              check(before.cursor == after.cursor && before.spans == after.spans, "reading moved the run cursor"),
+              check(placed, "a value written into a destination slot")
+            ])
+          }
+          #(Err(e), _, _, _) => Err(e)
+          #(_, Err(e), _, _) => Err(e)
+          #(_, _, Err(e), _) => Err(e)
+          #(_, _, _, Err(e)) => Err(e)
+        }
+        #(Err(e), _) => Err(e)
+        #(_, Err(e)) => Err(e)
+      }
+    }
+  }
+}
+
+perform test("List and Option of data values are built per descriptor and read without allocation", () => {
+  let r := handle { collections() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "List(Shape) of three, the empty List, Some and None read back; the run cursor did not move")
+})
+
+fn scalars(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      let n := int_value(&mut h, -7)
+      let b := bool_value(&mut h, true)
+      let f := float_value(&mut h, 1.5)
+      let t := text_value(&mut h, "文字")
+      let small := scalar(&mut h, &img.types, NInt(NU8), PNat(200))
+      let big := scalar(&mut h, &img.types, NInt(NU64), PNat(18446744073709551615))
+      all([
+        check(as_i64(&h, n) == Ok(-7) && as_bool(&h, b) == Ok(true) && as_float(&h, f) == Ok(1.5) && as_text(&h, t) == Ok("文字") && as_unit(unit_value()) == Ok(()), "scalar reads"),
+        check(match small { Ok(x) => as_i64(&h, x) == Ok(200) && as_u64(&h, x) == Ok(200), Err(_) => false }, "u8"),
+        check(match big { Ok(x) => as_u64(&h, x) == Ok(18446744073709551615) && as_i64(&h, x) == Err("u64 value exceeds i64"), Err(_) => false }, "u64 above the i64 range"),
+        check(as_u64(&h, n) == Err("i64 value is negative"), "negative as u64"),
+        check(as_i64(&h, t) == Err("Text is not an integer") && as_bool(&h, n) == Err("i64 is not a Bool") && as_text(&h, b) == Err("Bool is not a Text") && as_float(&h, n) == Err("i64 is not a Float") && as_unit(n) == Err("i64 is not Unit"), "scalar kinds"),
+        refusal(scalar(&mut h, &img.types, NInt(NU8), PInt(256)), "256 does not fit u8"),
+        refusal(scalar(&mut h, &img.types, NInt(NU8), PInt(-1)), "-1 does not fit u8"),
+        refusal(scalar(&mut h, &img.types, NBool, PInt(1)), "expected Bool, got an integer"),
+        refusal(scalar(&mut h, &img.types, NFloat, PValue(n)), "expected Float, got i64")
+      ])
+    }
+  }
+}
+
+perform test("scalars are built and read by kind, and a wrong kind or range is a diagnostic", () => {
+  let r := handle { scalars() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "i64, Bool, Float, Text, Unit, u8 and u64 read back; nine mismatches were refused with their reason")
+})
+
+fn refusals(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      match #(at_shape(&mut h, &img.types, 1, 2, "a"), construct(&mut h, &img.types, pos(), "Mk", [PInt(1), PInt(2)])) {
+        #(Ok(a), Ok(p)) => {
+          let n := int_value(&mut h, 5)
+          all([
+            refusal(field(&h, &img.types, p, "z"), "Pos.Mk has no field z"),
+            refusal(field_at(&h, &img.types, p, 2), "Pos.Mk has no field 2"),
+            refusal(field(&h, &img.types, a, "x"), "Shape.At has no field x"),
+            refusal(field(&h, &img.types, n, "x"), "i64 is not a value with constructors"),
+            check(ctor_name(&h, &img.types, n) == Err("i64 is not a value with constructors"), "constructor of an i64"),
+            check(list_items(&h, &img.types, p) == Err("Pos is not a List") && list_items(&h, &img.types, a) == Err("Shape is not a List"), "List items of a struct"),
+            check(option(&h, &img.types, p) == Err("Pos is not an Option"), "Option of a struct"),
+            check(ctor_name(&h, &img.types, handle_at(NData("Missing", Nil), p.addr)) == Err("no descriptor for Missing"), "unknown type"),
+            refusal(construct(&mut h, &img.types, pos(), "Mk", [PInt(1)]), "Pos.Mk: too few fields"),
+            refusal(construct(&mut h, &img.types, pos(), "Mk", [PInt(1), PInt(2), PInt(3)]), "Pos.Mk: too many fields"),
+            refusal(construct(&mut h, &img.types, pos(), "Mk", [PInt(1), PText("two")]), "Pos.Mk field y: expected i64, got a Text"),
+            refusal(construct(&mut h, &img.types, shape(), "At", [PValue(n), PText("a")]), "Shape.At field 0: expected Pos, got i64"),
+            refusal(construct(&mut h, &img.types, shape(), "Square", Nil), "Shape has no constructor Square"),
+            refusal(construct_labelled(&mut h, &img.types, pos(), "Mk", [#("x", PInt(1)), #("z", PInt(2))]), "Pos.Mk has no field z"),
+            refusal(construct_labelled(&mut h, &img.types, pos(), "Mk", [#("x", PInt(1))]), "Pos.Mk: missing field y"),
+            refusal(construct_labelled(&mut h, &img.types, pos(), "Mk", [#("x", PInt(1)), #("y", PInt(2)), #("x", PInt(3))]), "Pos.Mk: a field is given twice"),
+            refusal(list_value(&mut h, &img.types, list_of(shape()), [a, p]), "List(Shape) item 1: expected Shape, got Pos"),
+            refusal(list_value(&mut h, &img.types, pos(), Nil), "Pos is not a List"),
+            refusal(some_value(&mut h, &img.types, pos(), PInt(1)), "Pos is not an Option"),
+            refusal(some_value(&mut h, &img.types, NOption(shape()), PValue(p)), "Option(Shape).Some field 0: expected Shape, got Pos")
+          ])
+        }
+        #(Err(e), _) => Err(e)
+        #(_, Err(e)) => Err(e)
+      }
+    }
+  }
+}
+
+perform test("a field, kind or constructor that the type does not have is a diagnostic", () => {
+  let r := handle { refusals() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "twenty wrong reads and builds were refused with the type, the constructor and the field")
+})
+
+fn returned(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => match Vec::get(&img.bodies, 1) {
+      None => Err("missing make")
+      Some(b) => {
+        var h := heap(true)
+        let n := int_value(&mut h, 9)
+        match #(arguments(&mut h, &img.types, b.params, [n]), arguments(&mut h, &img.types, b.params, [text_value(&mut h, "9")]), at_shape(&mut h, &img.types, 9, 2, "made")) {
+          #(Ok(args), Err(wrong), Ok(expected)) => {
+            let dst := allocate(&mut h, b.result.width)
+            match start(&mut h, &img, 1, args, 0, dst, 8) {
+              Err(e) => Err(e)
+              Ok(initial) => {
+                var m := initial
+                match drive(&mut h, &img, &mut m).halt {
+                  Value(addr) => {
+                    let got := handle_at(b.result.ty, addr)
+                    all([
+                      check(wrong == "argument 0: expected i64, got Text", wrong),
+                      check(ctor_name(&h, &img.types, got) == Ok("At"), "returned constructor"),
+                      check(match field_at(&h, &img.types, got, 0) { Ok(p) => i64_of(&h, field(&h, &img.types, p, "x")) == Some(9), Err(_) => false }, "returned Pos.x"),
+                      check(text_of(&h, field_at(&h, &img.types, got, 1)) == Some("made"), "returned constant Text"),
+                      check(equals(&h, &img.types, got, expected), "returned value equals the built one")
+                    ])
+                  }
+                  Stuck(e) => Err(concat("stuck: ", e))
+                  _ => Err("did not return")
+                }
+              }
+            }
+          }
+          #(Err(e), _, _) => Err(e)
+          #(_, Ok(_), _) => Err("a Text was accepted as the i64 argument")
+          #(_, _, Err(e)) => Err(e)
+        }
+      }
+    }
+  }
+}
+
+perform test("a value returned by a compiled function is read through the view and equals the built value", () => {
+  let r := handle { returned() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "make(9) returned Shape.At(Pos(9, 2), \"made\"), equal to the value built by the host")
+})
+
+fn functions(): List(HostFunction) {
+  [
+    HostFunction { name: "probe::rows", captures: [NStd("$type", Nil), NBool], saveable: true },
+    HostFunction { name: "probe::world", captures: [NInt(NW64), NText], saveable: true }
+  ]
+}
+fn known(ts: &mut Types, caps: List(NTy)): Bool ! {div, overflow} {
+  match caps { Nil => true, Cons(t, rest) => match intern(Nil, &mut ts, t) { Ok(_) => known(&mut ts, rest), Err(_) => false } }
+}
+fn bind(img: &mut Image, fs: List(HostFunction)): Bool ! {div, overflow} {
+  match fs { Nil => true, Cons(f, rest) => match register_host(&mut img.types, f) { None => false, Some(_) => known(&mut img.types, f.captures) && bind(&mut img, rest) } }
+}
+fn closures(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(compiled) => {
+      var img := compiled
+      var h := heap(true)
+      if not(bind(&mut img, functions())) { Err("host registration") } else {
+        match #(host_closure(&mut h, &img.types, "probe::rows", [PType(pos()), PBool(true)]), host_closure(&mut h, &img.types, "probe::world", [PInt(3), PText("w1")])) {
+          #(Ok(rows), Ok(world)) => {
+            let seen := match host_closure_parts(&h, &img.types, rows) {
+              Ok(parts) => parts.fst == "probe::rows" && match parts.snd { Cons(t, Cons(b, Nil)) => as_type(&h, &img.types, t) == Ok(pos()) && as_bool(&h, b) == Ok(true), _ => false }
+              Err(_) => false
+            }
+            let other := match host_closure_parts(&h, &img.types, world) {
+              Ok(parts) => parts.fst == "probe::world" && match parts.snd { Cons(n, Cons(t, Nil)) => as_i64(&h, n) == Ok(3) && as_text(&h, t) == Ok("w1"), _ => false }
+              Err(_) => false
+            }
+            let n := int_value(&mut h, 1)
+            all([
+              check(seen, "rows captures"),
+              check(other, "world captures"),
+              refusal(host_closure(&mut h, &img.types, "probe::none", Nil), "unregistered host function: probe::none"),
+              refusal(host_closure(&mut h, &img.types, "probe::rows", [PType(pos())]), "probe::rows: too few captures"),
+              refusal(host_closure(&mut h, &img.types, "probe::rows", [PType(pos()), PBool(true), PBool(true)]), "probe::rows: too many captures"),
+              refusal(host_closure(&mut h, &img.types, "probe::rows", [PBool(true), PBool(true)]), "probe::rows capture 0: expected $type, got a Bool"),
+              refusal(host_closure(&mut h, &img.types, "probe::rows", [PType(NData("Missing", Nil)), PBool(true)]), "probe::rows capture 0: no descriptor in this image for Missing"),
+              refusal(host_closure(&mut h, &img.types, "probe::world", [PInt(3), PInt(4)]), "probe::world capture 1: expected Text, got an integer"),
+              refusal(scalar(&mut h, &img.types, NInt(NW64), PValue(rows)), "expected i64, got $host"),
+              check(match host_closure_parts(&h, &img.types, n) { Err(e) => e == "i64 is not a function value", Ok(_) => false }, "captures of an i64")
+            ])
+          }
+          #(Err(e), _) => Err(e)
+          #(_, Err(e)) => Err(e)
+        }
+      }
+    }
+  }
+}
+
+perform test("a host closure is built from its registered capture schema and wrong captures are refused", () => {
+  let r := handle { closures() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "probe::rows(Pos type, true) and probe::world(3, \"w1\") read back; six wrong capture lists were refused")
+})

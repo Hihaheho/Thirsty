@@ -1,0 +1,188 @@
+@1.trace 1881
+start saving.systems::hello ToteLoaded.Mk#0 tote="saving.systems"
+need world_state_get@Hellos Hellos.Mk#0 n=0 $host.signature#0 result=type data Hellos types=List.Nil#0
+resume Hellos.Mk#0 n=0
+need world_state_set@Hellos Hellos.Mk#0 n=1
+resume ()
+finished ()
+start saving.systems::saver
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=0 _=List.Nil#0
+finished ()
+start saving.systems::again
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=0 _=List.Nil#0
+finished ()
+start saving.systems::loader
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=0 _=List.Nil#0
+finished ()
+start saving.systems::clock
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=0 _=List.Nil#0
+need update@Box Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Box.Mk#0 n=1
+resume ()
+finished ()
+
+@2.trace 1791
+start saving.systems::saver
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=1 _=List.Nil#0
+need save "fixtures/saving/world.save" $host.signature#0 result=type data Save types=List.Nil#0
+start saving.systems::again
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=1 _=List.Nil#0
+need save "fixtures/saving/world.save" $host.signature#0 result=type data Save types=List.Nil#0
+start saving.systems::loader
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=1 _=List.Nil#0
+finished ()
+start saving.systems::clock
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=1 _=List.Nil#0
+need update@Box Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Box.Mk#0 n=2
+resume ()
+finished ()
+
+@3.trace 1839
+resume Save.Saved#0
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+need world_state_get@Rec Rec.Mk#0 saved=0 loaded=0 tick=-1 $host.signature#0 result=type data Rec types=List.Nil#0
+resume Rec.Mk#0 saved=0 loaded=0 tick=-1
+need world_state_set@Rec Rec.Mk#0 saved=1 loaded=0 tick=2
+resume ()
+finished ()
+start saving.systems::again
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+finished ()
+start saving.systems::loader
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+finished ()
+start saving.systems::clock
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+need update@Box Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Box.Mk#0 n=3
+resume ()
+finished ()
+
+@4.trace 1650
+start saving.systems::saver
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+finished ()
+start saving.systems::again
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+finished ()
+start saving.systems::loader
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+need load "fixtures/saving/world.save"
+start saving.systems::clock
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+need update@Box Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Box.Mk#0 n=4
+resume ()
+finished ()
+
+@5.trace 2098
+start saving.systems::hello ToteLoaded.Mk#0 tote="saving.systems"
+need world_state_get@Hellos Hellos.Mk#0 n=0 $host.signature#0 result=type data Hellos types=List.Nil#0
+resume Hellos.Mk#0 n=1
+need world_state_set@Hellos Hellos.Mk#0 n=2
+resume ()
+finished ()
+resume Save.Loaded#1
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+need world_state_get@Rec Rec.Mk#0 saved=0 loaded=0 tick=-1 $host.signature#0 result=type data Rec types=List.Nil#0
+resume Rec.Mk#0 saved=0 loaded=0 tick=-1
+need world_state_set@Rec Rec.Mk#0 saved=0 loaded=1 tick=2
+resume ()
+finished ()
+start saving.systems::again
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+finished ()
+start saving.systems::loader
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+finished ()
+start saving.systems::clock
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=2 _=List.Nil#0
+need update@Box Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Box.Mk#0 n=3
+resume ()
+finished ()
+
+@6.trace 1650
+start saving.systems::saver
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+finished ()
+start saving.systems::again
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+finished ()
+start saving.systems::loader
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+need load "fixtures/saving/world.save"
+start saving.systems::clock
+need query@Boxes $host.signature#0 result=type data Rows data Boxes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Boxes false
+need thirsty::rows_iter type data Boxes false
+resume List.Cons#1 _=Boxes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 item=Box.Mk#0 n=3 _=List.Nil#0
+need update@Box Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Box.Mk#0 n=4
+resume ()
+finished ()
+

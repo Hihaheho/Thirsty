@@ -1,0 +1,140 @@
+// The reloads cases/reload.taut makes, step by step, against their reference
+// files (tests/references/reload/, cases/references.taut): content replaced
+// while the worlds go on (persistence.md 「hot reload」).
+//
+// A scenario starts a game, steps it, and then goes through its stages: each
+// replaces the running content by a candidate (the compiled content edited
+// in memory, or the game compiled with other MODs) and steps on. The
+// reference has the dump and the diagnostics after every step and every
+// reload, and for a reload whether the candidate was installed or why it was
+// refused.
+import std::text_ops { Text }
+import std::base { List }
+import std::list { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import nir::model { NExpr, NKind, NPackage, NTy }
+import nir::print { nir_print }
+import nir::read { nir_read }
+import nir::syntax { nir, nir::Closed }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/project.taut" { Project, with_packages }
+
+// How the candidate of a reload is made from the content that runs.
+// - `Same`: the content as it is.
+// - `Body(function)`: the compiled function of that name with an empty body.
+// - `Mods(mods)`: the game compiled with these MODs; with none, with those of
+//   its `Thirsty.eure`.
+// - `NoEntries`: the image with no registrations: an invalid candidate.
+pub(open) enum Edit { Same, Body(Text), Mods(List(Text)), NoEntries }
+pub(open) struct Stage { edit: Edit, ticks: i64 }
+// `mods`: the MODs the game starts with, in place of its own when given.
+pub(open) struct Scenario { name: Text, root: Text, mods: List(Text), ticks: i64, stages: List(Stage) }
+
+fn scene_mods(): List(Text) { ["world", "stone", "water", "wood", "health", "fire", "scene"] }
+
+// - `nap`: fixtures/reloading. A call is parked in `wait` inside the action
+//   `rest` when the action's body is emptied: the parked call resumes in the
+//   code it was parked in, and new calls run the new body.
+// - `boids`: the body of `steer` is emptied after a tick: IDs, ticks,
+//   versions and values stay; then a candidate without registrations is
+//   refused and the world goes on.
+// - `scene`: cells with its fixed scene. The scene's MOD is taken away (its
+//   declared entities go by their update policy, the changed ones stay), then
+//   the MODs of fire, health and wood (the worlds still hold components of
+//   their types), then all are back.
+// - `grown`: cells' own MODs after the fixed scene's: MODs and their totes
+//   are added (`ToteLoaded`), and declared entities with them.
+// - `saving`: the same content again while `saver` is parked in `save`.
+// - `follow`, `sleeper`: the same content again in games with several
+//   worlds, parked continuations and `PhaseDone` triggers.
+// - `early`: a reload before the first tick, while the events of placing
+//   the declared entities are not delivered yet.
+pub fn scenarios(): List(Scenario) {
+  [
+    Scenario { name: "nap", root: "fixtures/reloading", mods: Nil, ticks: 1, stages: [Stage { edit: Body("rest_body"), ticks: 8 }] },
+    Scenario { name: "boids", root: "boids", mods: Nil, ticks: 1, stages: [Stage { edit: Body("steer"), ticks: 2 }, Stage { edit: NoEntries, ticks: 2 }] },
+    Scenario { name: "scene", root: "cells", mods: scene_mods(), ticks: 3, stages: [
+      Stage { edit: Mods(["world", "stone", "water", "wood", "health", "fire"]), ticks: 3 },
+      Stage { edit: Mods(["world", "stone", "water"]), ticks: 3 },
+      Stage { edit: Mods(scene_mods()), ticks: 3 },
+    ] },
+    Scenario { name: "grown", root: "cells", mods: scene_mods(), ticks: 2, stages: [Stage { edit: Mods(Nil), ticks: 3 }] },
+    Scenario { name: "saving", root: "fixtures/saving", mods: Nil, ticks: 2, stages: [Stage { edit: Same, ticks: 5 }] },
+    Scenario { name: "follow", root: "fixtures/follow", mods: Nil, ticks: 4, stages: [Stage { edit: Same, ticks: 6 }] },
+    Scenario { name: "sleeper", root: "fixtures/sleeper", mods: Nil, ticks: 4, stages: [Stage { edit: Same, ticks: 6 }] },
+    Scenario { name: "early", root: "fixtures/events", mods: Nil, ticks: 0, stages: [Stage { edit: Same, ticks: 3 }] },
+  ]
+}
+
+// The reference file of scenario `name`. Its parts, per step `n`. A tick:
+// `dump` and `diagnostics`, or `stopped` (the reason) when the engine did not
+// go on. A reload: `reload` (`installed`, or `refused: ` and the reason),
+// then `dump` and `diagnostics`; `candidate` (the reason) when the candidate
+// could not be made, and nothing was reloaded.
+pub fn reference_path(name: Text): Text { Text::join("", ["tests/references/reload/", name, ".txt"]) }
+
+// ---- candidates ---------------------------------------------------------------
+
+fn function_named(f: NFn, target: Text): Bool ! {div, overflow} {
+  f.source == target || Text::ends_with(f.source, concat("::", target))
+}
+fn without_body(f: NFn): NFn {
+  NFn {
+    id: f.id, source: f.source, generics: f.generics, params: f.params,
+    ret: f.ret, tier: f.tier, lends: f.lends, fn_region: f.fn_region,
+    body: NExpr { kind: NUnitLit, ty: NUnit },
+  }
+}
+struct Changed { fns: List(NFn), count: Nat }
+fn changed_functions(fns: List(NFn), target: Text): Changed ! {div, overflow} {
+  match fns {
+    Nil => Changed { fns: Nil, count: Zero }
+    Cons(f, rest) => {
+      let more := changed_functions(rest, target)
+      if function_named(f, target) { Changed { fns: Cons(without_body(f), more.fns), count: Succ(more.count) } } else { Changed { fns: Cons(f, more.fns), count: more.count } }
+    }
+  }
+}
+fn replace_functions(p: NPackage, fns: List(NFn)): NPackage {
+  NPackage {
+    declarations: p.declarations, syntax_parsers: p.syntax_parsers,
+    datas: p.datas, unions: p.unions, ops: p.ops, externs: p.externs,
+    fns: fns, top: p.top, exports: p.exports, sync: p.sync,
+    permissions: p.permissions, unsupported: p.unsupported,
+    evidence_ops: p.evidence_ops, evidence_fns: p.evidence_fns,
+    evidence_handles: p.evidence_handles, block_fns: Nil,
+  }
+}
+// Only the compiled candidate in memory is edited: function IDs, signatures
+// and declaration functions stay those of the original compilation.
+fn without_compiled_body(source: &Compiled, target: Text): Result(Compiled, Text) ! {div, overflow} {
+  match nir::parse(source.nir) {
+    Err(diagnostic) => Err(diagnostic.message)
+    Ok(tree) => match nir_read(tree) {
+      Err(m) => Err(m)
+      Ok(package) => {
+        let changed := changed_functions(package.fns, target)
+        if changed.count == Succ(Zero) {
+          Ok(Compiled { nir: nir_print(replace_functions(package, changed.fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages })
+        } else { Err(concat("expected exactly one compiled function: ", target)) }
+      }
+    }
+  }
+}
+
+// The candidate of `edit` for the game at `root`: its project and compiled
+// content. `authored`: the project as its `Thirsty.eure` writes it;
+// `project` and `running`: what runs now.
+pub fn candidate(root: Text, authored: Project, project: Project, running: &Compiled, edit: Edit): Result(Project × Compiled, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+} {
+  match edit {
+    Same => Ok(#(project, running))
+    Body(target) => match without_compiled_body(running, target) { Ok(c) => Ok(#(project, c)), Err(m) => Err(m) }
+    NoEntries => Ok(#(project, Compiled { nir: running.nir, entries: Nil, actions: Nil, events: Nil, packages: running.packages }))
+    Mods(mods) => {
+      let next := match mods { Nil => authored, _ => with_packages(authored, mods) }
+      match compile_content_cached(root, next.packages) { Ok(c) => Ok(#(next, c)), Err(m) => Err(m) }
+    }
+  }
+}

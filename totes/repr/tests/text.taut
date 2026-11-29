@@ -1,0 +1,13 @@
+import "../src/memory.taut" { memory, read_word, size, reserve_words }
+import "../src/text.taut" { text_words, write_text, get_text }
+
+perform test("eight UTF-8 bytes with an interior zero", () => {
+  var m := memory()
+  let t := "日本\0x"
+  let ok := handle {
+    let dst := reserve_words(&mut m, text_words(&t))
+    let base := write_text(&mut m, dst, 1, &t)
+    size(&m) == 4 && read_word(&m, base + 3) == Some(0) && get_text(&m, base) == Some(t)
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "text header, payload and terminating byte")
+})

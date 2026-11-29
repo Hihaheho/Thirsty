@@ -1,0 +1,95 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// The value before, Or and declared Added (declarations.md 「前の値」「Or」
+// 「宣言した entity の出来事」). Run from thirsty/ with read access to fixtures/
+// and permission to invoke the compiler. fixtures/before/before/systems/src/before.taut
+// says what each tick does.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { branched, loaded_only, save_of, started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/before/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/before", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `field` of WorldState `ty` in namespace `ns` of main; -1 if unset.
+fn state_in(e: &Engine, ns: Text, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, "main"), ns)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, field)
+    Nil => -1
+  }
+}
+fn state(e: &Engine, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} { state_in(e, "before::a", ty, field) }
+
+fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
+
+fn shown(n: i64): Text { Text::of_i64(n) }
+
+fn before_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("before.taut::Updated and Removed give the value before; one Or trigger gets both kinds in one judgement", () => {
+  handle {
+    let t0 := step(boot())
+    expect(t0.diagnostics == Nil, Text::join(" | ", t0.diagnostics))
+    // Two updates of one in one run: the value before is that of the previous judgement point.
+    expect(state(&t0, "Seen", "ub") == 1 && state(&t0, "Seen", "rb") == -1 && state(&t0, "Seen", "kinds") == 1, concat("tick 0, one updated twice: before ", shown(state(&t0, "Seen", "ub"))))
+    let t1 := step(t0)
+    // An update of two and a removal of one in one run: one call, both sides.
+    expect(state(&t1, "Seen", "kinds") == 3 && state(&t1, "Seen", "fired") == 2, concat("tick 1, both sides in one call: kinds ", shown(state(&t1, "Seen", "kinds"))))
+    expect(state(&t1, "Seen", "ub") == 2 && state(&t1, "Seen", "rb") == 20, concat(concat("tick 1, befores: updated ", shown(state(&t1, "Seen", "ub"))), concat(", removed ", shown(state(&t1, "Seen", "rb")))))
+    let t2 := step(t1)
+    // A despawn is a Removed(Val), with the value it had.
+    expect(state(&t2, "Seen", "kinds") == 2 && state(&t2, "Seen", "rb") == 30, concat("tick 2, the despawn: before ", shown(state(&t2, "Seen", "rb"))))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn before_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("before.taut::declared entities fire Added once; a load and a branch carry the result and do not fire it again", () => {
+  handle {
+    var t0 := step(boot())
+    expect(state(&t0, "Adds", "n") == 2, concat("the two declared things fire Added(Val) once: ", shown(state(&t0, "Adds", "n"))))
+    let text := result(save_of(&mut t0))
+    let back := step(result(loaded_only(boot(), text)))
+    expect(state(&back, "Adds", "n") == 2, concat("no second Added after a load: ", shown(state(&back, "Adds", "n"))))
+    let forked := step(result(branched(t0, "main", "before::b", "before::a")))
+    expect(state_in(&forked, "before::b", "Adds", "n") == 2 && state(&forked, "Adds", "n") == 2, concat("the branch carries Adds and fires nothing: ", shown(state_in(&forked, "before::b", "Adds", "n"))))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn before_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  before_test_1()
+  before_test_2()
+}

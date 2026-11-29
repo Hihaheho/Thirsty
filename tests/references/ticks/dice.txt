@@ -1,0 +1,103 @@
+@0.dump 50
+namespace main::main slot=0 tick=0 primary active
+
+@1.dump 316
+namespace main::main slot=0 tick=1 primary active
+  world_state RandomTick v2 {tick=1}
+  state dice.rolls::roll RandomCalls v3 {tick=0, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v2 {state=317286054}
+  world_state Rolls v2 {first=372176074, second=342679006, stream=317286054, n=1}
+
+@1.diagnostics 0
+
+@2.dump 319
+namespace main::main slot=0 tick=2 primary active
+  world_state RandomTick v3 {tick=2}
+  state dice.rolls::roll RandomCalls v5 {tick=1, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v3 {state=2009225877}
+  world_state Rolls v3 {first=1557038791, second=307801156, stream=2009225877, n=2}
+
+@2.diagnostics 0
+
+@3.dump 318
+namespace main::main slot=0 tick=3 primary active
+  world_state RandomTick v4 {tick=3}
+  state dice.rolls::roll RandomCalls v7 {tick=2, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v4 {state=538359206}
+  world_state Rolls v4 {first=1007148129, second=1957992257, stream=538359206, n=3}
+
+@3.diagnostics 0
+
+@4.dump 317
+namespace main::main slot=0 tick=4 primary active
+  world_state RandomTick v5 {tick=4}
+  state dice.rolls::roll RandomCalls v9 {tick=3, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v5 {state=437620479}
+  world_state Rolls v5 {first=1639935192, second=279280593, stream=437620479, n=4}
+
+@4.diagnostics 0
+
+@5.dump 321
+namespace main::main slot=0 tick=5 primary active
+  world_state RandomTick v6 {tick=5}
+  state dice.rolls::roll RandomCalls v11 {tick=4, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v6 {state=1728989917}
+  world_state Rolls v6 {first=1609512291, second=1827131865, stream=1728989917, n=5}
+
+@5.diagnostics 0
+
+@6.dump 317
+namespace main::main slot=0 tick=6 primary active
+  world_state RandomTick v7 {tick=6}
+  state dice.rolls::roll RandomCalls v13 {tick=5, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v7 {state=267826499}
+  world_state Rolls v7 {first=407105936, second=385365342, stream=267826499, n=6}
+
+@6.diagnostics 0
+
+@7.dump 318
+namespace main::main slot=0 tick=7 primary active
+  world_state RandomTick v8 {tick=7}
+  state dice.rolls::roll RandomCalls v15 {tick=6, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v8 {state=401378289}
+  world_state Rolls v8 {first=203895846, second=1492493022, stream=401378289, n=7}
+
+@7.diagnostics 0
+
+@8.dump 319
+namespace main::main slot=0 tick=8 primary active
+  world_state RandomTick v9 {tick=8}
+  state dice.rolls::roll RandomCalls v17 {tick=7, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v9 {state=333925085}
+  world_state Rolls v9 {first=1854638422, second=1832167563, stream=333925085, n=8}
+
+@8.diagnostics 0
+
+@9.dump 321
+namespace main::main slot=0 tick=9 primary active
+  world_state RandomTick v10 {tick=9}
+  state dice.rolls::roll RandomCalls v19 {tick=8, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v10 {state=2033007300}
+  world_state Rolls v10 {first=85679749, second=500563314, stream=2033007300, n=9}
+
+@9.diagnostics 0
+
+@10.dump 325
+namespace main::main slot=0 tick=10 primary active
+  world_state RandomTick v11 {tick=10}
+  state dice.rolls::roll RandomCalls v21 {tick=9, n=2}
+  world_state RandomSeed v1 {value=20261122}
+  world_state RandomStream v11 {state=1735161341}
+  world_state Rolls v11 {first=392764654, second=827831037, stream=1735161341, n=10}
+
+@10.diagnostics 0
+

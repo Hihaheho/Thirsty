@@ -1,0 +1,93 @@
+// Component and WorldState values beyond i64 and Bool. Main has one box whose
+// Box `n` is the tick (`clock` counts it up last). By tick:
+// - 1: `grow` inserts Rich on the box: a Float, an enum with a Float field,
+//   the box's own Entity, a List(Entity), a Text and an Option.
+// - 2..: `grow` doubles the weight (exp(0) = 1 added), flips the mood, puts
+//   the box in front of `seen` and the tick in `best`; Tally sums the weights,
+//   keeps the names, and maps each name to `seen` (an Ordmap).
+// - 2: `saver` saves to fixtures/values/world.save (before grow of tick 3).
+// - 4: `loader` loads it: the world of tick 2 comes back.
+import std::map
+import macros::system { system }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, query, insert, update, save, load, world_state_get, world_state_set, System }
+
+@component!("values::box") => instance Component
+pub(open) struct Box { n: i64 }
+pub(open) enum Mood { Calm, Angry { level: Float } }
+
+@component!("values::rich") => instance Component
+pub(open) struct Rich { weight: Float, mood: Mood, friend: Entity, seen: List(Entity), name: Text, best: Option(i64) }
+@entity!("values::box") => fn box::registration
+pub fn box(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Box { n: 0 })] }, update: KeepDirty }
+}
+pub(open) struct Boxes { entity: Entity, item: &Box }
+pub(open) struct Riches { entity: Entity, box: &Box, rich: &Rich }
+pub(open) struct Tally { total: Float, names: List(Text), by_name: Ordmap(Text, List(Entity)) }
+
+fn tick_of(xs: List(Boxes)): i64 { match xs { Cons(b, _) => b.item.n, Nil => -1 } }
+
+// Float literals are built by plain helpers, outside the functions under
+// `@system!`.
+fn half(): Float { 0.5 }
+fn zero(): Float { 0.0 }
+fn two(): Float { 2.0 }
+fn first(e: Entity): Rich { Rich { weight: half(), mood: Angry { level: two() }, friend: e, seen: [e], name: "box", best: None } }
+
+fn flip(m: Mood, w: Float): Mood { match m { Calm => Angry { level: w }, Angry { level: _ } => Calm } }
+
+fn grown(r: &Rich, e: Entity, tick: i64): Rich {
+  let w := r.weight * two() + Float::exp(zero())
+  Rich { weight: w, mood: flip(r.mood, w), friend: r.friend, seen: Cons(e, r.seen), name: concat(r.name, "+"), best: Some(tick) }
+}
+
+fn grow_each(xs: List(Riches)): Unit ! {update(Rich), world_state_get(Tally), world_state_set(Tally), System} {
+  match xs {
+    Nil => #()
+    Cons(r, rest) => {
+      let next := grown(r.rich, r.entity, r.box.n)
+      perform update(r.entity, next)
+      let t := perform world_state_get(Tally { total: zero(), names: Nil, by_name: Ordmap::empty() })
+      perform world_state_set(Tally { total: t.total + next.weight, names: Cons(next.name, t.names), by_name: Ordmap::insert(t.by_name, next.name, next.seen, Ordmap::compare_text) })
+      grow_each(rest)
+    }
+  }
+}
+
+@system!("grow") => fn grow::system
+pub fn grow(): Unit ! {query(Boxes), query(Riches), insert(Rich), update(Rich), world_state_get(Tally), world_state_set(Tally), System} {
+  let boxes := perform query(<T: Boxes>).iter()
+  if tick_of(boxes) == 1 {
+    match boxes { Cons(b, _) => perform insert(b.entity, first(b.entity)), Nil => #() }
+  } else {
+    grow_each(perform query(<T: Riches>).iter())
+  }
+}
+
+pub fn save_path(): Text { "fixtures/values/world.save" }
+
+@system!("saver") => fn saver::system
+pub fn saver(): Unit ! {query(Boxes), save} {
+  if tick_of(perform query(<T: Boxes>).iter()) == 2 {
+    let _r := perform save(save_path())
+  }
+}
+
+@system!("loader") => fn loader::system
+pub fn loader(): Unit ! {query(Boxes), load} {
+  if tick_of(perform query(<T: Boxes>).iter()) == 4 {
+    perform load(save_path())
+  }
+}
+
+fn clock_each(xs: List(Boxes)): Unit ! {update(Box), System} {
+  match xs { Nil => #(), Cons(b, rest) => { perform update(b.entity, Box { n: b.item.n + 1 }); clock_each(rest) } }
+}
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {query(Boxes), update(Box), System} {
+  clock_each(perform query(<T: Boxes>).iter())
+}

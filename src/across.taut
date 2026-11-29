@@ -1,0 +1,913 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy, n_ty_eq }
+import repr::pages { Heap }
+import repr::pool { Pool }
+import repr::memory { Memory, read_word }
+import repr::text { get_text }
+import repr::types { Types, find }
+import repr::descriptor { Descriptor, Field, Variant }
+import repr::inspect { payload, tag }
+import repr::word { word_int }
+import repr::view { Handle, as_bool, as_text, ctor_name, field, field_at, list_items }
+import repr::build { Part, construct_labelled, list_value, unit_value }
+import repr::host { Ask, HostAsk, Ticket, generation_image, release_ticket }
+import repr::parked { Parked, ParkedSet, branch_namespace, entries, parked_empty, release_parked, restored_set, switch_primary, sync_parked, sync_parked_into, take_due }
+import repr::transfer { Object, copy_out, references, release }
+import "stores/worlds.taut" {
+  Point, branch_namespace_of, drop_snapshot, give_snapshot, make_primary, namespace_active, namespace_tick_of, point_namespace, point_now,
+  set_namespace_active, store_pool_size, store_primary, sync_ready, take_snapshot,
+}
+import "stores/write.taut" { Fact, commit_txn, open_txn, set_tick_to }
+import "stores/rows.taut" { QueryPlan, open_view, view_rows }
+import "content.taut" { ReadDef, TriggerDef, namespace_in }
+import "registration.taut" { WorldPool }
+import "engine.taut" { Engine, Realm, here_id, here_primary, world_index }
+import "model.taut" { HeldReads, Letter, NsMaterial, Pending, Request, RowPlan, Version }
+import "persist.taut" { save_text }
+
+// What the engine does between worlds and between the
+// namespaces of one world (worlds.md, namespaces.md): the versions a run
+// reads with `query_in_world`, the requests content makes (sync, send,
+// pause, branch, active, primary) and their application at a world's
+// boundaries. Nothing here runs content: src/driver.taut answers the
+// operations with these functions and src/play.taut applies the requests
+// around the ticks.
+
+// ---- the parts of a world the triggers keep (per namespace) ---------------------------
+
+fn material_in(xs: &List(NsMaterial), ns: u64): List(Pending) {
+  match xs { Nil => Nil, Cons(m, rest) => if m.ns == ns { m.pending } else { material_in(rest, ns) } }
+}
+fn without_material(xs: List(NsMaterial), ns: u64): List(NsMaterial) {
+  match xs { Nil => Nil, Cons(m, rest) => if m.ns == ns { rest } else { Cons(m, without_material(rest, ns)) } }
+}
+// The material of namespace `ns` of the world in focus.
+pub fn material_here(e: &Engine, ns: u64): List(Pending) {
+  match Vec::get(&e.worlds, e.at) { Some(r) => material_in(&r.material, ns), None => Nil }
+}
+pub fn set_material(e: &mut Engine, ns: u64, pending: List(Pending)): Unit {
+  let at := e.at
+  match Vec::get_mut(&mut e.worlds, at) {
+    Some(r) => { r.material := Cons(NsMaterial { ns: ns, pending: pending }, without_material(r.material, ns)) }
+    None => {}
+  }
+}
+// Material not used by the end of the tick is dropped.
+pub fn drop_material(e: &mut Engine, ns: u64): Unit {
+  let at := e.at
+  match Vec::get_mut(&mut e.worlds, at) { Some(r) => { r.material := without_material(r.material, ns) }, None => {} }
+}
+// The material of every namespace of the world in focus, to put back.
+pub fn realm_material(e: &Engine): List(NsMaterial) {
+  match Vec::get(&e.worlds, e.at) { Some(r) => r.material, None => Nil }
+}
+pub fn set_realm_material(e: &mut Engine, material: List(NsMaterial)): Unit {
+  let at := e.at
+  match Vec::get_mut(&mut e.worlds, at) { Some(r) => { r.material := material }, None => {} }
+}
+// The facts of explicit commits held in the world in focus.
+pub fn held_here(e: &Engine): List(Fact) {
+  match Vec::get(&e.worlds, e.at) { Some(r) => r.held, None => Nil }
+}
+pub fn set_held(e: &mut Engine, held: List(Fact)): Unit {
+  let at := e.at
+  match Vec::get_mut(&mut e.worlds, at) { Some(r) => { r.held := held }, None => {} }
+}
+
+// ---- the versions a run reads ----------------------------------------------------------
+
+// The world of the struct `ty` (its compiled name) as `owner` declared it.
+pub fn declared_world(reads: &List(ReadDef), owner: Text, ty: Text): Option(Text) ! {div} {
+  match reads {
+    Nil => None
+    Cons(d, rest) => if d.name == owner && (ty == d.read.name || Text::ends_with(ty, concat("::", d.read.name))) { Some(d.read.world) } else { declared_world(rest, owner, ty) }
+  }
+}
+
+// The committed version of every world as it is now; a run that starts here
+// reads these with `query_in_world` until it ends.
+pub fn current_versions(e: &Engine): List(Version) ! {div, overflow} {
+  var i := Vec::len(&e.worlds)
+  var out: List(Version) := Nil
+  while i > 0 {
+    i := i - 1
+    match Vec::get(&e.worlds, i) {
+      None => {}
+      Some(r) => match point_now(&r.named) { Some(p) => { out := Cons(Version { world: r.id, point: p }, out) }, None => {} }
+    }
+  }
+  out
+}
+pub fn version_of(xs: &List(Version), id: Text): Option(Point) {
+  match xs { Nil => None, Cons(v, rest) => if v.world == id { Some(v.point) } else { version_of(rest, id) } }
+}
+
+fn version_points(xs: &List(Version), world: Text, tail: List(Point)): List(Point) {
+  match xs { Nil => tail, Cons(v, rest) => { let more := version_points(rest, world, tail); if v.world == world { Cons(v.point, more) } else { more } } }
+}
+fn held_read_points(xs: &List(HeldReads), world: Text, tail: List(Point)): List(Point) {
+  match xs { Nil => tail, Cons(h, rest) => version_points(&h.reads, world, held_read_points(rest, world, tail)) }
+}
+fn request_points(xs: &List(Text × Request), world: Text, tail: List(Point)): List(Point) {
+  match xs {
+    Nil => tail
+    Cons(r, rest) => {
+      let more := request_points(rest, world, tail)
+      match r.snd { SyncAt(source, point, _) => if source == world { Cons(point, more) } else { more }, _ => more }
+    }
+  }
+}
+// Every revision of world `world` something still reads: the run in focus,
+// the parked triggers and the syncs waiting for a boundary. A namespace
+// retires only below them.
+pub fn held_points(e: &Engine, world: Text): List(Point) {
+  version_points(&e.reads, world, held_read_points(&e.kept_reads, world, request_points(&e.requests, world, Nil)))
+}
+
+fn held_at(h: &HeldReads, world: Text, ns: u64, owner: Text): Bool { h.world == world && h.ns == ns && h.owner == owner }
+pub fn held_reads(xs: &List(HeldReads), world: Text, ns: u64, owner: Text): Option(List(Version)) {
+  match xs { Nil => None, Cons(h, rest) => if held_at(&h, world, ns, owner) { Some(h.reads) } else { held_reads(rest, world, ns, owner) } }
+}
+pub fn without_held(xs: List(HeldReads), world: Text, ns: u64, owner: Text): List(HeldReads) {
+  match xs { Nil => Nil, Cons(h, rest) => if held_at(&h, world, ns, owner) { rest } else { Cons(h, without_held(rest, world, ns, owner)) } }
+}
+fn without_held_ns(xs: List(HeldReads), world: Text, ns: u64): List(HeldReads) {
+  match xs { Nil => Nil, Cons(h, rest) => if h.world == world && h.ns == ns { without_held_ns(rest, world, ns) } else { Cons(h, without_held_ns(rest, world, ns)) } }
+}
+fn held_copies(xs: &List(HeldReads), world: Text, source: u64, to: u64): List(HeldReads) {
+  match xs {
+    Nil => Nil
+    Cons(h, rest) => if h.world == world && h.ns == source {
+      Cons(HeldReads { world: world, ns: to, owner: h.owner, reads: h.reads }, held_copies(rest, world, source, to))
+    } else { held_copies(rest, world, source, to) }
+  }
+}
+fn held_retagged(xs: &List(HeldReads), source: Text, target: Text): List(HeldReads) {
+  match xs {
+    Nil => Nil
+    Cons(h, rest) => if h.world == source {
+      Cons(HeldReads { world: target, ns: h.ns, owner: h.owner, reads: h.reads }, held_retagged(rest, source, target))
+    } else { held_retagged(rest, source, target) }
+  }
+}
+
+pub fn is_phase_trigger(ts: &List(TriggerDef), name: Text): Bool {
+  match ts { Nil => false, Cons(t, rest) => t.name == name || is_phase_trigger(rest, name) }
+}
+fn watches(ts: &List(TriggerDef), name: Text, world: Text): Bool {
+  match ts { Nil => false, Cons(t, rest) => (t.name == name && t.subscription.world == world) || watches(rest, name, world) }
+}
+
+// ---- the text of what a run read (tools) ------------------------------------------------
+
+fn word_at(m: &Memory, addr: u64): Option(u64) { read_word(&m, addr) }
+fn data_name(ty: NTy): Text { match ty { NData(name, _) => name, _ => "" } }
+
+mutual {
+  // A value as the report of reads writes it: a constructed value with its
+  // type, a Text unquoted (the reference dumps hold this text).
+  fn row_text(m: &Memory, ts: &Types, ty: NTy, addr: u64): Text ! {div, overflow} {
+    match ty {
+      NUnit => "()"
+      NInt(_) => match word_at(&m, addr) { Some(w) => Text::of_i64(word_int(w)), None => "<runtime value>" }
+      NBool => match word_at(&m, addr) { Some(w) => if w == 0 { "false" } else { "true" }, None => "<runtime value>" }
+      NText => match word_at(&m, addr) {
+        Some(p) => match get_text(&m, p) { Some(t) => t, None => "<runtime value>" }
+        None => "<runtime value>"
+      }
+      NRef(t) => match word_at(&m, addr) { Some(p) => row_text(&m, &ts, t, p), None => "<runtime value>" }
+      NData(owner, _) => match find(&ts, ty) {
+        None => "<runtime value>"
+        Some(d) => match d.variants {
+          Nil => "<runtime value>"
+          vs => match tag(&m, ty, addr) {
+            None => "<runtime value>"
+            Some(n) => match List::nth(&vs, Nat::of_u64(n)) {
+              None => "<runtime value>"
+              Some(v) => Text::join("", [owner, "::", v.name, "(", row_fields(&m, &ts, v.fields, addr), ")"])
+            }
+          }
+        }
+      }
+      _ => "<runtime value>"
+    }
+  }
+  fn row_fields(m: &Memory, ts: &Types, fs: List(Field), base: u64): Text ! {div, overflow} {
+    match fs {
+      Nil => ""
+      Cons(f, rest) => {
+        let value := match payload(&m, base + f.offset, f.storage) { Some(p) => row_text(&m, &ts, f.ty, p), None => "<runtime value>" }
+        let one := concat(match f.label { Some(l) => concat(l, "="), None => "" }, value)
+        match rest { Nil => one, _ => Text::join("", [one, ", ", row_fields(&m, &ts, rest, base)]) }
+      }
+    }
+  }
+}
+
+// The rows, one per line, as parts newest first: joined once by `observe`, so
+// the text of N rows costs N, not N * N.
+fn rows_parts(h: &Heap, ts: &Types, rows: List(Handle), acc: List(Text)): List(Text) ! {div, overflow} {
+  var left := rows
+  var parts := acc
+  var going := true
+  while going {
+    match left {
+      Nil => { going := false }
+      Cons(x, rest) => {
+        parts := Cons("\n", Cons(row_text(&h.mem, &ts, x.ty, x.addr), Cons("  ", parts)))
+        left := rest
+      }
+    }
+  }
+  parts
+}
+
+// Tools see what a system read with `query_across` or `world_inbox`: the
+// rows as text, under the system, the operation and where it ran.
+// Built only while the engine is observing (src/engine.taut `set_observing`).
+fn observe(e: &mut Engine, owner: Text, kind: Text, ns: u64, tick: i64, rows: List(Handle)): Unit ! {div, overflow} {
+  if e.observing {
+    let world := here_id(&e)
+    let head := Text::join("", [owner, " ", kind, if world == "main" { "" } else { concat(" world=", world) }, " slot=", Text::of_u64(ns), " tick=", Text::of_i64(tick), "\n"])
+    let parts := match generation_image(&e.host, e.generation.id) { Some(img) => rows_parts(&e.heap, &img.types, rows, Cons(head, Nil)), None => Cons(head, Nil) }
+    e.observations := Cons(Text::join("", List::reverse(parts)), e.observations)
+  }
+}
+// What `rows.iter()` of a `query_across` gave: the list at `rows`.
+pub fn observe_across(e: &mut Engine, owner: Text, ns: u64, tick: i64, rows: Handle): Unit ! {div, overflow} {
+  if e.observing {
+    let items := match generation_image(&e.host, e.generation.id) {
+      Some(img) => match list_items(&e.heap, &img.types, rows) { Ok(xs) => Some(xs), Err(_) => None }
+      None => None
+    }
+    match items { Some(xs) => observe(&mut e, owner, "query_across", ns, tick, xs), None => {} }
+  }
+}
+// The text of the observations, oldest first.
+pub fn observations_text(e: &Engine): Text ! {div} { Text::join("", List::reverse(e.observations)) }
+
+// ---- `query_in_world`: the host functions of a `WorldRows` -----------------------------------
+
+fn plan_of(xs: &List(RowPlan), row: u64): Option(QueryPlan) {
+  match xs { Nil => None, Cons(x, rest) => if x.row == row { Some(x.plan) } else { plan_of(rest, row) } }
+}
+// `rows.iter()` of a `WorldRows(W, T)`: the rows of the version of the
+// world that the run in focus reads. Its captures are the row type and the ID
+// of the world.
+pub fn world_rows(e: &mut Engine, f: &HostAsk, ask: &Ask): Result(Handle, Text) ! {div, overflow, divzero} {
+  let why := "invalid WorldRows.iter adapter arguments"
+  match f.captures {
+    Cons(row, Cons(named, Nil)) => match #(read_word(&e.heap.mem, row.addr), read_word(&e.heap.mem, named.addr)) {
+      #(Some(number), Some(text)) => match #(plan_of(&e.plans, number), get_text(&e.heap.mem, text)) {
+        #(Some(plan), Some(id)) => match version_of(&e.reads, id) {
+          None => Err(concat("query_in_world has no version of world ", id))
+          Some(point) => match world_index(&e, id) {
+            None => Err(concat("query_in_world cannot open world ", id))
+            Some(i) => world_read(&mut e, i, id, point, &plan, ask)
+          }
+        }
+        _ => Err(why)
+      }
+      _ => Err(why)
+    }
+    _ => Err(why)
+  }
+}
+fn world_read(e: &mut Engine, i: u64, id: Text, point: Point, plan: &QueryPlan, ask: &Ask): Result(Handle, Text) ! {div, overflow, divzero} {
+  match #(generation_image(&e.host, e.generation.id), Vec::get(&e.worlds, i)) {
+    #(Some(img), Some(r)) => match open_view(&r.named, &point) {
+      Err(m) => Err(Text::join("", ["query_in_world cannot open world ", id, ": ", m]))
+      Ok(captured) => {
+        var read := captured
+        view_rows(&mut e.heap, &img.types, &e.generation.map, &r.named, &mut read, &plan, ask.result)
+      }
+    }
+    _ => Err(concat("query_in_world cannot open world ", id))
+  }
+}
+
+// ---- what content asks for ---------------------------------------------------------------
+
+fn labelled(fs: List(Field), label: Text): Option(Field) {
+  match fs { Nil => None, Cons(f, rest) => if f.label == Some(label) { Some(f) } else { labelled(rest, label) } }
+}
+fn label_type(ts: &Types, ty: NTy, label: Text): Option(NTy) ! {div, overflow} {
+  match find(&ts, ty) {
+    None => None
+    Some(d) => match d.variants {
+      Cons(v, Nil) => match labelled(v.fields, label) { Some(f) => Some(f.ty), None => None }
+      _ => None
+    }
+  }
+}
+// `WorldSync(W)` and `WorldSend(W)`: a struct whose one field `world` is an
+// empty list (it carries the type only).
+fn token(h: &mut Heap, ts: &Types, ty: NTy, what: Text): Result(Handle, Text) ! {div, overflow, divzero} {
+  match label_type(&ts, ty, "world") {
+    None => Err(Text::join("", [what, " is missing its compiled result type"]))
+    Some(list) => match list_value(&mut h, &ts, list, Nil) {
+      Err(m) => Err(m)
+      Ok(empty) => construct_labelled(&mut h, &ts, ty, "Mk", [#("world", PValue(empty))])
+    }
+  }
+}
+fn result_token(e: &mut Engine, ask: &Ask, what: Text): Result(Handle, Text) ! {div, overflow, divzero} {
+  match generation_image(&e.host, e.generation.id) {
+    None => Err("no installed code for an operation")
+    Some(img) => token(&mut e.heap, &img.types, ask.result, what)
+  }
+}
+fn request(e: &mut Engine, world: Text, r: Request): Unit ! {div} {
+  e.requests := List::append(e.requests, [#(world, r)])
+}
+
+// `sync_world(W)`: the world in focus takes world `W` when its step ends. A
+// `PhaseDone` trigger of `W` takes the version of `W` that fired it, at its
+// own world's next boundary.
+pub fn ask_sync(e: &mut Engine, owner: Text, w: Text, ask: &Ask): Result(Handle, Text) ! {div, overflow, divzero} {
+  match declared_world(&e.program.reads, owner, w) {
+    None => Err(concat("sync_world takes a world its system or trigger did not declare: ", w))
+    Some(id) => {
+      let fired := if watches(&e.program.triggers, owner, id) { version_of(&e.reads, id) } else { None }
+      let made: Result(Request, Text) := match fired {
+        None => Ok(SyncFrom(id))
+        Some(point) => match world_index(&e, id) {
+          None => Ok(SyncFrom(id))
+          Some(i) => {
+            // The source's parked continuations as they are at the request.
+            let source := match Vec::get(&e.worlds, i) { Some(r) => r.parked, None => parked_empty() }
+            var snapshot := parked_empty()
+            match sync_parked(&mut e.heap, &mut e.pool, &mut e.host, &source, &mut snapshot) { Ok(_) => Ok(SyncAt(id, point, snapshot)), Err(m) => Err(m) }
+          }
+        }
+      }
+      match made {
+        Err(m) => Err(m)
+        Ok(r) => { let here := here_id(&e); request(&mut e, here, r); result_token(&mut e, ask, "sync_world") }
+      }
+    }
+  }
+}
+
+fn unref(ty: NTy): NTy { match ty { NRef(t) => unref(t), _ => ty } }
+
+// `send_to_world(W, T)`: the value is written into the store and waits for
+// the next step of world `W`.
+pub fn ask_send(e: &mut Engine, owner: Text, w: Text, ask: &Ask): Result(Handle, Text) ! {div, overflow, divzero} {
+  match declared_world(&e.program.reads, owner, w) {
+    None => Err(concat("send_to_world sends to a world its system or trigger did not declare: ", w))
+    Some(id) => match ask.args {
+      Nil => Err("send_to_world takes a value and its compiled signature")
+      Cons(value, _) => {
+        let ty := unref(value.ty)
+        var refs := references()
+        let kept := match generation_image(&e.host, e.generation.id) {
+          None => Err("no installed code for an operation")
+          Some(img) => copy_out(&mut e.heap, &mut e.pool, &img.types, ty, value.addr, &mut refs, false)
+        }
+        match kept {
+          Err(m) => Err(concat("send_to_world cannot keep the value: ", m))
+          Ok(base) => { let here := here_id(&e); request(&mut e, id, Sent(Letter { sender: here, ty: ty, base: base })); result_token(&mut e, ask, "send_to_world") }
+        }
+      }
+    }
+  }
+}
+
+fn same_name(x: Text, y: Text): Bool ! {div} {
+  x != "" && y != "" && (Text::ends_with(x, concat("::", y)) || Text::ends_with(y, concat("::", x)))
+}
+fn same_type(a: NTy, b: NTy): Bool ! {div} { n_ty_eq(a, b) || same_name(data_name(a), data_name(b)) }
+fn arrived(xs: &List(Text × Request), world: Text, ty: NTy): List(Handle) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(p, rest) => {
+      let more := arrived(rest, world, ty)
+      match p.snd {
+        Arrived(l) => if p.fst == world && same_type(l.ty, ty) { Cons(Handle { ty: l.ty, addr: l.base + 1 }, more) } else { more }
+        _ => more
+      }
+    }
+  }
+}
+// `world_inbox(T)`: the values of type `T` applied to the world in focus at
+// the boundary that started its current step, in send order.
+pub fn ask_inbox(e: &mut Engine, owner: Text, ns: u64, tick: i64, ask: &Ask): Result(Handle, Text) ! {div, overflow, divzero} {
+  match ask.result {
+    NData(_, Cons(t, Nil)) => {
+      let here := here_id(&e)
+      let got := arrived(&e.requests, here, t)
+      // Tools see what arrived, once read; an empty inbox is not shown.
+      if e.observing { match got { Nil => {}, _ => observe(&mut e, owner, "world_inbox", ns, tick, got) } }
+      match generation_image(&e.host, e.generation.id) {
+        None => Err("no installed code for an operation")
+        Some(img) => list_value(&mut e.heap, &img.types, ask.result, got)
+      }
+    }
+    _ => Err("world_inbox is missing its compiled List type")
+  }
+}
+
+fn registered(ws: &List(WorldPool), id: Text): Bool { match ws { Nil => false, Cons(w, rest) => w.id == id || registered(rest, id) } }
+
+// The world a `WorldDeclaration` argument names.
+fn declared_id(e: &Engine, ask: &Ask, name: Text): Result(Text, Text) ! {div, overflow} {
+  let why := concat(name, " takes a WorldDeclaration")
+  match #(generation_image(&e.host, e.generation.id), ask.args) {
+    #(Some(img), Cons(d, _)) => match field(&e.heap, &img.types, d, "id") {
+      Err(_) => Err(why)
+      Ok(x) => match as_text(&e.heap, x) {
+        Err(_) => Err(why)
+        Ok(target) => if registered(&e.program.registered.worlds, target) { Ok(target) } else { Err(Text::join("", [name, " names world ", target, ", which is not registered"])) }
+      }
+    }
+    _ => Err(why)
+  }
+}
+
+// A `NamespaceTarget` of content in the world in focus: `Primary` is that
+// world's current primary, `Named(id)` one of its own namespaces.
+fn world_target(e: &Engine, x: Handle): Result(u64, Text) ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => Err("no installed code for an operation")
+    Some(img) => match ctor_name(&e.heap, &img.types, x) {
+      Ok("Primary") => Ok(here_primary(&e))
+      Ok("Named") => match field_at(&e.heap, &img.types, x, 0) {
+        Err(_) => Err("invalid namespace target")
+        Ok(part) => match as_text(&e.heap, part) {
+          Err(_) => Err("invalid namespace target")
+          Ok(id) => match namespace_in(&e.program.registered, here_id(&e), id) {
+            Some(ns) => Ok(U64::of_nat(ns.slot))
+            None => Err(Text::join("", ["namespace ", id, " is not a namespace of world ", here_id(&e)]))
+          }
+        }
+      }
+      _ => Err("invalid namespace target")
+    }
+  }
+}
+
+pub(open) enum WorldAsk { AskPause, AskPauseOf, AskResume, AskBranch, AskActive, AskPrimary }
+
+// `pause_world`, `pause_world_of(W)`, `resume_world(W)`, `branch_namespace`,
+// `set_namespace_active` and `set_primary_namespace`: noted, and applied
+// when the step of the world in focus ends.
+pub fn ask_world(e: &mut Engine, what: WorldAsk, ask: &Ask): Result(Handle, Text) ! {div, overflow} {
+  let made: Result(Request, Text) := match what {
+    AskPause => Ok(PauseHere)
+    AskPauseOf => match declared_id(&e, ask, "pause_world_of") { Ok(id) => Ok(PauseOf(id)), Err(m) => Err(m) }
+    AskResume => match declared_id(&e, ask, "resume_world") { Ok(id) => Ok(ResumeOf(id)), Err(m) => Err(m) }
+    AskBranch => match ask.args {
+      Cons(target, Cons(source, _)) => match #(world_target(&e, target), world_target(&e, source)) {
+        #(Ok(t), Ok(s)) => Ok(BranchFrom(t, s))
+        #(Err(m), _) | #(_, Err(m)) => Err(m)
+      }
+      Cons(_, Nil) => Err("branch_namespace takes a source")
+      Nil => Err("invalid arguments of branch_namespace")
+    }
+    AskActive => match ask.args {
+      Cons(target, Cons(on, _)) => match #(world_target(&e, target), as_bool(&e.heap, on)) {
+        #(Ok(t), Ok(b)) => Ok(SetActive(t, b))
+        #(Err(m), _) => Err(m)
+        #(_, Err(_)) => Err("set_namespace_active takes a Bool")
+      }
+      Cons(_, Nil) => Err("set_namespace_active takes a Bool")
+      Nil => Err("invalid arguments of set_namespace_active")
+    }
+    AskPrimary => match ask.args {
+      Cons(target, _) => match world_target(&e, target) { Ok(t) => Ok(MakePrimary(t)), Err(m) => Err(m) }
+      Nil => Err("invalid arguments of set_primary_namespace")
+    }
+  }
+  match made {
+    Err(m) => Err(m)
+    Ok(r) => { let here := here_id(&e); request(&mut e, here, r); Ok(unit_value()) }
+  }
+}
+
+// ---- tickets and letters a step sets aside -----------------------------------------------
+
+// A ticket that is no longer wanted. One from before this step is kept until
+// the step ends, so that a failing step can put it back where it was.
+pub fn set_aside(e: &mut Engine, t: Ticket): Unit ! {div, overflow} {
+  if t.id < e.step_mark { e.spent := Cons(t, e.spent) } else { let freed := release_ticket(&mut e.heap, &mut e.pool, &mut e.host, t) }
+}
+fn set_aside_all(e: &mut Engine, xs: List(Parked)): Unit ! {div, overflow} {
+  match xs { Nil => {}, Cons(p, rest) => { set_aside(&mut e, p.ticket); set_aside_all(&mut e, rest) } }
+}
+fn release_letter(e: &mut Engine, l: Letter): Unit ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => {}
+    Some(img) => { let freed := release(&mut e.heap, &mut e.pool, &img.types, Box(l.ty), l.base) }
+  }
+}
+fn release_letters(e: &mut Engine, xs: List(Letter)): Unit ! {div, overflow} {
+  match xs { Nil => {}, Cons(l, rest) => { release_letter(&mut e, l); release_letters(&mut e, rest) } }
+}
+fn has_letter(xs: &List(Text × Request), base: u64): Bool {
+  match xs {
+    Nil => false
+    Cons(p, rest) => {
+      let here := match p.snd { Sent(l) => l.base == base, Arrived(l) => l.base == base, _ => false }
+      here || has_letter(rest, base)
+    }
+  }
+}
+fn letters_of(xs: &List(Text × Request)): List(Letter) {
+  match xs {
+    Nil => Nil
+    Cons(p, rest) => match p.snd { Sent(l) => Cons(l, letters_of(rest)), Arrived(l) => Cons(l, letters_of(rest)), _ => letters_of(rest) }
+  }
+}
+fn release_unless(e: &mut Engine, xs: List(Letter), kept: &List(Text × Request)): Unit ! {div, overflow} {
+  match xs { Nil => {}, Cons(l, rest) => { if not(has_letter(kept, l.base)) { release_letter(&mut e, l) }; release_unless(&mut e, rest, kept) } }
+}
+// Takes the requests back to `kept`: the letters sent since are freed.
+// `whole`: `kept` is from before the step, so the letters it set aside
+// are alive again as well.
+pub fn restore_requests(e: &mut Engine, kept: List(Text × Request), whole: Bool): Unit ! {div, overflow} {
+  let sent := letters_of(&e.requests)
+  release_unless(&mut e, sent, &kept)
+  if whole { let gone := e.gone; e.gone := Nil; release_unless(&mut e, gone, &kept) }
+  e.requests := kept
+}
+// A step has ended and stays: what it set aside is freed.
+pub fn release_aside(e: &mut Engine): Unit ! {div, overflow} {
+  var rest := e.spent
+  e.spent := Nil
+  var more := true
+  while more {
+    match rest { Nil => { more := false }, Cons(t, tail) => { let freed := release_ticket(&mut e.heap, &mut e.pool, &mut e.host, t); rest := tail } }
+  }
+  let gone := e.gone
+  e.gone := Nil
+  release_letters(&mut e, gone)
+}
+
+// The tick boundary that starts a step of world `id`: what was sent to it is
+// applied; what arrived for the previous step is gone.
+pub fn arrive(e: &mut Engine, id: Text): Unit ! {div} {
+  var rest := e.requests
+  var out: List(Text × Request) := Nil
+  var gone := e.gone
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(p, tail) => {
+        rest := tail
+        if p.fst != id { out := Cons(p, out) } else {
+          match p.snd {
+            Sent(l) => { out := Cons(#(id, Arrived(l)), out) }
+            Arrived(l) => { gone := Cons(l, gone) }
+            other => { out := Cons(#(id, other), out) }
+          }
+        }
+      }
+    }
+  }
+  e.requests := List::reverse(out)
+  e.gone := gone
+}
+
+// ---- applying the requests ---------------------------------------------------------------
+
+fn slots_from(n: u64, count: u64): List(u64) ! {div, overflow} { if n >= count { Nil } else { Cons(n, slots_from(n + 1, count)) } }
+
+// Every namespace of world `ti` takes the revision `point` of world `si` as
+// its state (worlds.md 「sync」): a copy, independent afterwards, sharing
+// every chunk until one side writes it, with the source's tick. Its earlier
+// contents and parked continuations are dropped in all its namespaces; each
+// takes fresh copies of the continuations of `parked` that waited in the
+// source's primary (`[primary]`-placed ones only in its own primary). The
+// pools may differ in size. Active marks and the paused mark stay.
+fn sync_apply(e: &mut Engine, ti: u64, si: u64, target: Text, source: Text, point: Point, parked: &ParkedSet): Result(Unit, Text) ! {div, overflow} {
+  let checked: Result(u64 × u64, Text) := match #(Vec::get(&e.worlds, ti), Vec::get(&e.worlds, si)) {
+    #(Some(t), Some(s)) => match sync_ready(&t.named, &s.named) {
+      Err(m) => Err(m)
+      Ok(_) => Ok(#(store_pool_size(&t.named), store_primary(&t.named)))
+    }
+    _ => Err(Text::join("", ["no registered world ", target, " or ", source]))
+  }
+  match checked {
+    Err(m) => Err(m)
+    Ok(pool) => {
+      let taken := match Vec::get(&e.worlds, si) {
+        None => Err("unknown source world")
+        Some(s) => take_snapshot(&mut e.heap, &mut e.pool, &s.named, &point)
+      }
+      match taken {
+        Err(m) => Err(m)
+        Ok(fork) => {
+          var fresh := parked_empty()
+          let copied := sync_parked_into(&mut e.heap, &mut e.pool, &mut e.host, parked, point_namespace(&point), slots_from(0, pool.fst), pool.snd, &mut fresh)
+          let given: Result(List(Parked), Text) := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, ti)) {
+            #(Some(img), Some(t)) => match copied {
+              Err(m) => { let dropped := drop_snapshot(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, fork); Err(m) }
+              Ok(_) => match give_snapshot(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut t.named, fork) {
+                Err(m) => Err(m)
+                Ok(_) => {
+                  let before := entries(&t.parked)
+                  t.parked := fresh
+                  t.material := Nil
+                  t.held := Nil
+                  Ok(before)
+                }
+              }
+            }
+            _ => Err("no installed code for a sync")
+          }
+          match given {
+            Err(m) => { release_parked(&mut e.heap, &mut e.pool, &mut e.host, &mut fresh); Err(m) }
+            Ok(before) => {
+              set_aside_all(&mut e, before)
+              e.kept_reads := List::append(List::filter((h: &HeldReads) => h.world != target, &e.kept_reads), held_retagged(&e.kept_reads, source, target))
+              Ok(())
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Puts namespace `ns` of world `wi` at the world's tick, the primary's,
+// which every active namespace shares.
+fn align_tick(e: &mut Engine, wi: u64, ns: u64): Result(Unit, Text) ! {div, overflow} {
+  let ticks: Result(i64 × i64, Text) := match Vec::get(&e.worlds, wi) {
+    None => Err("unknown namespace")
+    Some(r) => match #(namespace_tick_of(&e.heap, &r.named, store_primary(&r.named)), namespace_tick_of(&e.heap, &r.named, ns)) {
+      #(Ok(now), Ok(own)) => Ok(#(now, own))
+      _ => Err("unknown namespace")
+    }
+  }
+  match ticks {
+    Err(m) => Err(m)
+    Ok(t) => if t.fst == t.snd { Ok(()) } else {
+      let out := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, wi)) {
+        #(Some(img), Some(r)) => match open_txn(&r.named, ns) {
+          None => Err("unknown namespace")
+          Some(opened) => {
+            var tx := opened
+            set_tick_to(&mut tx, t.fst)
+            // The boxes of the values before go to `e.kept`, as for any commit.
+            commit_txn(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, &mut tx, &mut e.kept)
+          }
+        }
+        _ => Err("unknown namespace")
+      }
+      match out {
+        Err(m) => Err(m)
+        Ok(published) => if published { Ok(()) } else { Err("could not align a namespace with its world's tick") }
+      }
+    }
+  }
+}
+
+fn is_active(e: &Engine, wi: u64, ns: u64): Option(Bool) {
+  match Vec::get(&e.worlds, wi) { None => None, Some(r) => namespace_active(&r.named, ns) }
+}
+fn primary_of(e: &Engine, wi: u64): u64 {
+  match Vec::get(&e.worlds, wi) { Some(r) => store_primary(&r.named), None => 0 }
+}
+
+fn in_target(xs: List(Parked), target: u64, primary: Bool): List(Parked) {
+  match xs {
+    Nil => Nil
+    Cons(p, rest) => Cons(if p.namespace == target { Parked { system: p.system, namespace: target, due: p.due, primary: p.primary && primary, ticket: p.ticket } } else { p }, in_target(rest, target, primary))
+  }
+}
+
+// Branching `target` from `source` in world `wi`: a snapshot of the source's
+// state and of its parked continuations, which the target takes as fresh
+// copies; the target's earlier state and continuations are dropped. The
+// original and the copy resume independently. A copy follows the primary
+// marker only if the target is the primary.
+fn branch_here(e: &mut Engine, wi: u64, world: Text, target: u64, source: u64): Result(Unit, Text) ! {div, overflow} {
+  let branched := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, wi)) {
+    #(Some(img), Some(r)) => match branch_namespace_of(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, target, source) {
+      Ok(_) => Ok(r.parked)
+      Err(_) => Err("cannot branch a namespace from itself or from an unknown one")
+    }
+    _ => Err("cannot branch a namespace from itself or from an unknown one")
+  }
+  match branched {
+    Err(m) => Err(m)
+    Ok(parked) => {
+      var set := parked
+      let before := take_due(&mut set, Some(target), 9223372036854775807)
+      match branch_namespace(&mut e.heap, &mut e.pool, &mut e.host, &mut set, source, target) {
+        Err(m) => Err(m)
+        Ok(_) => {
+          let primary := primary_of(&e, wi) == target
+          match Vec::get_mut(&mut e.worlds, wi) { Some(r) => { r.parked := restored_set(in_target(entries(&set), target, primary)) }, None => {} }
+          set_aside_all(&mut e, before)
+          e.kept_reads := List::append(without_held_ns(e.kept_reads, world, target), held_copies(&e.kept_reads, world, source, target))
+          if is_active(&e, wi, target) == Some(true) { align_tick(&mut e, wi, target) } else { Ok(()) }
+        }
+      }
+    }
+  }
+}
+
+fn active_here(e: &mut Engine, wi: u64, ns: u64, on: Bool): Result(Unit, Text) ! {div, overflow} {
+  if not(on) && ns == primary_of(&e, wi) { Err("the primary namespace cannot be made inactive") } else {
+    let set := match Vec::get_mut(&mut e.worlds, wi) { Some(r) => set_namespace_active(&mut r.named, ns, on), None => Err("unknown namespace") }
+    match set {
+      Err(_) => Err("unknown namespace")
+      Ok(_) => if on { align_tick(&mut e, wi, ns) } else { Ok(()) }
+    }
+  }
+}
+
+fn after_prefix(m: Text, prefix: Text): Text ! {div} {
+  if Text::starts_with(m, prefix) { Text::slice_or_empty(m, Text::len(prefix), Text::len(m)) } else { m }
+}
+
+// Moves the primary marker of world `wi` to `ns` (namespaces.md 「primary の
+// 付け替え」): the continuations of `[primary]`-placed content resume there;
+// nothing is synced or quiesced. `ns` must be active.
+fn primary_here(e: &mut Engine, wi: u64, ns: u64): Result(Unit, Text) ! {div, overflow} {
+  match is_active(&e, wi, ns) {
+    None => Err("unknown namespace")
+    Some(false) => Err("the primary must be an active namespace")
+    Some(true) => {
+      let old := primary_of(&e, wi)
+      var set := match Vec::get(&e.worlds, wi) { Some(r) => r.parked, None => parked_empty() }
+      match switch_primary(&mut set, old, ns) {
+        Err(m) => Err(concat("the new primary already has a parked continuation of ", after_prefix(m, "already waiting: ")))
+        Ok(_) => match Vec::get_mut(&mut e.worlds, wi) {
+          None => Err("unknown namespace")
+          Some(r) => match make_primary(&mut r.named, ns) {
+            Err(_) => Err("unknown namespace")
+            Ok(_) => { r.parked := set; Ok(()) }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Pauses or resumes world `id` now (what content asks with `pause_world_of`
+// and `resume_world`, applied without waiting for a step to end).
+pub fn set_paused(e: &mut Engine, id: Text, paused: Bool): Unit ! {div, overflow} {
+  match world_index(&e, id) {
+    None => {}
+    Some(i) => match Vec::get_mut(&mut e.worlds, i) { Some(r) => { r.paused := paused }, None => {} }
+  }
+}
+
+fn apply_one(e: &mut Engine, wi: u64, world: Text, r: Request): Result(Unit, Text) ! {div, overflow} {
+  match r {
+    SyncFrom(source) => match world_index(&e, source) {
+      None => Err(Text::join("", ["no registered world ", world, " or ", source]))
+      Some(si) => if si == wi { Err("a world cannot sync from itself") } else {
+        let now := match Vec::get(&e.worlds, si) { Some(s) => match point_now(&s.named) { Some(p) => Some(#(p, s.parked)), None => None }, None => None }
+        match now {
+          None => Err(Text::join("", ["no registered world ", world, " or ", source]))
+          Some(found) => sync_apply(&mut e, wi, si, world, source, found.fst, &found.snd)
+        }
+      }
+    }
+    SyncAt(source, point, parked) => {
+      let done := match world_index(&e, source) {
+        None => Err(Text::join("", ["no registered world ", world, " or ", source]))
+        Some(si) => if si == wi { Err("a world cannot sync from itself") } else { sync_apply(&mut e, wi, si, world, source, point, &parked) }
+      }
+      // The copies the request kept have been copied again or are not wanted.
+      set_aside_all(&mut e, entries(&parked))
+      done
+    }
+    BranchFrom(target, source) => branch_here(&mut e, wi, world, target, source)
+    SetActive(ns, on) => active_here(&mut e, wi, ns, on)
+    MakePrimary(ns) => primary_here(&mut e, wi, ns)
+    PauseHere => { set_paused(&mut e, world, true); Ok(()) }
+    PauseOf(target) => { set_paused(&mut e, target, true); Ok(()) }
+    ResumeOf(target) => { set_paused(&mut e, target, false); Ok(()) }
+    // `save(path)` by `owner`: the save of every saved world as it is now,
+    // for the engine process to write.
+    SaveTo(path, owner) => match save_text(&mut e, Some(owner)) {
+      Ok(text) => { request(&mut e, world, Written(path, text)); Ok(()) }
+      Err(m) => Err(m)
+    }
+    _ => Ok(())
+  }
+}
+
+fn failure_prefix(r: &Request): Text {
+  match r { SyncFrom(_) => "sync failed: ", SyncAt(_, _, _) => "sync failed: ", SaveTo(_, _) => "save failed: ", _ => "namespace request failed: " }
+}
+fn apply_each(e: &mut Engine, wi: u64, world: Text, xs: List(Request)): Unit ! {div, overflow} {
+  match xs {
+    Nil => {}
+    Cons(r, rest) => {
+      let prefix := failure_prefix(&r)
+      match apply_one(&mut e, wi, world, r) {
+        Ok(_) => {}
+        Err(m) => { e.diagnostics := List::append(e.diagnostics, [concat(prefix, m)]) }
+      }
+      apply_each(&mut e, wi, world, rest)
+    }
+  }
+}
+
+fn at_boundary(r: &Request): Bool { match r { SyncAt(_, _, _) => true, _ => false } }
+// What a step applies when it ends: syncs, namespace changes and pauses.
+// What was sent waits for the next boundary, and what arrived stays until
+// then.
+// A save made and a load wait for the engine process (src/persist.taut).
+fn at_step_end(r: &Request): Bool { match r { SyncAt(_, _, _) => false, Sent(_) => false, Arrived(_) => false, Written(_, _) => false, LoadFrom(_) => false, _ => true } }
+
+fn requests_of(xs: &List(Text × Request), world: Text, boundary: Bool): List(Request) {
+  match xs {
+    Nil => Nil
+    Cons(p, rest) => {
+      let more := requests_of(rest, world, boundary)
+      if p.fst == world && (if boundary { at_boundary(&p.snd) } else { at_step_end(&p.snd) }) { Cons(p.snd, more) } else { more }
+    }
+  }
+}
+fn requests_left(xs: List(Text × Request), world: Text, boundary: Bool): List(Text × Request) {
+  match xs {
+    Nil => Nil
+    Cons(p, rest) => {
+      let more := requests_left(rest, world, boundary)
+      if p.fst == world && (if boundary { at_boundary(&p.snd) } else { at_step_end(&p.snd) }) { more } else { Cons(p, more) }
+    }
+  }
+}
+// Whether world `world` has a request that a paused step of it applies.
+pub fn has_requests(e: &Engine, world: Text): Bool {
+  match #(requests_of(&e.requests, world, true), requests_of(&e.requests, world, false)) { #(Nil, Nil) => false, _ => true }
+}
+
+// The syncs `PhaseDone` triggers requested for world `wi`, applied at its
+// tick boundary before its step, in request order; the last one wins. A
+// failing one is reported and the world goes on.
+pub fn apply_boundary(e: &mut Engine, wi: u64): Unit ! {div, overflow} {
+  let world := match Vec::get(&e.worlds, wi) { Some(r) => r.id, None => "" }
+  let mine := requests_of(&e.requests, world, true)
+  match mine {
+    Nil => {}
+    _ => { e.requests := requests_left(e.requests, world, true); apply_each(&mut e, wi, world, mine) }
+  }
+}
+// What content of world `wi` requested during its step, applied in request
+// order when the step ends.
+pub fn apply_step_end(e: &mut Engine, wi: u64): Unit ! {div, overflow} {
+  let world := match Vec::get(&e.worlds, wi) { Some(r) => r.id, None => "" }
+  let mine := requests_of(&e.requests, world, false)
+  match mine {
+    Nil => {}
+    _ => { e.requests := requests_left(e.requests, world, false); apply_each(&mut e, wi, world, mine) }
+  }
+}
+
+// ---- what tools and tests ask between two steps ------------------------------------------
+// What content requests with `sync_world`, `branch_namespace`,
+// `set_namespace_active` and `set_primary_namespace`, applied now to a world
+// instead of at the end of its step. What the change sets aside is freed at
+// once: no step is under way that could take it back.
+
+fn named_ns(e: &Engine, world: Text, id: Text): Result(u64, Text) {
+  match namespace_in(&e.program.registered, world, id) { Some(ns) => Ok(U64::of_nat(ns.slot)), None => Err(concat("unknown namespace ", id)) }
+}
+fn applied_now(e: &mut Engine, world: Text, r: Request): Result(Unit, Text) ! {div, overflow} {
+  match world_index(&e, world) {
+    None => Err(concat("no registered world ", world))
+    Some(wi) => {
+      let out := apply_one(&mut e, wi, world, r)
+      release_aside(&mut e)
+      out
+    }
+  }
+}
+// Every namespace of world `target` takes the primary of the latest
+// committed version of world `source` as its state (`sync_apply`).
+pub fn sync_world(e: &mut Engine, target: Text, source: Text): Result(Unit, Text) ! {div, overflow} {
+  match world_index(&e, target) {
+    None => Err(Text::join("", ["no registered world ", target, " or ", source]))
+    Some(_) => applied_now(&mut e, target, SyncFrom(source))
+  }
+}
+pub fn branch_namespace_in(e: &mut Engine, world: Text, target: Text, source: Text): Result(Unit, Text) ! {div, overflow} {
+  match #(named_ns(&e, world, target), named_ns(&e, world, source)) {
+    #(Ok(t), Ok(s)) => applied_now(&mut e, world, BranchFrom(t, s))
+    #(Err(m), _) | #(_, Err(m)) => Err(m)
+  }
+}
+pub fn set_namespace_active_in(e: &mut Engine, world: Text, id: Text, on: Bool): Result(Unit, Text) ! {div, overflow} {
+  match named_ns(&e, world, id) { Ok(ns) => applied_now(&mut e, world, SetActive(ns, on)), Err(m) => Err(m) }
+}
+pub fn set_primary_namespace_in(e: &mut Engine, world: Text, id: Text): Result(Unit, Text) ! {div, overflow} {
+  match named_ns(&e, world, id) { Ok(ns) => applied_now(&mut e, world, MakePrimary(ns)), Err(m) => Err(m) }
+}
+// How many continuations world `world` has parked, in all its namespaces.
+pub fn parked_count(e: &Engine, world: Text): u64 ! {div, overflow} {
+  match world_index(&e, world) {
+    None => 0
+    Some(i) => match Vec::get(&e.worlds, i) { Some(r) => U64::of_nat(List::length(entries(&r.parked))), None => 0 }
+  }
+}

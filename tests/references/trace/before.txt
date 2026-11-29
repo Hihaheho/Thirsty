@@ -1,0 +1,106 @@
+@1.trace 1872
+start before.systems::on_added Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Cons#1 _=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Adds Adds.Mk#0 n=0 $host.signature#0 result=type data Adds types=List.Nil#0
+resume Adds.Mk#0 n=0
+need world_state_set@Adds Adds.Mk#0 n=2
+resume ()
+finished ()
+start before.systems::script
+need world_state_get@Step Step.Mk#0 n=0 $host.signature#0 result=type data Step types=List.Nil#0
+resume Step.Mk#0 n=0
+need query@Ids $host.signature#0 result=type data Rows data Ids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Ids false
+need thirsty::rows_iter type data Ids false
+resume List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=1 _=List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=2 _=List.Nil#0
+need update@Val Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Val.Mk#0 n=10
+resume ()
+need update@Val Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Val.Mk#0 n=20
+resume ()
+need world_state_set@Step Step.Mk#0 n=1
+resume ()
+finished ()
+start before.systems::on_changed api::src::world::Or.Mk#0 left=Option.Some#1 _=Updated.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0 before=List.Cons#1 _=Before.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 value=Val.Mk#0 n=1 _=List.Nil#0 right=Option.None#0
+need world_state_get@Seen Seen.Mk#0 ub=0 rb=0 kinds=0 fired=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 ub=0 rb=0 kinds=0 fired=0
+need world_state_set@Seen Seen.Mk#0 ub=1 rb=-1 kinds=1 fired=1
+resume ()
+finished ()
+
+@2.trace 1709
+start before.systems::script
+need world_state_get@Step Step.Mk#0 n=0 $host.signature#0 result=type data Step types=List.Nil#0
+resume Step.Mk#0 n=1
+need query@Ids $host.signature#0 result=type data Rows data Ids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Ids false
+need thirsty::rows_iter type data Ids false
+resume List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=1 _=List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=2 _=List.Nil#0
+need remove@Val Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0
+resume ()
+need update@Val Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Val.Mk#0 n=30
+resume ()
+need world_state_set@Step Step.Mk#0 n=2
+resume ()
+finished ()
+start before.systems::on_changed api::src::world::Or.Mk#0 left=Option.Some#1 _=Updated.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0 before=List.Cons#1 _=Before.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 value=Val.Mk#0 n=2 _=List.Nil#0 right=Option.Some#1 _=Removed.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0 before=List.Cons#1 _=Before.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 value=Val.Mk#0 n=20 _=List.Nil#0
+need world_state_get@Seen Seen.Mk#0 ub=0 rb=0 kinds=0 fired=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 ub=1 rb=-1 kinds=1 fired=1
+need world_state_set@Seen Seen.Mk#0 ub=2 rb=20 kinds=3 fired=2
+resume ()
+finished ()
+
+@3.trace 1343
+start before.systems::script
+need world_state_get@Step Step.Mk#0 n=0 $host.signature#0 result=type data Step types=List.Nil#0
+resume Step.Mk#0 n=2
+need query@Ids $host.signature#0 result=type data Rows data Ids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Ids false
+need thirsty::rows_iter type data Ids false
+resume List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=1 _=List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=2 _=List.Nil#0
+need despawn Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0
+resume ()
+need world_state_set@Step Step.Mk#0 n=3
+resume ()
+finished ()
+start before.systems::on_changed api::src::world::Or.Mk#0 left=Option.None#0 right=Option.Some#1 _=Removed.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0 before=List.Cons#1 _=Before.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 value=Val.Mk#0 n=30 _=List.Nil#0
+need world_state_get@Seen Seen.Mk#0 ub=0 rb=0 kinds=0 fired=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 ub=2 rb=20 kinds=3 fired=2
+need world_state_set@Seen Seen.Mk#0 ub=-1 rb=30 kinds=2 fired=3
+resume ()
+finished ()
+
+@4.trace 535
+start before.systems::script
+need world_state_get@Step Step.Mk#0 n=0 $host.signature#0 result=type data Step types=List.Nil#0
+resume Step.Mk#0 n=3
+need query@Ids $host.signature#0 result=type data Rows data Ids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Ids false
+need thirsty::rows_iter type data Ids false
+resume List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=1 _=List.Nil#0
+need world_state_set@Step Step.Mk#0 n=4
+resume ()
+finished ()
+
+@5.trace 535
+start before.systems::script
+need world_state_get@Step Step.Mk#0 n=0 $host.signature#0 result=type data Step types=List.Nil#0
+resume Step.Mk#0 n=4
+need query@Ids $host.signature#0 result=type data Rows data Ids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Ids false
+need thirsty::rows_iter type data Ids false
+resume List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=1 _=List.Nil#0
+need world_state_set@Step Step.Mk#0 n=5
+resume ()
+finished ()
+
+@6.trace 535
+start before.systems::script
+need world_state_get@Step Step.Mk#0 n=0 $host.signature#0 result=type data Step types=List.Nil#0
+resume Step.Mk#0 n=5
+need query@Ids $host.signature#0 result=type data Rows data Ids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Ids false
+need thirsty::rows_iter type data Ids false
+resume List.Cons#1 _=Ids.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 id=Id.Mk#0 n=1 _=List.Nil#0
+need world_state_set@Step Step.Mk#0 n=6
+resume ()
+finished ()
+

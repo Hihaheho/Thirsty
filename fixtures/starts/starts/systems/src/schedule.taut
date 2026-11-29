@@ -1,0 +1,15 @@
+// One phase, Grow: tend, grow, linger, clock, idle in that order.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("starts.systems::primary::Grow")],
+    systems: [
+      SystemPlacement { phase: phase("starts.systems::primary::Grow"), body: system("starts.systems::tend") },
+      SystemPlacement { phase: phase("starts.systems::primary::Grow"), body: system("starts.systems::grow") },
+      SystemPlacement { phase: phase("starts.systems::primary::Grow"), body: system("starts.systems::linger") },
+      SystemPlacement { phase: phase("starts.systems::primary::Grow"), body: system("starts.systems::clock") },
+      SystemPlacement { phase: phase("starts.systems::primary::Grow"), body: system("starts.systems::idle") }
+    ],
+  }
+}

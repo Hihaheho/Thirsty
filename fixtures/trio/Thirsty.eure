@@ -1,0 +1,12 @@
+// Fixture for cases/worlds.taut: main has one namespace; the world
+// trio::ahead has three, trio::one (primary), trio::two and trio::three, and
+// its content makes the last two active once a sync has brought the marker.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: trio.systems::primary::Tick
+
+@ content
+mods = ["trio"]

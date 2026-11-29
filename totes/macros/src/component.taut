@@ -1,0 +1,141 @@
+import std::builtin::macro
+import std::base
+import std::text_ops
+import api::entity_spec { Component, ComponentType, InitValue, init_bool, init_float, init_int, init_text, init_unstored }
+import "common.taut" { AttrSpec, local_ident, parse_component_attr }
+import "system.taut" { last_segment }
+
+// `@component!("feature::position") => instance Component` on a struct or an
+// enum. The data declaration stays; the macro writes `Component(Position)`
+// (`api::entity_spec`): `registered()` is the ID and type name, which the
+// engine reads from the instance's export, and `stored(value)` is the value
+// as the engine stores it. An entity or template declares the component with
+// `init(Position { x: 1, y: 2 })`.
+//
+// A field of type `i64`, `Bool`, `Float` or `Text` is stored as it is. A
+// component with a field of another type (an `Entity`, a list) can be inserted
+// by systems, but declaring it in an entity is rejected (`init_unstored`).
+
+fn helper(name: Text): SynExpr { ExVar(Syn::global(name)) }
+
+fn call(name: Text, args: List(SynExpr), at: SynSpan): SynExpr { ExApp(helper(name), args, at) }
+
+fn list_of(xs: List(SynExpr), at: SynSpan): SynExpr {
+  match xs {
+    Nil => helper("Nil")
+    Cons(x, rest) => call("Cons", [x, list_of(rest, at)], at)
+  }
+}
+
+fn type_name(t: SynExpr): Text ! {div} {
+  match t {
+    ExVar(id) => last_segment(id.name, 0, 0)
+    _ => ""
+  }
+}
+
+// One field of the stored value, read with `read`.
+fn stored_field(name: Text, ty: SynExpr, read: SynExpr, at: SynSpan): SynExpr ! {div} {
+  let t := type_name(ty)
+  let label := ExText(name, at)
+  if t == "i64" { call("init_int", [label, read], at) } else if t == "Bool" { call("init_bool", [label, read], at) } else if t == "Float" { call("init_float", [label, read], at) } else if t == "Text" { call("init_text", [label, read], at) } else {
+    call("init_unstored", [label, ExText(Text::join("", ["field ", name, " is not an i64, Bool, Float or Text: an entity cannot declare it"]), at)], at)
+  }
+}
+
+fn record_fields(fs: List(Option(SynIdent) × SynExpr), value: SynIdent, at: SynSpan): List(SynExpr) ! {div} {
+  match fs {
+    Nil => Nil
+    Cons(#(Some(n), ty), rest) => Cons(stored_field(n.name, ty, ExField(ExVar(value), n.name, at), at), record_fields(rest, value, at))
+    Cons(#(None, _), rest) => Cons(call("init_unstored", [ExText("_", at), ExText("a positional field: an entity cannot declare it", at)], at), record_fields(rest, value, at))
+  }
+}
+
+fn stored_value(variant: Option(Text), fields: List(SynExpr), at: SynSpan): SynExpr {
+  let v := match variant { None => helper("None"), Some(name) => call("Some", [ExText(name, at)], at) }
+  ExRecord(Syn::global("InitValue"), [#(v, "variant"), #(list_of(fields, at), "fields")], at)
+}
+
+// A constructor's fields bound by name for the arm of an enum.
+fn arm_bindings(fs: List(Option(SynIdent) × SynExpr), at: SynSpan): List(SynPattern × Text) {
+  match fs {
+    Nil => Nil
+    Cons(#(Some(n), _), rest) => Cons(#(PtBind(local_ident(concat("field_", n.name), at), None), n.name), arm_bindings(rest, at))
+    Cons(#(None, _), rest) => arm_bindings(rest, at)
+  }
+}
+
+fn arm_fields(fs: List(Option(SynIdent) × SynExpr), at: SynSpan): List(SynExpr) ! {div} {
+  match fs {
+    Nil => Nil
+    Cons(#(Some(n), ty), rest) => Cons(stored_field(n.name, ty, ExVar(local_ident(concat("field_", n.name), at)), at), arm_fields(rest, at))
+    Cons(#(None, _), rest) => Cons(call("init_unstored", [ExText("_", at), ExText("a positional field: an entity cannot declare it", at)], at), arm_fields(rest, at))
+  }
+}
+
+fn positional(fs: List(Option(SynIdent) × SynExpr)): List(SynPattern) {
+  match fs { Nil => Nil, Cons(_, rest) => Cons(PtWild, positional(rest)) }
+}
+
+fn has_names(fs: List(Option(SynIdent) × SynExpr)): Bool {
+  match fs { Cons(#(Some(_), _), _) => true, _ => false }
+}
+
+fn enum_arms(model: SynIdent, ctors: List(SynCtor), at: SynSpan): List(SynArm) ! {div} {
+  match ctors {
+    Nil => Nil
+    Cons(c, rest) => {
+      let name := Syn::decl_name(model, Text::join("", [model.name, "::", c.name.name]))
+      let pattern := match c.fields {
+        Nil => PtCtor(name, Nil)
+        fs => if has_names(fs) { PtRecord(name, arm_bindings(fs, at)) } else { PtCtor(name, positional(fs)) }
+      }
+      Cons(SynArm { pattern: pattern, guard: None, goal: None, body: stored_value(Some(c.name.name), arm_fields(c.fields, at), at) }, enum_arms(model, rest, at))
+    }
+  }
+}
+
+fn qualified(t: Text, i: u64): Bool ! {div} {
+  let next := handle { i + 1 } with { overflow() => i }
+  if next >= Text::len(t) { false } else {
+    match #(Text::byte(t, i), Text::byte(t, next)) {
+      #(Some(58), Some(58)) => i > 0 && handle { next + 1 } with { overflow() => next } < Text::len(t)
+      _ => qualified(t, next)
+    }
+  }
+}
+
+fn declared(d: SynData, id: Text, is_enum: Bool): List(SynStmt) ! {macro_error, div} {
+  let model := d.name
+  let at := d.span
+  if not(qualified(id, 0)) { Syn::error(at, "write the component ID as \"feature::name\"") } else {
+    let value := local_ident("value", at)
+    let body := if is_enum {
+      ExMatch(ExVar(value), None, enum_arms(model, d.ctors, at), None, None, at)
+    } else {
+      match d.ctors {
+        Cons(c, _) => stored_value(None, record_fields(c.fields, value, at), at)
+        Nil => stored_value(None, Nil, at)
+      }
+    }
+    let registered := Syn::ident_like(model, "registered")
+    let stored := Syn::ident_like(model, "stored")
+    let id_text := ExText(id, at)
+    let name_text := ExText(model.name, at)
+    quote stmts {
+      instance Component($model) {
+        fn $registered(): ComponentType { ComponentType { id: $id_text, type_name: $name_text } }
+        fn $stored($value: $model): InitValue { $body }
+      }
+    }
+  }
+}
+
+pub macro fn component(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  let spec := parse_component_attr(e)
+  match s {
+    StStruct(d) => declared(d, spec.name, false)
+    StEnum(d) => declared(d, spec.name, true)
+    other => Syn::error(Syn::call_span(), "component! goes on a struct or an enum")
+  }
+}

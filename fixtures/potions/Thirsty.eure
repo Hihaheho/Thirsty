@@ -1,0 +1,14 @@
+// Fixture for cases/potions.taut: action effects declared with @effect!,
+// performed by systems and handled by the engine. `arena` has two heroes and
+// the effect `strike`; `flask` is a second MOD whose system `drink` performs
+// the effect `heal` in a phase before the attack. The case boots the fixture
+// with and without `flask` and compares what happened and in which order.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: arena.systems::primary::Attack
+
+@ content
+mods = ["arena", "flask"]

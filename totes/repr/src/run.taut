@@ -1,0 +1,63 @@
+import "fuel.taut" { current, install }
+import std::base
+import "isa.taut" { Image, Body, Argument, Slot }
+import "interpreter.taut" { execute, Halt }
+import "pages.taut" { Heap, heap, allocate, mark, rewind }
+import "inspect.taut" { display }
+import "view.taut" { Handle }
+import "build.taut" { Part, arguments, scalar }
+
+// One function of an image run to its end in a heap of its own, for tests
+// and measurements: scalar arguments in, the returned value as its text out
+// (inspect.taut `display`: `42`, `true`, `"text"`, `()`, a constructed value
+// as `Type.Constructor#position field=value …`).
+pub(open) enum ResultValue { Returned(Text), Failed(Text), Trap(Text), ExceededRun }
+pub(open) struct Stats { value: ResultValue, ops: u64, pages: u64 }
+
+// The arguments of a function as handles in the run area, each a scalar of
+// its parameter's type (or a value built before, `PValue`).
+fn inputs(h: &mut Heap, img: &Image, ps: List(Slot), xs: List(Part)): Result(List(Handle), Text) ! {div, overflow, divzero} {
+  match #(ps, xs) {
+    #(Nil, Nil) => Ok(Nil)
+    #(Nil, Cons(_, _)) => Err("too many arguments")
+    #(Cons(_, _), Nil) => Err("too few arguments")
+    #(Cons(p, rest), Cons(v, more)) => match scalar(&mut h, &img.types, p.ty, v) {
+      Err(_) => Err("argument type")
+      Ok(x) => match inputs(&mut h, &img, rest, more) { Ok(tail) => Ok(Cons(x, tail)), Err(e) => Err(e) }
+    }
+  }
+}
+
+pub fn evaluate(img: &Image, id: u64, xs: List(Part), back: i64): Stats ! {div, overflow, divzero} {
+  var h := heap(false)
+  evaluate_in(&mut h, &img, id, xs, back)
+}
+
+pub fn evaluate_in(h: &mut Heap, img: &Image, id: u64, xs: List(Part), back: i64): Stats ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let outer_fuel := current(&h.mem)
+  let result := match Vec::get(&img.bodies, id) {
+    None => Stats { value: Failed("missing function"), ops: 0, pages: 0 }
+    Some(b) => match inputs(&mut h, &img, b.params, xs) {
+      Err(e) => Stats { value: Failed(e), ops: 0, pages: 0 }
+      Ok(handles) => match arguments(&mut h, &img.types, b.params, handles) {
+        Err(e) => Stats { value: Failed(e), ops: 0, pages: 0 }
+        Ok(args) => {
+          let dst := allocate(&mut h, b.result.width)
+          let r := execute(&mut h, &img, id, args, 0, dst, back)
+          let v := match r.halt {
+            OutOfFuel => ExceededRun
+            Trapped(e) => Trap(e)
+            Performed(_) => Failed("unhandled operation")
+            Stuck(e) => Failed(e)
+            Value(addr) => match display(&h.mem, &img.types, b.result.ty, addr) { Some(t) => Returned(t), None => Failed("return value") }
+          }
+          Stats { value: v, ops: r.ops, pages: h.peak }
+        }
+      }
+    }
+  }
+  rewind(&mut h, checkpoint)
+  match outer_fuel { Some(saved) => { let restored := install(&mut h.mem, saved) }, None => {} }
+  result
+}

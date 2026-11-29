@@ -1,0 +1,179 @@
+// Same-world triggers (declarations.md 「trigger」). Main has two things, k 1
+// and 2, each with a Base whose `n` is the tick (`clock` counts it up last).
+// Every trigger appends its digit to the WorldState Log, so the log shows
+// which triggers fired and in what order. By tick:
+// - 0: `first` adds A to thing 1 (on_a: 1); `second` adds B to thing 1
+//   (on_ab: 2, on_together: 3, once, at second's end); `third` adds B to
+//   thing 2 (on_ab does not fire again: its A was consumed).
+// - 1: `first` adds P to thing 1: chain_a (4) adds Q, which fires chain_b (5)
+//   and chain_c (7); chain_b adds R, which fires chain_d (6) before chain_c.
+// - 2: `first` adds Loop to thing 1 (no trigger listens to that).
+// - 3: `first` updates Loop and sets Marker; looper updates Loop on every
+//   update, so the chain exceeds its budget: first's changes, Marker
+//   included, are dropped and reported.
+// - 4: `first` updates A (on_updated_a: 9), then removes it (on_removed_a: 8).
+// - 5: `first` adds A to thing 2 (on_a: 1); `third` removes B from thing 2.
+// - 6: `third` adds B to thing 2 again: on_ab does not fire, since the A of
+//   tick 5 was dropped at the end of that tick.
+import macros::system { system }
+import macros::trigger { trigger }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Added, Removed, Updated, And, query, insert, update, remove, world_state_get, world_state_set, System }
+
+@component!("events::base") => instance Component
+pub(open) struct Base { k: i64, n: i64 }
+@component!("events::a") => instance Component
+pub(open) struct A { n: i64 }
+@component!("events::b") => instance Component
+pub(open) struct B { n: i64 }
+@component!("events::p") => instance Component
+pub(open) struct P { n: i64 }
+@component!("events::q") => instance Component
+pub(open) struct Q { n: i64 }
+@component!("events::r") => instance Component
+pub(open) struct R { n: i64 }
+@component!("events::looping") => instance Component
+pub(open) struct Looping { n: i64 }
+
+
+@entity!("events::thing1") => fn thing1::registration
+pub fn thing1(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Base { k: 1, n: 0 })] }, update: KeepDirty }
+}
+@entity!("events::thing2") => fn thing2::registration
+pub fn thing2(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Base { k: 2, n: 0 })] }, update: KeepDirty }
+}
+
+pub(open) struct Things { entity: Entity, base: &Base }
+pub(open) struct Log { digits: i64 }
+pub(open) struct Marker { n: i64 }
+
+fn log(d: i64): Unit ! {world_state_get(Log), world_state_set(Log), overflow} {
+  let l := perform world_state_get(Log { digits: 0 })
+  perform world_state_set(Log { digits: l.digits * 10 + d })
+}
+
+fn first_each(xs: List(Things)): Unit ! {insert(A), insert(P), insert(Looping), update(A), update(Looping), remove(A), world_state_set(Marker), System} {
+  match xs {
+    Nil => #()
+    Cons(t, rest) => {
+      let n := t.base.n
+      if t.base.k == 1 {
+        if n == 0 { perform insert(t.entity, A { n: 0 }) }
+        if n == 1 { perform insert(t.entity, P { n: 0 }) }
+        if n == 2 { perform insert(t.entity, Looping { n: 0 }) }
+        if n == 3 {
+          perform update(t.entity, Looping { n: 1 })
+          perform world_state_set(Marker { n: 1 })
+        }
+        if n == 4 {
+          perform update(t.entity, A { n: 1 })
+          perform remove(<T: A>, t.entity)
+        }
+      } else {
+        if n == 5 { perform insert(t.entity, A { n: 0 }) }
+      }
+      first_each(rest)
+    }
+  }
+}
+
+@system!("first") => fn first::system
+pub fn first(): Unit ! {query(Things), insert(A), insert(P), insert(Looping), update(A), update(Looping), remove(A), world_state_set(Marker), System} {
+  first_each(perform query(<T: Things>).iter())
+}
+
+fn second_each(xs: List(Things)): Unit ! {insert(B), System} {
+  match xs {
+    Nil => #()
+    Cons(t, rest) => {
+      if t.base.k == 1 && t.base.n == 0 { perform insert(t.entity, B { n: 0 }) }
+      second_each(rest)
+    }
+  }
+}
+
+@system!("second") => fn second::system
+pub fn second(): Unit ! {query(Things), insert(B), System} {
+  second_each(perform query(<T: Things>).iter())
+}
+
+fn third_each(xs: List(Things)): Unit ! {insert(B), remove(B), System} {
+  match xs {
+    Nil => #()
+    Cons(t, rest) => {
+      if t.base.k == 2 {
+        if t.base.n == 0 || t.base.n == 6 { perform insert(t.entity, B { n: 0 }) }
+        if t.base.n == 5 { perform remove(<T: B>, t.entity) }
+      }
+      third_each(rest)
+    }
+  }
+}
+
+@system!("third") => fn third::system
+pub fn third(): Unit ! {query(Things), insert(B), remove(B), System} {
+  third_each(perform query(<T: Things>).iter())
+}
+
+fn clock_each(xs: List(Things)): Unit ! {update(Base), System} {
+  match xs {
+    Nil => #()
+    Cons(t, rest) => {
+      perform update(t.entity, Base { k: t.base.k, n: t.base.n + 1 })
+      clock_each(rest)
+    }
+  }
+}
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {query(Things), update(Base), System} {
+  clock_each(perform query(<T: Things>).iter())
+}
+
+@trigger!("on_a") => fn on_a::trigger
+pub fn on_a(trigger: Added(A)): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(1) }
+
+@trigger!("on_ab") => fn on_ab::trigger
+pub fn on_ab(trigger: And(Added(A), Added(B))): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(2) }
+
+@trigger!("on_together") => fn on_together::trigger
+pub fn on_together(trigger: Added(A × B)): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(3) }
+
+fn each_entity(xs: List(Entity), f: (Entity) -> Unit ! {insert(Q), insert(R), System}): Unit ! {insert(Q), insert(R), System} {
+  match xs { Nil => #(), Cons(e, rest) => { f(e); each_entity(rest, f) } }
+}
+
+@trigger!("chain_a") => fn chain_a::trigger
+pub fn chain_a(trigger: Added(P)): Unit ! {insert(Q), insert(R), world_state_get(Log), world_state_set(Log), System} {
+  log(4)
+  each_entity(trigger.entities, (e: Entity) => perform insert(e, Q { n: 0 }))
+}
+
+@trigger!("chain_b") => fn chain_b::trigger
+pub fn chain_b(trigger: Added(Q)): Unit ! {insert(Q), insert(R), world_state_get(Log), world_state_set(Log), System} {
+  log(5)
+  each_entity(trigger.entities, (e: Entity) => perform insert(e, R { n: 0 }))
+}
+
+@trigger!("chain_c") => fn chain_c::trigger
+pub fn chain_c(trigger: Added(Q)): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(7) }
+
+@trigger!("chain_d") => fn chain_d::trigger
+pub fn chain_d(trigger: Added(R)): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(6) }
+
+fn loop_each(xs: List(Entity)): Unit ! {update(Looping), System} {
+  match xs { Nil => #(), Cons(e, rest) => { perform update(e, Looping { n: 2 }); loop_each(rest) } }
+}
+
+@trigger!("looper") => fn looper::trigger
+pub fn looper(trigger: Updated(Looping)): Unit ! {update(Looping), System} { loop_each(trigger.entities) }
+
+@trigger!("on_updated_a") => fn on_updated_a::trigger
+pub fn on_updated_a(trigger: Updated(A)): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(9) }
+
+@trigger!("on_removed_a") => fn on_removed_a::trigger
+pub fn on_removed_a(trigger: Removed(A)): Unit ! {world_state_get(Log), world_state_set(Log), overflow} { log(8) }

@@ -1,0 +1,25 @@
+@0.dump 50
+namespace main::main slot=0 tick=0 primary active
+
+@0.schedule 150
+node 0 dice.rolls::roll order=0
+node 4 dice.rolls::tick order=4
+phase 0 dice.rolls::primary::Tick par[0:-/- 4:-/- ]-/-
+members 0: 0,4
+batch 0
+batch 4
+
+@0.rules 114
+rule dice.rolls::roll everywhere local=0 across=0 cells=
+rule dice.rolls::tick everywhere local=0 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

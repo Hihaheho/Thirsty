@@ -1,0 +1,33 @@
+@0.dump 253
+namespace main::main slot=0 tick=0 primary active
+  arena::wounded id=0
+    arena::health v1 {current=6, maximum=10}
+    arena::hero v1 {name="wounded"}
+  arena::whole id=1
+    arena::health v1 {current=10, maximum=10}
+    arena::hero v1 {name="whole"}
+
+@0.schedule 227
+node 5 arena.systems::attack order=5
+node 11 flask.systems::drink order=11
+phase 0 arena.systems::primary::Drink par[11:-/- ]-/-
+phase 1 arena.systems::primary::Attack par[5:-/- ]-/-
+members 0: 11
+members 1: 5
+batch 11
+batch 5
+
+@0.rules 113
+rule arena.systems::attack query local=2 across=0 cells=
+rule flask.systems::drink query local=2 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

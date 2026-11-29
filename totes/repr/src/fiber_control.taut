@@ -1,0 +1,228 @@
+// Capture the control graph by identity: handlers can share their outer
+// scope, a delimiter can refer to itself, and suspended returns point back
+// into older handler arms. Its edges on disk are local graph numbers.
+import std::base
+import api::codec { Tok }
+import "pages.taut" { Heap, allocate }
+import "pool.taut" { Pool, take }
+import "memory.taut" { read_word, write_word }
+import "interpreter.taut" { ControlRoots, Cursor }
+import "isa.taut" { Image, Opcode, number }
+
+pub struct ParkedControl { roots: ControlRoots, head: u64 }
+pub fn empty_control(): ParkedControl {
+  ParkedControl { roots: ControlRoots { handlers: 0, scope: 0, returns: 0 }, head: 0 }
+}
+fn word(h: &Heap, p: u64): u64 { match read_word(&h.mem, p) { Some(n) => n, None => 0 } }
+fn put(h: &mut Heap, p: u64, n: u64): Unit { let wrote := write_word(&mut h.mem, p, n) }
+pub fn address(xs: List(u64 × u64), key: u64): Option(u64) {
+  if key == 0 { Some(0) } else {
+    match xs { Nil => None, Cons(pair, rest) => if pair.fst == key { Some(pair.snd) } else { address(rest, key) } }
+  }
+}
+pub fn frame_name(names: &mut List(u64 × u64), at: u64): u64 ! {div, overflow} {
+  match address(names, at) {
+    Some(n) => n
+    None => { let n := U64::of_nat(List::length(names)) + 1; *names := Cons(#(at, n), names); n }
+  }
+}
+
+struct Visit { addr: u64, kind: u64 }
+pub struct Work { numbers: List(u64 × u64), queue: Vec(Visit), visited: u64 }
+pub fn work(): Work { Work { numbers: Nil, queue: Vec::new(), visited: 0 } }
+pub fn refer_handler(w: &mut Work, addr: u64): u64 ! {overflow} { refer(&mut w, addr, 1) }
+fn refer(w: &mut Work, addr: u64, kind: u64): u64 ! {overflow} {
+  match address(w.numbers, addr) {
+    Some(id) => id
+    None => {
+      let next := Vec::len(&w.queue) + 1
+      w.numbers := Cons(#(addr, next), w.numbers)
+      Vec::push(&mut w.queue, Visit { addr: addr, kind: kind })
+      next
+    }
+  }
+}
+
+// All node records have eight payload fields. Handler: outer, scope, table,
+// frame identity, body, suspended perform, arm index, delimiter. Context:
+// handlers, scope, returns, independent depth, spent. Return: delimiter and
+// suspended caller. Frame chains of contexts are captured by the caller.
+fn record(h: &mut Heap, p: &mut Pool, graph: &mut ParkedControl, id: u64, kind: u64): u64 ! {div, overflow} {
+  let row := take(&mut h, &mut p, 11)
+  put(&mut h, row, graph.head)
+  put(&mut h, row + 1, id)
+  put(&mut h, row + 2, kind)
+  graph.head := row
+  row + 3
+}
+pub(open) struct Pending { id: u64, cursor: Cursor }
+
+pub fn begin_control(w: &mut Work, graph: &mut ParkedControl, roots: ControlRoots): Unit ! {overflow} {
+  let active := refer(&mut w, roots.handlers, 1)
+  let scope := refer(&mut w, roots.scope, 1)
+  let returns := refer(&mut w, roots.returns, 4)
+  graph.roots := ControlRoots { handlers: active, scope: scope, returns: returns }
+}
+pub fn capture_more(h: &mut Heap, p: &mut Pool, w: &mut Work, graph: &mut ParkedControl, names: &mut List(u64 × u64)): List(Pending) ! {div, overflow} {
+  var contexts: List(Pending) := Nil
+  var i := w.visited + 0
+  while i < Vec::len(&w.queue) {
+    let next: Option(Visit) := match Vec::get(&w.queue, i) { Some(v) => Some(v), None => None }
+    match next {
+      None => {}
+      Some(v) => {
+        let old := v.addr
+        let out := record(&mut h, &mut p, &mut graph, i + 1, v.kind)
+        if v.kind == 1 {
+          let outer := refer(&mut w, word(&h, old), 1)
+          let scope := refer(&mut w, word(&h, old + 1), 1)
+          let owner := frame_name(&mut names, word(&h, old + 3))
+          let context := refer(&mut w, word(&h, old + 5), 2)
+          let delimiter := refer(&mut w, word(&h, old + 7), 1)
+          put(&mut h, out, outer); put(&mut h, out + 1, scope)
+          put(&mut h, out + 2, word(&h, old + 2)); put(&mut h, out + 3, owner)
+          put(&mut h, out + 4, word(&h, old + 4)); put(&mut h, out + 5, context)
+          put(&mut h, out + 6, word(&h, old + 6)); put(&mut h, out + 7, delimiter)
+        } else if v.kind == 4 {
+          let delimiter := refer(&mut w, word(&h, old), 1)
+          let caller := refer(&mut w, word(&h, old + 1), 3)
+          put(&mut h, out, delimiter); put(&mut h, out + 1, caller)
+        } else {
+          let active := refer(&mut w, word(&h, old + 3), 1)
+          let scope := refer(&mut w, word(&h, old + 4), 1)
+          let returns := refer(&mut w, word(&h, old + 5), 4)
+          let independent := word(&h, old + 6)
+          let c := Cursor { frame: word(&h, old), body: word(&h, old + 1), pc: word(&h, old + 2) - 4, independent: independent, ops: 0 }
+          contexts := Cons(Pending { id: i + 1, cursor: c }, contexts)
+          put(&mut h, out, active); put(&mut h, out + 1, scope); put(&mut h, out + 2, returns)
+          put(&mut h, out + 3, independent); put(&mut h, out + 4, word(&h, old + 8))
+        }
+      }
+    }
+    i := i + 1
+  }
+  w.visited := i
+  contexts
+}
+
+fn n(x: u64): Tok { TN(Nat::of_u64(x)) }
+pub fn encode_control(h: &Heap, chain: &ParkedControl, acc: &mut List(Tok)): Unit ! {div, overflow} {
+  *acc := Cons(n(chain.roots.returns), Cons(n(chain.roots.scope), Cons(n(chain.roots.handlers), acc)))
+  var row := chain.head
+  while row != 0 {
+    *acc := Cons(TK("control"), acc)
+    var i: u64 := 1
+    while i <= 10 { *acc := Cons(n(word(&h, row + i)), acc); i := i + 1 }
+    row := word(&h, row)
+  }
+}
+pub fn decode_control(h: &mut Heap, p: &mut Pool, xs: List(Tok)): Option(ParkedControl × List(Tok)) ! {div, overflow} {
+  match xs {
+    Cons(TN(active), Cons(TN(scope), Cons(TN(returns), tail))) => {
+      var out := ParkedControl { roots: ControlRoots { handlers: U64::of_nat(active), scope: U64::of_nat(scope), returns: U64::of_nat(returns) }, head: 0 }
+      var rest := tail
+      var more := true
+      var ok := true
+      while more && ok {
+        match rest {
+          Cons(TK("control"), Cons(TN(id), Cons(TN(kind), data))) => {
+            ok := id != 0 && kind >= 1 && kind <= 4
+            let addr := record(&mut h, &mut p, &mut out, U64::of_nat(id), U64::of_nat(kind))
+            rest := data
+            var i: u64 := 0
+            while i < 8 && ok {
+              match rest { Cons(TN(value), next) => { put(&mut h, addr + i, U64::of_nat(value)); rest := next }, _ => { ok := false } }
+              i := i + 1
+            }
+          }
+          _ => { more := false }
+        }
+      }
+      if ok { Some(#(out, rest)) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn context(xs: List(u64 × Cursor), key: u64): Option(Cursor) {
+  match xs { Nil => None, Cons(pair, rest) => if pair.fst == key { Some(pair.snd) } else { context(rest, key) } }
+}
+effect bad_control(): Never resume 0
+fn link(links: List(u64 × u64), key: u64): u64 ! {bad_control} {
+  match address(links, key) { Some(x) => x, None => perform bad_control() }
+}
+fn code(img: &Image, pc: u64): u64 ! {bad_control} {
+  match Vec::get(&img.code, pc) { Some(w) => w, None => perform bad_control() }
+}
+
+pub fn allocate_controls(h: &mut Heap, chain: &ParkedControl): Option(List(u64 × u64)) ! {div, overflow} {
+  handle {
+    var links: List(u64 × u64) := Nil
+    var row := chain.head
+    while row != 0 {
+      let id := word(&h, row + 1)
+      match address(links, id) { Some(_) => perform bad_control(), None => {} }
+      let kind := word(&h, row + 2)
+      let addr := allocate(&mut h, if kind == 1 { 8 } else if kind == 4 { 2 } else { 9 })
+      links := Cons(#(id, addr), links)
+      row := word(&h, row)
+    }
+    Some(links)
+  } with { bad_control() => None }
+}
+pub fn thaw_control(h: &mut Heap, img: &Image, chain: &ParkedControl, frames: List(u64 × u64), stacks: List(u64 × Cursor), links: List(u64 × u64)): Option(ControlRoots) ! {div, overflow} {
+  handle {
+    var row := chain.head
+    while row != 0 {
+      let id := word(&h, row + 1)
+      let dst := link(links, id)
+      let kind := word(&h, row + 2)
+      let src := row + 3
+      if kind == 1 {
+        let table := word(&h, src + 2)
+        if table >= Vec::len(&img.handlers) { perform bad_control() }
+        put(&mut h, dst, link(links, word(&h, src))); put(&mut h, dst + 1, link(links, word(&h, src + 1)))
+        put(&mut h, dst + 2, table); put(&mut h, dst + 3, link(frames, word(&h, src + 3)))
+        put(&mut h, dst + 4, word(&h, src + 4)); put(&mut h, dst + 5, link(links, word(&h, src + 5)))
+        put(&mut h, dst + 6, word(&h, src + 6)); put(&mut h, dst + 7, link(links, word(&h, src + 7)))
+      } else if kind == 4 {
+        put(&mut h, dst, link(links, word(&h, src))); put(&mut h, dst + 1, link(links, word(&h, src + 1)))
+      } else {
+        let c := match context(stacks, id) { Some(cursor) => cursor, None => perform bad_control() }
+        let op := code(&img, c.pc)
+        let a := code(&img, c.pc + 1)
+        let value := if kind == 2 && op == number(Perform) { a } else if kind == 3 && (op == number(ResumeLocal) || op == number(ResumeCapture)) {
+          match Vec::get(&img.resumes, a) { Some(site) => c.frame + 3 + site.result.offset, None => perform bad_control() }
+        } else { perform bad_control() }
+        put(&mut h, dst, c.frame); put(&mut h, dst + 1, c.body); put(&mut h, dst + 2, c.pc + 4)
+        put(&mut h, dst + 3, link(links, word(&h, src))); put(&mut h, dst + 4, link(links, word(&h, src + 1)))
+        put(&mut h, dst + 5, link(links, word(&h, src + 2))); put(&mut h, dst + 6, word(&h, src + 3))
+        put(&mut h, dst + 7, value); put(&mut h, dst + 8, word(&h, src + 4))
+      }
+      row := word(&h, row)
+    }
+    Some(ControlRoots { handlers: link(links, chain.roots.handlers), scope: link(links, chain.roots.scope), returns: link(links, chain.roots.returns) })
+  } with { bad_control() => None }
+}
+
+pub fn copy_control(h: &mut Heap, pool: &mut Pool, source: &ParkedControl): ParkedControl ! {div, overflow} {
+  var out := ParkedControl { roots: source.roots, head: 0 }
+  var row := source.head
+  while row != 0 {
+    let id := word(&h, row + 1)
+    let kind := word(&h, row + 2)
+    let dst := record(&mut h, &mut pool, &mut out, id, kind)
+    var i: u64 := 0
+    while i < 8 { put(&mut h, dst + i, word(&h, row + 3 + i)); i := i + 1 }
+    row := word(&h, row)
+  }
+  out
+}
+
+// A parked continuation reference points at the unique graph record, whose
+// second word is its file-local number. Neither address leaves the heap.
+pub fn parked_handler(h: &Heap, graph: &ParkedControl, id: u64): Option(u64) ! {div, overflow} {
+  var row := graph.head
+  while row != 0 && word(&h, row + 1) != id { row := word(&h, row) }
+  if row != 0 && word(&h, row + 2) == 1 { Some(row) } else { None }
+}

@@ -1,0 +1,64 @@
+@0.dump 218
+namespace main::main slot=0 tick=0 primary active
+  follow::clock id=0
+    follow::clock v1 {tick=0, late=0}
+namespace follow::shade slot=0 tick=0 primary active
+namespace follow::ahead_ns slot=0 tick=0 primary active
+
+@0.schedule 634
+node 6 follow.systems::count order=6
+node 10 follow.systems::late order=10
+node 22 follow.systems::look_a order=22
+node 26 follow.systems::look_b order=26
+node 34 follow.systems::nap order=34
+node 38 follow.systems::catch_up order=38
+node 42 follow.systems::echo order=42
+node 46 follow.systems::hear order=46
+phase 0 follow.systems::primary::Tick par[6:-/- 22:-/- 26:-/- 38:-/- 42:-/- 46:-/- ]-/-
+phase 1 follow.systems::primary::Tock par[]-/-
+phase 2 follow.systems::primary::Tack par[10:-/- 34:-/- ]-/-
+members 0: 6,22,26,38,42,46
+members 1: 
+members 2: 10,34
+batch 6
+batch 22
+batch 26
+batch 38
+batch 42
+batch 46
+batch 10
+batch 34
+
+@0.rules 224
+rule follow.systems::count query local=1 across=0 cells=
+rule follow.systems::late query local=1 across=0 cells=
+rule follow.systems::nap query local=1 across=0 cells=
+rule follow.systems::hear query local=1 across=0 cells=
+
+@0.placements 438
+placement follow.systems::follow world=follow::shadow slots=0,
+placement follow.systems::early world=follow::shadow slots=0,
+placement follow.systems::look_a world=follow::shadow slots=0,
+placement follow.systems::look_b world=follow::shadow slots=0,
+placement follow.systems::flaky world=follow::shadow slots=0,
+placement follow.systems::catch_up world=follow::ahead slots=0,
+placement follow.systems::echo world=follow::shadow slots=0,
+
+@0.triggers 121
+trigger follow.systems::follow main Tock
+trigger follow.systems::early main Tock
+trigger follow.systems::flaky main Tock
+
+@0.reads 263
+read follow.systems::follow main Main
+read follow.systems::early main Main
+read follow.systems::look_a main Main
+read follow.systems::look_b main Main
+read follow.systems::catch_up main Main
+read follow.systems::echo main Main
+read follow.systems::echo main Main
+
+@0.loaded 0
+
+@0.while_paused 0
+

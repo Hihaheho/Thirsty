@@ -1,0 +1,38 @@
+@0.dump 231
+namespace main::main slot=0 tick=0 primary active
+  trio::marker id=0
+    trio::mark v1 {n=0}
+namespace trio::one slot=0 tick=0 primary active
+namespace trio::two slot=1 tick=0 inactive
+namespace trio::three slot=2 tick=0 inactive
+
+@0.schedule 266
+node 5 trio.systems::tally order=5
+node 9 trio.systems::bump order=9
+node 13 trio.systems::nap order=13
+node 17 trio.systems::wake order=17
+phase 0 trio.systems::primary::Tick par[17:-/- 13:-/- 5:-/- 9:-/- ]-/-
+members 0: 17,13,5,9
+batch 5
+batch 9
+batch 13
+batch 17
+
+@0.rules 216
+rule trio.systems::tally query local=1 across=0 cells=
+rule trio.systems::bump query local=1 across=0 cells=
+rule trio.systems::nap query local=1 across=0 cells=
+rule trio.systems::wake query local=1 across=0 cells=
+
+@0.placements 112
+placement trio.systems::bump world=trio::ahead slots=1,
+placement trio.systems::wake world=trio::ahead slots=0,
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

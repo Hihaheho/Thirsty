@@ -1,0 +1,9 @@
+// `drink` runs in the phase Drink, which arena declares before Attack.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: Nil,
+    systems: [SystemPlacement { phase: phase("arena.systems::primary::Drink"), body: system("flask.systems::drink") }],
+  }
+}

@@ -1,0 +1,142 @@
+import std::text_ops
+import "text.taut" { find_from, glue, parse_dec }
+import std::base
+
+// A flat token stream for save files. Rendered as text:
+// `n<dec>;` a Nat, `i<dec>;` an i64, `k<word>;` a tag, `t<len>:<bytes>` a text.
+
+pub(open) enum Tok {
+  TN(Nat)
+  TI(i64)
+  TK(Text)
+  TT(Text)
+}
+
+fn tok_text(t: &Tok): List(Text) {
+  match t {
+    TN(n) => ["n", Text::of_nat(n), ";"]
+    TI(n) => ["i", Text::of_i64(n), ";"]
+    TK(w) => ["k", w, ";"]
+    TT(s) => ["t", Text::of_u64(Text::len(s)), ":", s]
+  }
+}
+
+// The parts of each token, newest first: a save holds a whole program's block
+// form and bytecode, so this stays linear in the number of tokens.
+fn render_rev(xs: &List(Tok), acc: List(Text)): List(Text) ! {div} {
+  match xs { Nil => acc, Cons(t, rest) => render_rev(rest, onto(tok_text(t), acc)) }
+}
+
+fn onto(parts: List(Text), acc: List(Text)): List(Text) ! {div} {
+  match parts { Nil => acc, Cons(p, rest) => onto(rest, Cons(p, acc)) }
+}
+
+pub fn render(xs: &List(Tok)): Text ! {div} { glue(List::reverse(render_rev(xs, Nil))) }
+
+fn parse_i64_text(t: Text): Option(i64) ! {div, overflow} {
+  if Text::len(t) > 0 && Text::slice_or_empty(t, 0, 1) == "-" {
+    match parse_dec(Text::slice_or_empty(t, 1, Text::len(t))) {
+      None => None
+      Some(n) => if n > 9223372036854775807 { None } else { Some(0 - I64::of_u64(n)) }
+    }
+  } else {
+    match parse_dec(t) {
+      None => None
+      Some(n) => if n > 9223372036854775807 { None } else { Some(I64::of_u64(n)) }
+    }
+  }
+}
+
+fn read_from(t: Text, at: u64, acc: List(Tok)): Option(List(Tok)) ! {div, overflow} {
+  if at >= Text::len(t) { Some(List::reverse(acc)) } else {
+    let kind := Text::slice_or_empty(t, at, at + 1)
+    if kind == "t" {
+      match find_from(t, ":", at + 1) {
+        None => None
+        Some(colon) => match parse_dec(Text::slice_or_empty(t, at + 1, colon)) {
+          None => None
+          Some(len) => if colon + 1 + len > Text::len(t) { None } else {
+            read_from(t, colon + 1 + len, Cons(TT(Text::slice_or_empty(t, colon + 1, colon + 1 + len)), acc))
+          }
+        }
+      }
+    } else {
+      match find_from(t, ";", at + 1) {
+        None => None
+        Some(end) => {
+          let body := Text::slice_or_empty(t, at + 1, end)
+          let tok := if kind == "n" {
+            match parse_dec(body) { None => None, Some(n) => Some(TN(Nat::of_u64(n))) }
+          } else if kind == "i" {
+            match parse_i64_text(body) { None => None, Some(n) => Some(TI(n)) }
+          } else if kind == "k" { Some(TK(body)) } else { None }
+          match tok { None => None, Some(x) => read_from(t, end + 1, Cons(x, acc)) }
+        }
+      }
+    }
+  }
+}
+
+// The tokens a rendered text holds, or None if it is not a token stream.
+pub fn read_tokens(t: Text): Option(List(Tok)) ! {div} {
+  handle { read_from(t, 0, Nil) } with { overflow() => None }
+}
+
+// ---- reading helpers: each returns the value and the tokens after it
+
+pub(open) struct Got(A: Shared) { value: A, rest: List(Tok) }
+
+pub fn take_nat(xs: List(Tok)): Option(Got(Nat)) {
+  match xs { Cons(TN(n), rest) => Some(Got { value: n, rest: rest }), _ => None }
+}
+
+pub fn take_int(xs: List(Tok)): Option(Got(i64)) {
+  match xs { Cons(TI(n), rest) => Some(Got { value: n, rest: rest }), _ => None }
+}
+
+pub fn take_text(xs: List(Tok)): Option(Got(Text)) {
+  match xs { Cons(TT(s), rest) => Some(Got { value: s, rest: rest }), _ => None }
+}
+
+pub fn take_tag(xs: List(Tok)): Option(Got(Text)) {
+  match xs { Cons(TK(s), rest) => Some(Got { value: s, rest: rest }), _ => None }
+}
+
+pub fn expect_tag(xs: List(Tok), tag: Text): Option(List(Tok)) {
+  match xs { Cons(TK(s), rest) => if s == tag { Some(rest) } else { None }, _ => None }
+}
+
+pub fn bool_tok(b: Bool): Tok { TK(if b { "T" } else { "F" }) }
+
+pub fn take_bool(xs: List(Tok)): Option(Got(Bool)) {
+  match xs {
+    Cons(TK(s), rest) => if s == "T" { Some(Got { value: true, rest: rest }) } else if s == "F" { Some(Got { value: false, rest: rest }) } else { None }
+    _ => None
+  }
+}
+
+pub fn nats_toks(xs: &List(Nat)): List(Tok) ! {div} {
+  Cons(TN(List::length(xs)), List::map((n: Nat) => TN(n), xs))
+}
+
+fn take_nats_n(xs: List(Tok), n: Nat, acc: List(Nat)): Option(Got(List(Nat))) {
+  match n {
+    Zero => Some(Got { value: List::reverse(acc), rest: xs })
+    Succ(m) => match take_nat(xs) { None => None, Some(g) => take_nats_n(g.rest, m, Cons(g.value, acc)) }
+  }
+}
+
+pub fn take_nats(xs: List(Tok)): Option(Got(List(Nat))) {
+  match take_nat(xs) { None => None, Some(g) => take_nats_n(g.rest, g.value, Nil) }
+}
+
+// A Float as the Nat of its bits (Float::bits: every NaN is one pattern).
+pub fn float_nat(x: Float): Nat { Nat::of_u64(Float::bits(x)) }
+
+pub fn nat_float(n: Nat): Option(Float) {
+  if n > 18446744073709551615 { None } else { Some(Float::of_bits(U64::of_nat(n))) }
+}
+
+pub fn take_float(xs: List(Tok)): Option(Got(Float)) {
+  match xs { Cons(TN(n), r) => match nat_float(n) { None => None, Some(x) => Some(Got { value: x, rest: r }) }, _ => None }
+}

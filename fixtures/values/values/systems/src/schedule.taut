@@ -1,0 +1,14 @@
+// One phase, Go: grow, saver, loader, clock in that order.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("values.systems::primary::Go")],
+    systems: [
+      SystemPlacement { phase: phase("values.systems::primary::Go"), body: system("values.systems::grow") },
+      SystemPlacement { phase: phase("values.systems::primary::Go"), body: system("values.systems::saver") },
+      SystemPlacement { phase: phase("values.systems::primary::Go"), body: system("values.systems::loader") },
+      SystemPlacement { phase: phase("values.systems::primary::Go"), body: system("values.systems::clock") }
+    ],
+  }
+}

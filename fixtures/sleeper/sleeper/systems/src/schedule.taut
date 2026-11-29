@@ -1,0 +1,6 @@
+// One phase, Tick: every system runs in it (the default phase).
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration { phases: [phase("sleeper.systems::primary::Tick")], systems: Nil }
+}

@@ -1,0 +1,11 @@
+// Fixture for cases/runs.taut: where systems start (namespaces.md 「配置」).
+// Main has the plot entity; the spare world starts empty.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: starts.systems::primary::Grow
+
+@ content
+mods = ["starts"]

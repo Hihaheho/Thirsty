@@ -1,0 +1,205 @@
+import "../src/io.taut" { read }
+// Where systems start (namespaces.md 「配置」). Run from thirsty/ with read
+// access to fixtures/ and permission to invoke the compiler. fixtures/starts:
+// main has a plot with a Seed; `tend` counts it up and at 2 swaps it for a
+// Sprout; `grow` counts the Sprout; `linger` (^query(Seeds)) waits two
+// ticks; `clock` (no query; world_state_get of Lingered and Ticks) counts
+// Ticks; `idle` (always) counts its runs. The spare world starts empty.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/content.taut" { Availability, ReadDef, TriggerDef, build_error, check_cross_reads, check_cross_world }
+import "../src/program.taut" { rule_of }
+import "../src/starts.taut" { StartQuery }
+import "../src/stores/worlds.taut" { filter_of_terms }
+import nir::model { NTy }
+import api::worlds { PhaseSubscription, WorldRead }
+import "../src/observe.taut" { ObservedComponent, ObservedNamespace, ObservedState, observe_world_of }
+import "../src/play.taut" { starts_in }
+import "harness.taut" { parked_in, started, stepped, synced }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/starts/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/starts", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// The count of WorldState `ty` in namespace `ns` of world `world`; 0 if unset.
+fn count(e: &Engine, world: Text, ns: Text, ty: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, world), ns)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, "count")
+    Nil => 0
+  }
+}
+
+fn component_n(cs: List(ObservedComponent), id: Text): i64 ! {scenario_failed, div, overflow} {
+  match cs {
+    Nil => -1
+    Cons(c, rest) => if c.name == id { int_field(c.value.fields, "n") } else { component_n(rest, id) }
+  }
+}
+
+// Field `n` of component `id` (starts::seed or starts::sprout) of the plot; -1 if absent.
+fn plot(e: &Engine, world: Text, ns: Text, id: Text): i64 ! {scenario_failed, div, overflow} {
+  match find(observe_world_of(e, world), ns).entities {
+    Cons(p, _) => component_n(p.components, id)
+    Nil => -1
+  }
+}
+
+fn starts(e: &mut Engine, world: Text, ns: Text, name: Text): Bool ! {scenario_failed, div, overflow} {
+  result(starts_in(&mut e, world, ns, name))
+}
+
+fn main_starts(e: &mut Engine, name: Text): Bool ! {scenario_failed, div, overflow} { starts(&mut e, "main", "main::main", name) }
+
+fn runs_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("runs.taut::a query-bound system starts where its query matches a non-empty archetype, and stops when it empties", () => {
+  handle {
+    var e := boot()
+    expect(main_starts(&mut e, "starts.systems::tend"), "tend starts: the plot has a Seed")
+    expect(not(main_starts(&mut e, "starts.systems::grow")), "grow does not start: nothing has a Sprout")
+    var one := steps(e, 1)
+    expect(plot(&one, "main", "main::main", "starts::seed") == 1 && plot(&one, "main", "main::main", "starts::sprout") == -1, "tick 0: Seed 1, no Sprout")
+    expect(not(main_starts(&mut one, "starts.systems::grow")), "still no Sprout archetype")
+    var two := steps(one, 1)
+    expect(plot(&two, "main", "main::main", "starts::seed") == -1, "tick 1: tend swapped the Seed for a Sprout")
+    expect(plot(&two, "main", "main::main", "starts::sprout") == 1, "grow started in the same tick, once tend had committed the Sprout")
+    expect(main_starts(&mut two, "starts.systems::grow"), "grow starts now")
+    expect(not(main_starts(&mut two, "starts.systems::tend")), "tend stopped: the Seed archetype is empty")
+    var three := steps(two, 1)
+    expect(plot(&three, "main", "main::main", "starts::sprout") == 2, "grow goes on")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn runs_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("runs.taut::a parked continuation resumes where its system no longer starts", () => {
+  handle {
+    var one := steps(boot(), 1)
+    expect(Nat::eq(parked_in(&one, "main"), Succ(Zero)), "linger started at tick 0 (a Seed is there) and waits")
+    var three := steps(one, 2)
+    expect(not(main_starts(&mut three, "starts.systems::linger")), "linger no longer starts: the Seed is gone since tick 1")
+    expect(count(&three, "main", "main::main", "Lingered") == 1, "its continuation resumed at tick 2 all the same")
+    expect(Nat::eq(parked_in(&three, "main"), Zero), "and finished; linger is not started again")
+    let five := steps(three, 2)
+    expect(count(&five, "main", "main::main", "Lingered") == 1, "no new run of linger")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn runs_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("runs.taut::a system starts by the queries of its row, with or without ^; without a query, by its world_state_get cells; always everywhere", () => {
+  handle {
+    var two := steps(boot(), 2)
+    expect(not(main_starts(&mut two, "starts.systems::clock")), "clock waits for Lingered, which linger has not set yet")
+    expect(count(&two, "main", "main::main", "Ticks") == 0, "so it has not run")
+    var three := steps(two, 1)
+    expect(count(&three, "main", "main::main", "Ticks") == 1, "tick 2: linger's continuation set Lingered first, then clock started")
+    expect(main_starts(&mut three, "starts.systems::clock"), "and goes on starting")
+    expect(count(&three, "starts::spare", "starts::spare_ns", "Ticks") == 0, "not in the empty spare world")
+    expect(not(starts(&mut three, "starts::spare", "starts::spare_ns", "starts.systems::linger")), "^query(Seeds): no Seed in spare")
+    expect(not(starts(&mut three, "starts::spare", "starts::spare_ns", "starts.systems::grow")), "query-bound: no Sprout in spare")
+    expect(starts(&mut three, "starts::spare", "starts::spare_ns", "starts.systems::idle") && count(&three, "starts::spare", "starts::spare_ns", "Idled") == 3, "idle (always) runs in the empty spare world too")
+    expect(count(&three, "main", "main::main", "Idled") == 3, "and in main")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn runs_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("runs.taut::the same system runs in two worlds once both have matching data", () => {
+  handle {
+    var two := steps(boot(), 2)
+    expect(not(starts(&mut two, "starts::spare", "starts::spare_ns", "starts.systems::grow")), "before the sync grow does not start in spare")
+    var copied := result(synced(two, "starts::spare", "main"))
+    expect(starts(&mut copied, "starts::spare", "starts::spare_ns", "starts.systems::grow"), "after the sync it does: the run set was made again")
+    var three := steps(copied, 1)
+    expect(plot(&three, "main", "main::main", "starts::sprout") == 2, "grow ran in main")
+    expect(plot(&three, "starts::spare", "starts::spare_ns", "starts::sprout") == 2, "and in spare, from the synced Sprout 1")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn rule_error(facts: List(Text), queries: List(StartQuery)): Text ! {div, overflow} {
+  match rule_of("starts.systems::idle", facts, queries) { Ok(_) => "accepted", Err(m) => m }
+}
+
+fn runs_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("runs.taut::a system with no query, no world_state_get and no always is rejected, naming it", () => {
+  handle {
+    expect(rule_error(Nil, Nil) ==
+      "system starts.systems::idle has no query and no world_state_get in its effect row, so the engine cannot tell where it starts; add the query it works on to the row (^query(Q) if the body does not perform it), or write @system!(\"idle, always\")",
+      rule_error(Nil, Nil))
+    expect(rule_error(Nil, [StartQuery { across: false, row: NUnit, filter: Ok(filter_of_terms(Nil)) }]) == "accepted", "a query entry makes it valid")
+    expect(rule_error(["s:Lingered"], Nil) == "accepted", "so does a world_state_get entry")
+    expect(rule_error(["always"], Nil) == "accepted", "and always")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn cross_ok(ts: List(TriggerDef), rs: List(ReadDef), ps: List(Availability)): Result(Unit, Text) {
+  handle { Ok({ check_cross_world(&ts, &rs, &ps); check_cross_reads(&rs, &ps) }) } with { build_error(m) => Err(m) }
+}
+
+fn runs_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("runs.taut::cross-world content without a placement is rejected", () => {
+  let read := ReadDef { name: "r", read: WorldRead { world: "main", name: "Main" } }
+  expect(cross_ok(Nil, [read], Nil) == Err("r reads world main and has no placement; cross-world content names the namespaces of the one world it runs in"), "a world read needs a placement")
+  let primary_only := Availability { name: "r", world: "", primary: true, targets: Nil }
+  expect(cross_ok(Nil, [read], [primary_only]) == Err("r reads world main; a placement of cross-world content names namespaces of the one world it runs in"), "Primary alone names no world")
+  let trigger := TriggerDef { name: "t", subscription: PhaseSubscription { world: "main", phase: "Grow", while_paused: false } }
+  expect(cross_ok([trigger], Nil, Nil) == Err("trigger t subscribes to world main and has no placement; cross-world content names the namespaces of the one world it runs in"), "so does a trigger")
+  let placed := Availability { name: "r", world: "starts::spare", primary: false, targets: Nil }
+  expect(cross_ok(Nil, [read], [placed]) == Ok(#()), "placed in one world it is accepted")
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn runs_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  runs_test_1()
+  runs_test_2()
+  runs_test_3()
+  runs_test_4()
+  runs_test_5()
+  runs_test_6()
+}

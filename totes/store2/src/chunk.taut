@@ -1,0 +1,215 @@
+import std::base
+import "value.taut" { Value, Layout, word_at }
+
+// One column of one page: 64 rows. Committed chunks never change; a commit
+// opens a copy (`Open`), writes it and freezes it into a new chunk.
+//
+// Row `slot` of a column of layout `l` lies at `slot * stride(l)`:
+// [ version | the row words | the address of its blob (boxed layouts) ].
+// A blob address has the top bit set and names (segment, position) inside
+// this chunk's own segments, never anything outside the chunk; 0 means the
+// value has no blob. A segment holds blobs as [ length | words ].
+pub(open) struct Segment { words: &rc Vec(u64) }
+// `segments` is oldest first (parallel.md §1); a blob address counts
+// segments from the oldest (0), so a commit appends its new segment and
+// every older address stays valid. At most `segment_cap()` of them.
+pub(open) struct Chunk { stamp: u64, present: u64, words: &rc Vec(u64), segments: &rc Vec(Segment) }
+pub(open) struct Row { version: u64, value: Value }
+// An open chunk gathers the boxes written since it was opened in `fresh`;
+// the segments of the chunk it copies (`base_chunk` below, `nseg` of them)
+// stay there and are passed again to read and freeze it. Its words are
+// the chunk's own (`base`, shared) until the first row is written
+// (`copied`): a commit that only takes rows away (a despawn, a move out)
+// changes the present bits and copies no word.
+pub(open) struct Open { present: u64, base: &rc Vec(u64), copied: Bool, words: Vec(u64), nseg: u64, fresh: Vec(u64) }
+fn open_word(o: &Open, i: u64): u64 { if o.copied { word_at(&o.words, i) } else { word_at(&o.base, i) } }
+
+pub fn tag(): u64 { 9223372036854775808 }
+// At most this many segments per chunk, and at least half of the segment
+// words live, after a commit (parallel.md §1).
+pub fn segment_cap(): u64 { 16 }
+pub fn stride(l: &Layout): u64 ! {overflow} { 1 + l.words + if l.boxed { 1 } else { 0 } }
+pub fn bit(slot: u64): u64 ! {overflow} { U64::shl(1, slot) }
+pub fn has(present: u64, slot: u64): Bool ! {overflow} { U64::and(present, bit(slot)) != 0 }
+fn address(seg: u64, pos: u64): u64 ! {overflow} { tag() + U64::shl(seg, 32) + pos }
+fn seg_of(a: u64): u64 ! {overflow} { U64::shr(a - tag(), 32) }
+fn pos_of(a: u64): u64 ! {overflow} { U64::and(a, 4294967295) }
+
+fn zeros(n: u64): Vec(u64) ! {div, overflow} {
+  var v: Vec(u64) := Vec::new()
+  var i: u64 := 0
+  while i < n { Vec::push(&mut v, 0); i := i + 1 }
+  v
+}
+// Every word copy of the store goes through here (an element loop).
+pub fn copy_into(dst: &mut Vec(u64), src: &Vec(u64), start: u64, count: u64): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < count { Vec::push(&mut dst, word_at(&src, start + i)); i := i + 1 }
+}
+fn copy_all(src: &Vec(u64)): Vec(u64) ! {div, overflow} {
+  var v: Vec(u64) := Vec::new()
+  copy_into(&mut v, &src, 0, Vec::len(&src))
+  v
+}
+fn put(v: &mut Vec(u64), i: u64, x: u64): Unit { match Vec::get_mut(&mut v, i) { Some(w) => { *w := x }, None => {} } }
+
+pub fn empty_chunk(stamp: u64, width: u64): Chunk ! {div, overflow} {
+  Chunk { stamp: stamp, present: 0, words: &rc zeros(64 * width), segments: &rc Vec::new() }
+}
+pub fn fresh_open(width: u64): Open ! {div, overflow} {
+  Open { present: 0, base: &rc Vec::new(), copied: true, words: zeros(64 * width), nseg: 0, fresh: Vec::new() }
+}
+// A chunk opened for writing: its words are copied (the one copy a commit
+// makes of it) at the first row written; its segments stay shared.
+pub fn open_chunk(c: &Chunk): Open ! {div, overflow} {
+  Open { present: c.present, base: c.words, copied: false, words: Vec::new(), nseg: Vec::len(&c.segments), fresh: Vec::new() }
+}
+// The version word of row `slot` of an open chunk.
+pub fn open_version(o: &Open, l: &Layout, slot: u64): Option(u64) ! {overflow} {
+  if has(o.present, slot) { Some(open_word(&o, slot * stride(&l))) } else { None }
+}
+
+// Segment `k` (from the oldest) of the `n` segments.
+pub fn seg_at(segs: &Vec(Segment), n: u64, k: u64): Option(Segment) ! {overflow} { if k >= n { None } else { Vec::get(&segs, k) } }
+fn blob_in(segs: &Vec(Segment), a: u64): Vec(u64) ! {div, overflow} {
+  var out: Vec(u64) := Vec::new()
+  match Vec::get(&segs, seg_of(a)) {
+    Some(s) => { let p := pos_of(a); copy_into(&mut out, &s.words, p + 1, word_at(&s.words, p)) }
+    None => {}
+  }
+  out
+}
+fn row_from(words: &Vec(u64), l: &Layout, base: u64, blob: Vec(u64)): Row ! {div, overflow} {
+  var ws: Vec(u64) := Vec::new()
+  copy_into(&mut ws, &words, base + 1, l.words)
+  Row { version: word_at(&words, base), value: Value { words: &rc ws, blob: &rc blob } }
+}
+pub fn chunk_row(c: &Chunk, l: &Layout, slot: u64): Option(Row) ! {div, overflow} {
+  if not(has(c.present, slot)) { None } else {
+    let base := slot * stride(&l)
+    let blob := if l.boxed { let a := word_at(&c.words, base + 1 + l.words); if a == 0 { Vec::new() } else { blob_in(&c.segments, a) } } else { Vec::new() }
+    Some(row_from(&c.words, &l, base, blob))
+  }
+}
+// As `chunk_row`, with `none` (one shared empty vector) as the blob of a row
+// that has none: a query reads many rows and need not allocate one each.
+pub fn chunk_row_sharing(c: &Chunk, l: &Layout, slot: u64, none: &rc Vec(u64)): Option(Row) ! {div, overflow} {
+  if not(has(c.present, slot)) { None } else {
+    let base := slot * stride(&l)
+    let a := if l.boxed { word_at(&c.words, base + 1 + l.words) } else { 0 }
+    var ws: Vec(u64) := Vec::new()
+    copy_into(&mut ws, &c.words, base + 1, l.words)
+    let blob := if a == 0 { none } else { &rc blob_in(&c.segments, a) }
+    Some(Row { version: word_at(&c.words, base), value: Value { words: &rc ws, blob: blob } })
+  }
+}
+pub fn chunk_version(c: &Chunk, l: &Layout, slot: u64): Option(u64) ! {div, overflow} {
+  if has(c.present, slot) { Some(word_at(&c.words, slot * stride(&l))) } else { None }
+}
+pub fn open_row(o: &Open, base_chunk: &Chunk, l: &Layout, slot: u64): Option(Row) ! {div, overflow} {
+  if not(has(o.present, slot)) { None } else {
+    let base := slot * stride(&l)
+    let a := if l.boxed { open_word(&o, base + 1 + l.words) } else { 0 }
+    let blob := if a == 0 { Vec::new() } else if seg_of(a) == o.nseg {
+      var out: Vec(u64) := Vec::new()
+      let p := pos_of(a)
+      copy_into(&mut out, &o.fresh, p + 1, word_at(&o.fresh, p))
+      out
+    } else { blob_in(&base_chunk.segments, a) }
+    Some(if o.copied { row_from(&o.words, &l, base, blob) } else { row_from(&o.base, &l, base, blob) })
+  }
+}
+pub fn open_put(o: &mut Open, l: &Layout, slot: u64, version: u64, v: &Value): Result(Unit, Text) ! {div, overflow} {
+  if Vec::len(&v.words) != l.words { Err("value has the wrong number of row words") } else if not(l.boxed) && Vec::len(&v.blob) != 0 { Err("a plain value carries boxes") } else {
+    if not(o.copied) { let b := o.base; copy_into(&mut o.words, &b, 0, Vec::len(&b)); o.copied := true }
+    let base := slot * stride(&l)
+    put(&mut o.words, base, version)
+    var i: u64 := 0
+    while i < l.words { put(&mut o.words, base + 1 + i, word_at(&v.words, i)); i := i + 1 }
+    if l.boxed {
+      let n := Vec::len(&v.blob)
+      if n == 0 { put(&mut o.words, base + 1 + l.words, 0) } else {
+        let pos := Vec::len(&o.fresh)
+        Vec::push(&mut o.fresh, n)
+        copy_into(&mut o.fresh, &v.blob, 0, n)
+        put(&mut o.words, base + 1 + l.words, address(o.nseg, pos))
+      }
+    }
+    o.present := U64::or(o.present, bit(slot))
+    Ok(())
+  }
+}
+pub fn open_clear(o: &mut Open, slot: u64): Unit ! {overflow} {
+  o.present := U64::and(o.present, U64::xor(18446744073709551615, bit(slot)))
+}
+
+fn segment_words(segs: &Vec(Segment)): u64 ! {div, overflow} {
+  var n: u64 := 0
+  var i: u64 := 0
+  while i < Vec::len(&segs) { match Vec::get(&segs, i) { Some(s) => { n := n + Vec::len(&s.words) }, None => {} }; i := i + 1 }
+  n
+}
+pub fn live_box_words(c: &Chunk, l: &Layout): u64 ! {div, overflow} {
+  if not(l.boxed) { 0 } else {
+    let k := Vec::len(&c.segments)
+    var n: u64 := 0
+    var slot: u64 := 0
+    while slot < 64 {
+      if has(c.present, slot) {
+        let a := word_at(&c.words, slot * stride(&l) + 1 + l.words)
+        if a != 0 { match seg_at(&c.segments, k, seg_of(a)) { Some(s) => { n := n + 1 + word_at(&s.words, pos_of(a)) }, None => {} } }
+      }
+      slot := slot + 1
+    }
+    n
+  }
+}
+pub fn box_words(c: &Chunk): u64 ! {div, overflow} { segment_words(&c.segments) }
+pub fn segment_count(c: &Chunk): u64 ! {overflow} { Vec::len(&c.segments) }
+
+// Live blobs of a chunk into one new segment.
+fn repacked(c: Chunk, l: &Layout): Chunk ! {div, overflow} {
+  let k := Vec::len(&c.segments)
+  var words := copy_all(&c.words)
+  var seg: Vec(u64) := Vec::new()
+  var slot: u64 := 0
+  while slot < 64 {
+    let at := slot * stride(&l) + 1 + l.words
+    let a := word_at(&words, at)
+    if has(c.present, slot) && a != 0 {
+      match seg_at(&c.segments, k, seg_of(a)) {
+        Some(s) => {
+          let p := pos_of(a)
+          let n := word_at(&s.words, p)
+          let pos := Vec::len(&seg)
+          copy_into(&mut seg, &s.words, p, n + 1)
+          put(&mut words, at, address(0, pos))
+        }
+        None => {}
+      }
+    } else { put(&mut words, at, 0) }
+    slot := slot + 1
+  }
+  var segs: Vec(Segment) := Vec::new()
+  if Vec::len(&seg) > 0 { Vec::push(&mut segs, Segment { words: &rc seg }) }
+  Chunk { stamp: c.stamp, present: c.present, words: &rc words, segments: &rc segs }
+}
+pub fn freeze(o: Open, base_chunk: &Chunk, l: &Layout, stamp: u64): Chunk ! {div, overflow} {
+  let c := match o { Open { present: present, base: kept, copied: copied, words: words, nseg: nseg, fresh: fresh } => {
+    // The new segment goes after the ones the chunk had (shared).
+    let segs := if Vec::len(&fresh) > 0 {
+      var v: Vec(Segment) := Vec::new()
+      var i: u64 := 0
+      while i < nseg { match Vec::get(&base_chunk.segments, i) { Some(s) => Vec::push(&mut v, s), None => {} }; i := i + 1 }
+      Vec::push(&mut v, Segment { words: &rc fresh })
+      &rc v
+    } else { base_chunk.segments }
+    Chunk { stamp: stamp, present: present, words: if copied { &rc words } else { kept }, segments: segs }
+  } }
+  if not(l.boxed) { c } else {
+    let total := box_words(&c)
+    let live := live_box_words(&c, &l)
+    if segment_count(&c) > segment_cap() || live * 2 < total { repacked(c, &l) } else { c }
+  }
+}
+

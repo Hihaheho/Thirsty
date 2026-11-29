@@ -1,0 +1,91 @@
+// The games whose presented frames cases/frames.taut takes, tick by tick,
+// against their reference files (tests/references/frames/,
+// cases/references.taut), and the text of a frame.
+import std::text_ops { Text }
+import std::base { List }
+import frames::frame { HostFrame, Rect }
+import iso::scene { Box, Scene }
+
+// `view`: the game runs as it does when it draws, with the MODs of its
+// `render.mods` after those of `content.mods` (docs/users-guide/rendering.md).
+// `pipeline`: the rendering pipeline plugin whose decoder reads the frames,
+// "rects" (totes/frames) or "iso" (plugins/iso).
+pub(open) struct FrameGame { name: Text, root: Text, view: Bool, pipeline: Text, ticks: i64, tracked: Bool }
+
+// `presenting` hands its frames over from main; boids and cells
+// draw through the render world (`render::view`), which reads main after each
+// of its ticks. In `spoiling` a trigger presents a frame and then fails: its
+// frame is dropped and the world's frame from before is its latest again.
+// A game or reference that is absent is left out.
+pub fn frame_games(): List(FrameGame) {
+  [
+    FrameGame { name: "presenting", root: "fixtures/presenting", view: false, pipeline: "rects", ticks: 6, tracked: true },
+    FrameGame { name: "boids", root: "boids", view: true, pipeline: "rects", ticks: 10, tracked: true },
+    FrameGame { name: "cells", root: "cells", view: true, pipeline: "rects", ticks: 5, tracked: true },
+    FrameGame { name: "spoiling", root: "fixtures/spoiling", view: false, pipeline: "rects", ticks: 5, tracked: true },
+  ]
+}
+
+fn numbers(head: Text, xs: List(i64)): Text ! {div} {
+  Text::join(" ", Cons(head, List::map((n: i64) => Text::of_i64(n), xs)))
+}
+
+// Loops, not recursions: a frame of many rectangles must not deepen the stack.
+fn rect_lines(xs: List(Rect)): List(Text) ! {div} {
+  var rest := xs
+  var seen: List(Text) := Nil
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(r, tail) => { seen := Cons(numbers("rect", [r.x, r.y, r.w, r.h, r.rgba]), seen); rest := tail }
+    }
+  }
+  List::reverse(seen)
+}
+fn box_lines(xs: List(Box)): List(Text) ! {div} {
+  var rest := xs
+  var seen: List(Text) := Nil
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(b, tail) => { seen := Cons(numbers("box", [b.x, b.y, b.z, b.w, b.d, b.h, b.rgba]), seen); rest := tail }
+    }
+  }
+  List::reverse(seen)
+}
+
+fn refused(world: Text, m: Text): Text ! {div} { Text::join("", ["world ", world, "\nrefused ", m, "\n"]) }
+
+// The frame world `world` presented, as the pipeline `rects` decodes it
+// (totes/frames), or the decoder's refusal.
+pub fn frame_text(world: Text, f: &Result(HostFrame, Text)): Text ! {div} {
+  match f {
+    Err(m) => refused(world, m)
+    Ok(frame) => Text::join("\n", List::append([
+      concat("world ", world),
+      numbers("camera", [frame.camera.x, frame.camera.y, frame.camera.w, frame.camera.h]),
+      numbers("size", [frame.width, frame.height, frame.clear])
+    ], List::append(rect_lines(frame.rects), [""])))
+  }
+}
+
+// The same for the pipeline `iso` (plugins/iso `Scene`).
+pub fn scene_text(world: Text, s: &Result(Scene, Text)): Text ! {div} {
+  match s {
+    Err(m) => refused(world, m)
+    Ok(scene) => Text::join("\n", List::append([
+      concat("world ", world),
+      numbers("eye", [scene.eye.x, scene.eye.y, scene.eye.zoom]),
+      numbers("size", [scene.width, scene.height, scene.clear])
+    ], List::append(box_lines(scene.boxes), [""])))
+  }
+}
+
+// The reference file of a game. Its parts, per tick: `frames`, what the host
+// got after that tick (per world that presented, its ID and its decoded
+// frame: `frame_text`, `scene_text`), or `stopped` (the reason the game
+// stopped). That of a game that is not under Git is not either: it lies in
+// tests/references/untracked/, and where it is absent the game is left out.
+pub fn frames_reference_path(g: &FrameGame): Text { Text::join("", [if g.tracked { "tests/references/frames/" } else { "tests/references/untracked/" }, g.name, ".txt"]) }

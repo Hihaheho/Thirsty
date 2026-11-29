@@ -1,0 +1,56 @@
+// `show` runs once per tick in main. At step n (from 0) it presents two
+// frames of the shape of a render MOD's `Frame` (boids/render): first a
+// draft with no rectangles, then the frame of the step, with n + 1
+// rectangles (the i-th at x = i, coloured 1000 + n * 10 + i) and one more for
+// each declared `Dot`, read from the store. The host must get the second.
+import std::base
+import std::list
+import macros::system { system }
+import macros::world { namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, present_frame, primary_only, query, world_state_get, world_state_set, System }
+import api::worlds { Main, NamespaceDeclaration, namespace_registration }
+
+@namespace!(#(Main::world, "presenting::stage", primary)) => fn Stage::namespace
+pub struct Stage {}
+
+pub(open) struct Rect { x: i64, y: i64, w: i64, h: i64, rgba: i64, layer: i64 }
+pub(open) struct Camera { x: i64, y: i64, w: i64, h: i64 }
+pub(open) struct Frame { camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect) }
+
+@component!("presenting::dot") => instance Component
+pub(open) struct Dot { x: i64, y: i64, rgba: i64 }
+
+fn dot(x: i64, y: i64, rgba: i64): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: [init(Dot { x: x, y: y, rgba: rgba })] },
+    update: KeepDirty,
+  }
+}
+
+@entity!("presenting::left") => fn left::registration
+pub fn left(): EntitySpec { dot(1, 2, 16711935) }
+@entity!("presenting::right") => fn right::registration
+pub fn right(): EntitySpec { dot(6, 3, 65535) }
+
+pub(open) struct Step { n: i64 }
+pub(open) struct Dots { entity: Entity, dot: &Dot }
+
+fn row(n: i64, i: i64): List(Rect) ! {div, overflow} {
+  if i > n { Nil } else { Cons(Rect { x: i, y: 0, w: 1, h: 1, rgba: 1000 + n * 10 + i, layer: 0 }, row(n, i + 1)) }
+}
+fn dots(xs: List(Dots)): List(Rect) {
+  match xs { Nil => Nil, Cons(d, rest) => Cons(Rect { x: d.dot.x, y: d.dot.y, w: 1, h: 1, rgba: d.dot.rgba, layer: 1 }, dots(rest)) }
+}
+
+@system!("show") => fn show::system
+pub fn show(): Unit ! {^primary_only, query(Dots), world_state_get(Step), world_state_set(Step), present_frame(Frame), div, overflow, System} {
+  let n := perform world_state_get(Step { n: 0 }).n
+  let camera := Camera { x: 0, y: 0, w: 16, h: 4 }
+  perform present_frame(<T: Frame>, Frame { camera: camera, width: 64, height: 16, clear: 7, rects: Nil })
+  let rects := List::append(row(n, 0), dots(perform query(<T: Dots>).iter()))
+  perform present_frame(<T: Frame>, Frame { camera: camera, width: 64, height: 16, clear: 255 + n, rects: rects })
+  perform world_state_set(Step { n: n + 1 })
+}

@@ -1,0 +1,81 @@
+import "../src/image_codec.taut" { encode_image, decode_image }
+import nir::model { NTy, NWidth }
+import "../src/isa.taut" { Opcode, number, Site, Local }
+import "../src/build.taut" { Part }
+import "../src/compile.taut" { compile }
+import "../src/run.taut" { evaluate, ResultValue }
+perform test("read NIR, compile a typed add and execute the frame", () => {
+  let ok := handle { match compile("fn add@0(a#0: i64, b#1: i64): i64 S = add<i64>(a#0, b#1)") {
+    Err(_) => false
+    Ok(img) => match evaluate(&img, 0, [PInt(20), PInt(22)], 8).value { Returned("42") => true, _ => false }
+  } } with { overflow() => false, divzero() => false }
+  expect(ok, "compiled add returns 42")
+})
+
+perform test("a loop reuses the execution page across 10000 calls", () => {
+  let src := "fn loop@0(n#0: i64): i64 S = { var i#1: i64 := 0i64; while lt(i#1, n#0) do { set i#1 := next@1(i#1) tier S: i64; }; i#1 }\nfn next@1(x#0: i64): i64 S = add<i64>(x#0, 1i64)"
+  let ok := handle { match compile(src) {
+    Err(_) => false
+    Ok(img) => {
+      let r := evaluate(&img, 0, [PInt(10000)], 10001)
+      match r.value { Returned("10000") => r.pages == 1, _ => false }
+    }
+  } } with { overflow() => false, divzero() => false }
+  expect(ok, "10000 calls returned 10000 with one execution page")
+})
+
+perform test("integer operations use the width in NIR", () => {
+  let ok := handle {
+    let narrow := compile("fn plus@0(x#0: i8): i8 S = add<i8>(x#0, 1i8)")
+    let unsigned := compile("fn order@0(): Bool S = lt(1u64, 18446744073709551615u64)")
+    match #(narrow, unsigned) {
+      #(Ok(a), Ok(b)) => match #(evaluate(&a, 0, [PInt(127)], 2).value, evaluate(&b, 0, Nil, 2).value) {
+        #(Failed(e), Returned("true")) => e == "overflow"
+        _ => false
+      }
+      _ => false
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "i8 overflows and the high u64 bit is unsigned")
+})
+
+perform test("a call site names only the bound slot kept across a move", () => {
+  let src := "fn f@0(x#0: i64, y#1: i64): i64 S = { builtin drop(move x#0): Unit; let z#2 := g@1(copy y#1) tier S: i64; move z#2 }\nfn g@1(x#0: i64): i64 S = x#0"
+  let ok := handle { match compile(src) {
+    Ok(img) => match Vec::get(&img.bodies, 0) {
+      Some(b) => match b.sites {
+        Cons(s, Nil) => match s.bound {
+          Cons(l, Nil) => l.id == 1 && l.slot.width == 1 && match Vec::get(&img.code, s.pc) { Some(w) => w == number(CallBody), None => false }
+          _ => false
+        }
+        _ => false
+      }
+      None => false
+    }
+    Err(_) => false
+  } } with { overflow() => false }
+  expect(ok, "site pc is the call, x is dead, y is bound, z is not yet bound")
+})
+
+perform test("the saved ISA image preserves concrete type arguments of each operation use", () => {
+  let source := "op 0 observe(): Unit resume 1\nfn main@0(): Unit O = { perform observe() resume 1 instance<i64>() -> Unit legacy: Unit; perform observe() resume 1 instance<Text>() -> Unit legacy: Unit }"
+  let result := handle {
+    match compile(source) {
+      Err(e) => Err(e)
+      Ok(img) => match encode_image(&img) {
+        Err(e) => Err(e)
+        Ok(code) => match decode_image(code) {
+          Err(e) => Err(e)
+          Ok(saved) => match #(Vec::get(&saved.effects, 0), Vec::get(&saved.effects, 1)) {
+            #(Some(a), Some(b)) => match #(a.type_args, b.type_args) {
+              #(Cons(NInt(NW64), Nil), Cons(NText, Nil)) => Ok(())
+              _ => Err("concrete types changed")
+            }
+            _ => Err("missing perform site")
+          }
+        }
+      }
+    }
+  } with { overflow() => Err("overflow") }
+  match result { Ok(_) => expect(true, "typed host operations"), Err(e) => expect(false, e) }
+})

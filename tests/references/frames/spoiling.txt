@@ -1,0 +1,65 @@
+@1.frames 151
+world main
+camera 0 0 16 4
+size 64 16 100
+rect 0 0 1 1 1000
+rect 5 2 1 1 16711935
+world spoiling::side
+camera 0 0 16 4
+size 32 8 300
+rect 0 1 1 1 2000
+
+@2.frames 169
+world main
+camera 0 0 16 4
+size 64 16 101
+rect 0 0 1 1 1010
+rect 1 0 1 1 1011
+rect 5 2 1 1 16711935
+world spoiling::side
+camera 0 0 16 4
+size 32 8 301
+rect 1 1 1 1 2001
+
+@3.frames 187
+world main
+camera 0 0 16 4
+size 64 16 102
+rect 0 0 1 1 1020
+rect 1 0 1 1 1021
+rect 2 0 1 1 1022
+rect 5 2 1 1 16711935
+world spoiling::side
+camera 0 0 16 4
+size 32 8 302
+rect 2 1 1 1 2002
+
+@4.frames 205
+world main
+camera 0 0 16 4
+size 64 16 103
+rect 0 0 1 1 1030
+rect 1 0 1 1 1031
+rect 2 0 1 1 1032
+rect 3 0 1 1 1033
+rect 5 2 1 1 16711935
+world spoiling::side
+camera 0 0 16 4
+size 32 8 303
+rect 3 1 1 1 2003
+
+@5.frames 223
+world main
+camera 0 0 16 4
+size 64 16 104
+rect 0 0 1 1 1040
+rect 1 0 1 1 1041
+rect 2 0 1 1 1042
+rect 3 0 1 1 1043
+rect 4 0 1 1 1044
+rect 5 2 1 1 16711935
+world spoiling::side
+camera 0 0 16 4
+size 32 8 304
+rect 4 1 1 1 2004
+

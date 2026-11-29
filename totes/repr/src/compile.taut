@@ -1,0 +1,1523 @@
+import "normalize.taut" { after_id, after_params, after_binders, nested_call, bind_operands }
+import llvm::walk { w_free_locals }
+import "clone.taut" { needs_clone }
+import std::base
+import std::list
+import nir::syntax
+import nir::read { nir_read }
+import nir::blocks { b_children, b_operands, b_with_operands, b_stops, l_perform_here, b_has_control_in_args, b_compile, BDec, BBranch }
+import nir::model {
+  NTy,
+  NWidth,
+  NIndirect,
+  NCapturedRef,
+  NOp, NQuant,
+  NExpr,
+  NKind,
+  NTier,
+  NCase,
+  NLocal,
+  NParam,
+  NRepr,
+  NUse,
+  NPlaceOf,
+  NHandle, NOpArm, NArmKind,
+  NFieldRef,
+  NField,
+  NArg,
+  NPat,
+  NArm,
+  NStmt,
+  NBlock,
+  NCallee,
+  NCall,
+  NClosure,
+  NArith,
+  NCmp,
+  NFn, NCtor,  NData,
+  n_ty_eq, n_ty_parts
+}
+import "descriptor.taut" { Descriptor, Field, Variant, no_row }
+import "types.taut" { intern, at, add_capture_types }
+import "isa.taut" {
+  Opcode,
+  Image,
+  Body,
+  Slot,
+  Local,
+  Site,
+  Argument,
+  Operation, image_name, intern_name, EffectSite, HandlerArm, HandlerTable, ResumeSite,
+  CallSite,
+  image,
+  emit,
+  patch,
+  text_id,
+  number
+}
+import "word.taut" { int_word, float_word }
+
+struct Job { name: Option(Text), params: List(NParam), ret: NTy, body: NExpr, captures: List(Local) }
+struct Build {
+  img: Image,
+  ds: List(NData),
+  ops: List(NOp),
+  jobs: Vec(Job),
+  ids: List(Nat × u64),
+  error: Option(Text)
+}
+struct Frame { first_anf: Nat, next_anf: Nat, locals: List(Local), live: List(Local), sites: List(Site), words: u64 }
+struct Location { addr: Slot, ty: NTy, through_shared: Bool }
+
+fn reg(offset: u64, width: u64, ty: NTy): Slot { Slot { offset: offset, width: width, ty: ty } }
+fn bad(
+  c: &mut Build,
+  message: Text
+): Unit { match c.error { None => { c.error := Some(message) }, Some(_) => {} } }
+fn layout(c: &mut Build, ty: NTy): Descriptor ! {div, overflow} {
+  match intern(c.ds, &mut c.img.types, ty) {
+    Ok(id) => match at(&c.img.types, id) {
+      Some(d) => d,
+      None => { bad(&mut c, "missing descriptor"); Descriptor { ty: ty, plain_row: false, words: 0, variants: Nil, id: no_row() } }
+    }
+    Err(e) => { bad(&mut c, e); Descriptor { ty: ty, plain_row: false, words: 0, variants: Nil, id: no_row() } }
+  }
+}
+fn slot(c: &mut Build, f: &mut Frame, ty: NTy): Slot ! {div, overflow} {
+  let d := layout(&mut c, ty)
+  let offset := f.words
+  f.words := offset + d.words
+  reg(offset, d.words, ty)
+}
+fn local(xs: List(Local), id: Nat): Option(Slot) {
+  match xs { Nil => None, Cons(x, rest) => if x.id == id { Some(x.slot) } else { local(rest, id) } }
+}
+fn remove_local(xs: List(Local), id: Nat): List(Local) {
+  match xs {
+    Nil => Nil,
+    Cons(x, rest) => if x.id == id { rest } else { Cons(x, remove_local(rest, id)) }
+  }
+}
+fn existing(c: &mut Build, f: &Frame, id: Nat): Slot {
+  match local(
+    f.locals,
+    id
+  ) { Some(s) => s, None => { bad(&mut c, "unbound local"); reg(0, 0, NUnit) } }
+}
+fn bind_slot(f: &mut Frame, id: Nat, name: Option(u64), s: Slot): Unit {
+  let entry := Local { name: name, id: id, slot: s }
+  f.locals := Cons(entry, f.locals)
+  f.live := Cons(entry, remove_local(f.live, id))
+}
+fn operation(
+  c: &mut Build,
+  op: Opcode,
+  a: u64,
+  b: u64,
+  d: u64
+): Unit { let pc := emit(&mut c.img, op, a, b, d) }
+fn here(c: &Build): u64 { Vec::len(&c.img.code) }
+fn trap(
+  c: &mut Build,
+  why: Text
+): Unit { let id := text_id(&mut c.img, why); operation(&mut c, Fail, id, 0, 0) }
+fn move_row(c: &mut Build, dst: Slot, src: Slot): Unit {
+  if dst.width != src.width {
+    bad(&mut c, "incompatible row widths")
+  } else if dst.offset != src.offset && dst.width != 0 {
+    operation(&mut c, CopyRow, dst.offset, src.offset, dst.width)
+  }
+}
+fn reference(t: NTy): Option(NTy) {
+  match t { NRef(a) => Some(a), NRefMut(a) => Some(a), _ => None }
+}
+fn locate(c: &mut Build, f: &mut Frame, s: Slot): Location ! {div, overflow} {
+  match reference(s.ty) {
+    Some(t) => Location { addr: s, ty: t, through_shared: false }
+    None => {
+      let p := slot(&mut c, &mut f, NRef(s.ty))
+      operation(&mut c, Addr, p.offset, s.offset, 0)
+      Location { addr: p, ty: s.ty, through_shared: false }
+    }
+  }
+}
+fn field_named(fs: List(Field), name: Text): Option(Field) {
+  match fs {
+    Nil => None,
+    Cons(x, rest) => if x.label == Some(name) { Some(x) } else { field_named(rest, name) }
+  }
+}
+fn field_ref(c: &mut Build, f: &mut Frame, p: Location, fld: Field): Location ! {div, overflow} {
+  let s := slot(&mut c, &mut f, NRef(fld.ty))
+  operation(&mut c, OffsetAddr, s.offset, p.addr.offset, fld.offset)
+  match fld.storage {
+    NDirect => {}
+    _ => {
+      operation(&mut c, LoadRow, s.offset, s.offset, 1)
+      operation(&mut c, OffsetAddr, s.offset, s.offset, 1)
+    }
+  }
+  Location {
+    addr: s,
+    ty: fld.ty,
+    through_shared: p.through_shared || match fld.storage { NShared => true, _ => false }
+  }
+}
+fn next_field(
+  c: &mut Build,
+  f: &mut Frame,
+  p: Location,
+  key: NFieldRef
+): Location ! {div, overflow} {
+  // A place whose type is a borrow (a field declared `&T`) is read through:
+  // its fields are those of what it points at.
+  let base := match reference(p.ty) {
+    None => p
+    Some(t) => {
+      let at := slot(&mut c, &mut f, NRef(t))
+      operation(&mut c, LoadRow, at.offset, p.addr.offset, 1)
+      Location { addr: at, ty: t, through_shared: p.through_shared }
+    }
+  }
+  let d := layout(&mut c, base.ty)
+  match d.variants {
+    Cons(v, _) => {
+      let found := match key.index {
+        Some(i) => List::nth(&v.fields, i),
+        None => field_named(v.fields, key.name)
+      }
+      match found {
+        Some(x) => field_ref(&mut c, &mut f, base, x),
+        None => { bad(&mut c, "missing field"); base }
+      }
+    }
+    Nil => { bad(&mut c, "field of scalar"); base }
+  }
+}
+fn path(
+  c: &mut Build,
+  f: &mut Frame,
+  p: Location,
+  fs: List(NFieldRef)
+): Location ! {div, overflow} {
+  match fs {
+    Nil => p,
+    Cons(x, rest) => {
+      let next := next_field(&mut c, &mut f, p, x); path(&mut c, &mut f, next, rest)
+    }
+  }
+}
+fn place(c: &mut Build, f: &mut Frame, p: NPlaceOf): Location ! {div, overflow} {
+  let s := existing(&mut c, &f, p.local.id)
+  let start := locate(&mut c, &mut f, s)
+  path(&mut c, &mut f, start, p.path)
+}
+
+fn literal(neg: Bool, n: Nat): u64 ! {overflow} {
+  let w := U64::of_nat(n)
+  if neg { U64::wrapping_sub(0, w) } else { w }
+}
+fn float_lit(t: Text): Option(Float) {
+  if t == "nan" { Some(Float::of_bits(9221120237041090560)) } else if t == "inf" {
+    Some(Float::of_bits(9218868437227405312))
+  } else if t == "-inf" { Some(Float::of_bits(18442240474082181120)) } else { Float::of_text(t) }
+}
+fn is_float(t: NTy): Bool { match t { NFloat => true, _ => false } }
+fn arith(op: NArith, t: NTy): Opcode {
+  if is_float(t) {
+    match op { NAdd => AddF64, NSub => SubF64, NMul => MulF64, NDivide => DivF64, NNeg => NegF64 }
+  } else {
+    match op { NAdd => AddI64, NSub => SubI64, NMul => MulI64, NDivide => DivI64, NNeg => NegI64 }
+  }
+}
+fn compare(op: NCmp, t: NTy): Opcode {
+  if is_float(t) { match op { NLt => LtF64, NLe => LeF64, NGt => GtF64, NGe => GeF64 } } else {
+    match op { NLt => LtI64, NLe => LeI64, NGt => GtI64, NGe => GeI64 }
+  }
+}
+fn fun_id(c: &mut Build, ids: List(Nat × u64), id: Nat): u64 {
+  match ids {
+    Nil => { bad(&mut c, "missing function"); 0 },
+    Cons(p, rest) => if p.fst == id { p.snd } else { fun_id(&mut c, rest, id) }
+  }
+}
+fn nums(xs: List(Slot)): List(Argument) {
+  match xs {
+    Nil => Nil,
+    Cons(s, rest) => Cons(Argument { src: s.offset, words: s.width }, nums(rest))
+  }
+}
+fn site(
+  c: &mut Build,
+  f: &mut Frame
+): Unit { f.sites := Cons(Site { pc: here(&c), bound: f.live }, f.sites) }
+fn cap_regs(ls: List(Local)): List(Argument) {
+  match ls {
+    Nil => Nil,
+    Cons(v, rest) => Cons(Argument { src: v.slot.offset, words: v.slot.width }, cap_regs(rest))
+  }
+}
+fn after_caps(xs: List(Local), next: Nat): Nat {
+  match xs { Nil => next, Cons(l, rest) => after_caps(rest, after_id(next, l.id)) }
+}
+fn captured(c: &mut Build, xs: List(NLocal × Bool), ls: List(Local)): List(Local) ! {div, overflow} {
+  match xs {
+    Nil => Nil,
+    Cons(pair, more) => match local(ls, pair.fst.id) {
+      Some(s) => Cons(Local { name: Some(intern_name(&mut c.img, pair.fst.name)), id: pair.fst.id, slot: s }, captured(&mut c, more, ls)),
+      None => captured(&mut c, more, ls)
+    }
+  }
+}
+fn make_closure(c: &mut Build, f: &mut Frame, dst: Slot, id: u64, caps: List(Local)): Unit {
+  let index := Vec::len(&c.img.captures)
+  Vec::push(&mut c.img.captures, cap_regs(caps))
+  operation(&mut c, MakeClosure, dst.offset, id, index)
+}
+fn if_false(
+  c: &mut Build,
+  condition: Slot
+): u64 ! {overflow} { emit(&mut c.img, JumpZero, condition.offset, 0, 0) + 2 }
+fn jump(c: &mut Build): u64 ! {overflow} { emit(&mut c.img, Jump, 0, 0, 0) + 1 }
+fn land(c: &mut Build, word: u64): Unit { let pc := here(&c); patch(&mut c.img, word, pc) }
+
+mutual {
+  fn expr(c: &mut Build, f: &mut Frame, e: NExpr): Slot ! {div, overflow} {
+    let dst := slot(&mut c, &mut f, e.ty)
+    into(&mut c, &mut f, e, dst, true)
+    dst
+  }
+  fn args(c: &mut Build, f: &mut Frame, xs: List(NExpr)): List(Slot) ! {div, overflow} {
+    match xs {
+      Nil => Nil
+      Cons(x, more) => {
+        let s := match reusable_operand(&c, &f, x, more) {
+          Some(v) => {
+            match x.kind { NRead(l, NMove) => { f.live := remove_local(f.live, l.id) }, _ => {} }; v
+          }
+          None => expr(&mut c, &mut f, x)
+        }
+        Cons(s, args(&mut c, &mut f, more))
+      }
+    }
+  }
+  fn binary(
+    c: &mut Build,
+    f: &mut Frame,
+    xs: List(NExpr),
+    dst: Slot,
+    op: Opcode
+  ): Unit ! {div, overflow} {
+    match args(&mut c, &mut f, xs) {
+      Cons(a, Cons(b, Nil)) => operation(&mut c, op, dst.offset, a.offset, b.offset)
+      Cons(a, Nil) => operation(&mut c, op, dst.offset, a.offset, a.offset)
+      _ => bad(&mut c, "arity")
+    }
+  }
+  fn construct(
+    c: &mut Build,
+    f: &mut Frame,
+    dst: Slot,
+    fs: List(Field),
+    xs: List(NArg)
+  ): Unit ! {div, overflow} {
+    match #(fs, xs) {
+      #(Nil, Nil) => {}
+      #(Cons(fld, rest), Cons(arg, more)) => {
+        let s := expr(&mut c, &mut f, arg.value)
+        let place := dst.offset + fld.offset
+        match fld.storage {
+          NDirect => operation(&mut c, CopyRow, place, s.offset, s.width)
+          _ => operation(&mut c, BoxRow, place, s.offset, s.width)
+        }
+        construct(&mut c, &mut f, dst, rest, more)
+      }
+      _ => bad(&mut c, "constructor arity")
+    }
+  }
+  fn branch(
+    c: &mut Build,
+    f: &mut Frame,
+    cond: NExpr,
+    yes: NExpr,
+    no: Option(NExpr),
+    dst: Slot,
+    enter_yes: Bool,
+    enter_no: Bool
+  ): Unit ! {div, overflow} {
+    let test := expr(&mut c, &mut f, cond)
+    let other := if_false(&mut c, test)
+    let outer := f.live
+    if enter_yes { operation(&mut c, BlockEntry, 0, 0, 0) }
+    into(&mut c, &mut f, yes, dst, false)
+    let finish := jump(&mut c)
+    land(&mut c, other)
+    f.live := outer
+    match no {
+      None => {},
+      Some(e) => {
+        if enter_no { operation(&mut c, BlockEntry, 0, 0, 0) }; into(&mut c, &mut f, e, dst, false)
+      }
+    }
+    land(&mut c, finish)
+    operation(&mut c, BlockEntry, 0, 0, 0)
+  }
+  fn text_case(c: &mut Build, f: &mut Frame, t: Text, loc: Location): u64 ! {div, overflow} {
+    let actual := slot(&mut c, &mut f, NText)
+    let literal_slot := slot(&mut c, &mut f, NText)
+    let same := slot(&mut c, &mut f, NBool)
+    let index := Vec::len(&c.img.literals)
+    Vec::push(&mut c.img.literals, t)
+    operation(&mut c, TextLit, literal_slot.offset, index, 0)
+    operation(&mut c, LoadRow, actual.offset, loc.addr.offset, 1)
+    let site_id := Vec::len(&c.img.calls)
+    Vec::push(&mut c.img.calls, CallSite { args: nums([actual, literal_slot]), independent: false, host: None })
+    match intern(c.ds, &mut c.img.types, NText) {
+      Ok(id) => operation(&mut c, TypedEq, same.offset, id, site_id)
+      Err(e) => bad(&mut c, e)
+    }
+    if_false(&mut c, same)
+  }
+  // Each node is an entry of the match decision graph (each one charges a back edge).
+  // Within a match, the arm entries precede the decision blocks.
+  fn decisions(
+    c: &mut Build,
+    f: &mut Frame,
+    root: Location,
+    tree: BDec,
+    paths: List(List(Nat) × Location),
+    arms: List(NArm),
+    dst: Slot
+  ): Unit ! {div, overflow} {
+    operation(&mut c, BlockEntry, 0, 0, 0)
+    match tree {
+      BFail => trap(&mut c, "unreachable")
+      BSwitch(path, cs, fallback) => match path_location(paths, path) {
+        None => bad(&mut c, "missing match path")
+        Some(loc) => choose_case(&mut c, &mut f, root, loc, path, cs, fallback, paths, arms, dst)
+      }
+      BLeaf(index, _) => decision_arm(&mut c, &mut f, root, index, None, false, paths, arms, dst)
+      BGuard(index, binds, other) => {
+        let has_bindings := match binds { Nil => false, _ => true }
+        decision_arm(&mut c, &mut f, root, index, Some(other), has_bindings, paths, arms, dst)
+      }
+    }
+  }
+  fn decision_arm(
+    c: &mut Build,
+    f: &mut Frame,
+    root: Location,
+    index: Nat,
+    fallback: Option(BDec),
+    bindings: Bool,
+    paths: List(List(Nat) × Location),
+    arms: List(NArm),
+    dst: Slot
+  ): Unit ! {div, overflow} {
+    match List::nth(&arms, index) {
+      None => bad(&mut c, "missing match arm")
+      Some(arm) => {
+        let outer := f.locals
+        let live := f.live
+        bind_pattern(&mut c, &mut f, arm.pat, Nil, paths)
+        let guard_edge := match arm.guard {
+          Some(g) => Some(if_false(&mut c, expr(&mut c, &mut f, g))),
+          None => None
+        }
+        operation(&mut c, BackEdge, 0, 0, 0)
+        operation(&mut c, BlockEntry, 0, 0, 0)
+        into(&mut c, &mut f, arm.body, dst, false)
+        let end := jump(&mut c)
+        f.locals := outer
+        f.live := live
+        match #(guard_edge, fallback) {
+          #(Some(edge), Some(other)) => {
+            land(&mut c, edge)
+            if bindings {
+              operation(&mut c, BlockEntry, 0, 0, 0); operation(&mut c, BackEdge, 0, 0, 0)
+            }
+            decisions(&mut c, &mut f, root, other, paths, arms, dst)
+          }
+          _ => {}
+        }
+        land(&mut c, end)
+      }
+    }
+  }
+  fn choose_case(
+    c: &mut Build,
+    f: &mut Frame,
+    root: Location,
+    loc: Location,
+    path: List(Nat),
+    cs: List(BBranch),
+    fallback: Option(BDec),
+    paths: List(List(Nat) × Location),
+    arms: List(NArm),
+    dst: Slot
+  ): Unit ! {div, overflow} {
+    match cs {
+      Nil => match fallback {
+        Some(d) => decisions(&mut c, &mut f, root, d, paths, arms, dst),
+        None => trap(&mut c, "match")
+      }
+      Cons(branch, rest) => {
+        let fails := match branch.case {
+          NCaseCtor(tag, _) => match loc.ty {
+            NPair(_, _) => Nil,
+            _ => [test_word(&mut c, &mut f, loc, U64::of_nat(tag))]
+          }
+          NCaseInt(neg, n) => [test_word(&mut c, &mut f, loc, literal(neg, n))]
+          NCaseNat(n) => [test_word(&mut c, &mut f, loc, U64::of_nat(n))]
+          NCaseBool(b) => [test_word(&mut c, &mut f, loc, if b { 1 } else { 0 })]
+          NCaseText(t) => [text_case(&mut c, &mut f, t, loc)]
+          NCaseVariant(_) => { bad(&mut c, "union has no word layout"); Nil }
+        }
+        let children := match branch.case {
+          NCaseCtor(tag, _) => {
+            let d := layout(&mut c, loc.ty)
+            match List::nth(&d.variants, tag) {
+              Some(v) => case_paths(&mut c, &mut f, loc, path, v.fields, 0, paths),
+              None => paths
+            }
+          }
+          _ => paths
+        }
+        decisions(&mut c, &mut f, root, branch.next, children, arms, dst)
+        let end := jump(&mut c)
+        land_all(&mut c, fails)
+        choose_case(&mut c, &mut f, root, loc, path, rest, fallback, paths, arms, dst)
+        land(&mut c, end)
+      }
+    }
+  }
+  fn invoke(
+    c: &mut Build,
+    f: &mut Frame,
+    x: NCall,
+    dst: Slot,
+    independent: Bool
+  ): Unit ! {div, overflow} {
+    let dropped := match #(x.callee, x.args) {
+      #(NCallBuiltin("drop"), Cons(arg, Nil)) => match arg.kind {
+        NRead(l, _) => { f.live := remove_local(f.live, l.id); true }
+        NUnitLit => true
+        _ => false
+      }
+      _ => false
+    }
+    if not(dropped) { emit_call(&mut c, &mut f, x, dst, independent) }
+  }
+  fn emit_call(
+    c: &mut Build,
+    f: &mut Frame,
+    x: NCall,
+    dst: Slot,
+    independent: Bool
+  ): Unit ! {div, overflow} {
+    match x.callee {
+      NCallBuiltin(name) => {
+        // A builtin works on values: an argument given as a borrow
+        // (`Text::compare(&a, &b)`) is read through.
+        let operands := values(&mut c, &mut f, args(&mut c, &mut f, x.args))
+        site(&mut c, &mut f)
+        builtin(&mut c, name, operands, dst)
+      }
+      NCallCont(k) => match args(&mut c, &mut f, x.args) {
+        Cons(value, Nil) => {
+          let id := Vec::len(&c.img.resumes)
+          Vec::push(&mut c.img.resumes, ResumeSite { k: k.id, argument: value, result: dst })
+          site(&mut c, &mut f)
+          match local(f.locals, k.id) {
+            Some(ref_slot) => match ref_slot.ty {
+              NStd("$continuation", Cons(wake, Cons(answer, Nil))) => if n_ty_eq(wake, value.ty) && n_ty_eq(answer, dst.ty) {
+                operation(&mut c, ResumeCapture, id, ref_slot.offset, 0)
+              } else { bad(&mut c, "captured continuation signature mismatch") }
+              _ => bad(&mut c, "resume operand is not a continuation")
+            }
+            None => operation(&mut c, ResumeLocal, id, 0, 0)
+          }
+        }
+        _ => bad(&mut c, "continuation expects one argument")
+      }
+      target => {
+        // A callable expression is evaluated before its arguments.
+        let callable := match target {
+          NCallInst(id) => fun_id(&mut c, c.ids, id)
+          NCallLocal(l) => {
+            let s := existing(&mut c, &f, l.id)
+            let t := match reference(s.ty) { Some(inner) => inner, None => s.ty }
+            let v := slot(&mut c, &mut f, t)
+            match reference(s.ty) {
+              Some(_) => operation(&mut c, LoadRow, v.offset, s.offset, 1)
+              None => move_row(&mut c, v, s)
+            }
+            v.offset
+          }
+          NCallValue(e) => expr(&mut c, &mut f, e).offset
+          _ => { bad(&mut c, "unsupported call"); 0 }
+        }
+        let operands := args(&mut c, &mut f, x.args)
+        let index := Vec::len(&c.img.calls)
+        // A closure may turn out to be a host function. Its call then stops as
+        // this operation, which records the typed operands and destination.
+        let host := match target {
+          NCallInst(_) => None
+          _ => {
+            let id := Vec::len(&c.img.effects)
+            let symbol := intern_name(&mut c.img, "$host")
+            Vec::push(&mut c.img.effects, EffectSite { type_args: Nil, name: symbol, args: operands, result: dst, quantity: NQOne })
+            Some(id)
+          }
+        }
+        Vec::push(&mut c.img.calls, CallSite { args: nums(operands), independent: independent, host: host })
+        let op := match target { NCallInst(_) => CallBody, _ => CallClosure }
+        site(&mut c, &mut f)
+        operation(&mut c, op, dst.offset, callable, index)
+      }
+    }
+  }
+  fn block(c: &mut Build, f: &mut Frame, b: NBlock, dst: Slot): Unit ! {div, overflow} {
+    let bindings := f.locals
+    stmts(&mut c, &mut f, b.stmts)
+    match b.tail { None => {}, Some(e) => into(&mut c, &mut f, e, dst, false) }
+    f.live := retain_scope(f.live, bindings)
+    f.locals := bindings
+  }
+  // Where the value `e` reads lies: the local or the field it names, or a
+  // temporary holding what it evaluates to.
+  fn read_location(c: &mut Build, f: &mut Frame, e: NExpr): Location ! {div, overflow} {
+    match e.kind {
+      NRead(l, _) => { let s := existing(&mut c, &f, l.id); locate(&mut c, &mut f, s) }
+      NFieldOf(x, key, _, _) => {
+        let base := read_location(&mut c, &mut f, x)
+        next_field(&mut c, &mut f, base, key)
+      }
+      _ => { let s := expr(&mut c, &mut f, e); locate(&mut c, &mut f, s) }
+    }
+  }
+  fn stmts(c: &mut Build, f: &mut Frame, ss: List(NStmt)): Unit ! {div, overflow} {
+    match ss {
+      Nil => {}
+      Cons(s, rest) => {
+        match s {
+          NLet(l, ty, e, _) => {
+            // `let ref x: &T := copy place: T` binds `x` to the place the
+            // initializer reads: the slot of a `ref` local holds an address,
+            // and the initializer is written with the type it reads through.
+            let by_address := match l.repr { NRefRepr => true, NRefMutRepr => true, _ => false }
+            let given := match reference(e.ty) { Some(_) => true, None => false }
+            if by_address && not(given) {
+              let t := match reference(ty) {
+                Some(_) => ty
+                None => match l.repr { NRefMutRepr => NRefMut(ty), _ => NRef(ty) }
+              }
+              let v := slot(&mut c, &mut f, t)
+              let loc := read_location(&mut c, &mut f, e)
+              move_row(&mut c, v, loc.addr)
+              bind_slot(&mut f, l.id, Some(intern_name(&mut c.img, l.name)), v)
+            } else {
+              let v := slot(&mut c, &mut f, ty)
+              into(&mut c, &mut f, e, v, l.id >= f.first_anf)
+              bind_slot(&mut f, l.id, Some(intern_name(&mut c.img, l.name)), v)
+            }
+          }
+          NVar(l, ty, e) => {
+            let v := slot(
+              &mut c,
+              &mut f,
+              ty
+            ); into(&mut c, &mut f, e, v, false); bind_slot(&mut f, l.id, Some(intern_name(&mut c.img, l.name)), v)
+          }
+          NAssign(dest, value) => {
+            let s := slot(&mut c, &mut f, value.ty); into(&mut c, &mut f, value, s, false)
+            let p := place(&mut c, &mut f, dest)
+            operation(&mut c, StoreRow, p.addr.offset, s.offset, s.width)
+            match dest.path {
+              Nil => {
+                let v := existing(
+                  &mut c,
+                  &f,
+                  dest.local.id
+                ); f.live := Cons(
+                  Local { name: Some(intern_name(&mut c.img, dest.local.name)), id: dest.local.id, slot: v },
+                  remove_local(f.live, dest.local.id)
+                )
+              },
+              _ => {}
+            }
+          }
+          NExprStmt(e) => {
+            let discard := slot(&mut c, &mut f, e.ty); into(&mut c, &mut f, e, discard, false)
+          }
+          NReturn(v) => match v {
+            None => operation(&mut c, ReturnRow, 0, 0, 0),
+            Some(e) => {
+              let s := slot(
+                &mut c,
+                &mut f,
+                e.ty
+              ); into(
+                &mut c,
+                &mut f,
+                e,
+                s,
+                false
+              ); operation(&mut c, ReturnRow, s.offset, s.width, 0)
+            }
+          }
+          NWhile(cond, body, _) => {
+            let start := here(&c)
+            operation(&mut c, BlockEntry, 0, 0, 0)
+            let test := expr(&mut c, &mut f, cond)
+            let done := if_false(&mut c, test)
+            operation(&mut c, BlockEntry, 0, 0, 0)
+            block(&mut c, &mut f, body, reg(0, 0, NUnit))
+            operation(&mut c, BackEdge, 0, 0, 0)
+            operation(&mut c, Jump, start, 0, 0)
+            land(&mut c, done)
+            operation(&mut c, BlockEntry, 0, 0, 0)
+          }
+        }
+        stmts(&mut c, &mut f, rest)
+      }
+    }
+  }
+  fn into(
+    c: &mut Build,
+    f: &mut Frame,
+    e: NExpr,
+    dst: Slot,
+    independent: Bool
+  ): Unit ! {div, overflow} {
+    if nested_call(b_operands(e)) {
+      let scope := f.locals
+      let explicit := explicit_callee(&mut c, &f, e)
+      let bindings := bind_operands(b_operands(explicit), &mut f.next_anf)
+      stmts(&mut c, &mut f, bindings.fst)
+      emit_expr(&mut c, &mut f, b_with_operands(explicit, bindings.snd), dst, independent, b_has_control_in_args(e))
+      f.live := retain_scope(f.live, scope)
+      f.locals := scope
+    } else { emit_expr(&mut c, &mut f, e, dst, independent, false) }
+  }
+  fn handle_expr(c: &mut Build, f: &mut Frame, h: NHandle, dst: Slot): Unit ! {div, overflow} {
+    let entered := emit(&mut c.img, PushHandler, 0, 0, 0)
+    let outer := f.locals
+    let active := f.live
+    operation(&mut c, BlockEntry, 0, 0, 0)
+    let body_result := slot(&mut c, &mut f, h.body.ty)
+    into(&mut c, &mut f, h.body, body_result, false)
+    operation(&mut c, LeaveHandler, 0, 0, 0)
+    match h.ret {
+      None => move_row(&mut c, dst, body_result)
+      Some(ret) => {
+        let loc := locate(&mut c, &mut f, body_result)
+        let rejected := arm_pattern(&mut c, &mut f, ret.pat, loc)
+        into(&mut c, &mut f, ret.body, dst, false)
+        match rejected { Nil => {}, _ => {
+          let skip := jump(&mut c)
+          land_all(&mut c, rejected)
+          trap(&mut c, "return pattern")
+          land(&mut c, skip)
+        } }
+      }
+    }
+    operation(&mut c, FinishHandler, dst.offset, dst.width, 0)
+    f.locals := outer
+    f.live := active
+    let arms := handler_arms(&mut c, &mut f, h.arms, dst, h.detached)
+    let id := Vec::len(&c.img.handlers)
+    let join := here(&c)
+    Vec::push(&mut c.img.handlers, HandlerTable { arms: arms, result: dst, join: join })
+    patch(&mut c.img, entered + 1, id)
+    operation(&mut c, BlockEntry, 0, 0, 0)
+  }
+  fn handler_arms(c: &mut Build, f: &mut Frame, xs: List(NOpArm), dst: Slot, detached: Bool): List(HandlerArm) ! {div, overflow} {
+    match xs {
+      Nil => Nil
+      Cons(a, rest) => {
+        let outer := f.locals
+        let active := f.live
+        let entry := here(&c)
+        operation(&mut c, BlockEntry, 0, 0, 0)
+        let declared := operation_decl(c.ops, a.op)
+        let tys := match a.inst {
+          Some(inst) => inst.params
+          None => match a.params { Nil => match declared { Some(op) => op.params, None => Nil }, _ => a.params }
+        }
+        let ps := arm_params(&mut c, &mut f, a.pats, tys)
+        if detached { match #(a.k, declared) {
+          #(Some(k), Some(op)) => {
+            let wake := match a.inst { Some(i) => i.answer, None => op.result }
+            let ref_slot := slot(&mut c, &mut f, NStd("$continuation", [wake, dst.ty]))
+            bind_slot(&mut f, k.id, Some(intern_name(&mut c.img, k.name)), ref_slot)
+            operation(&mut c, CaptureContinuation, ref_slot.offset, 0, 0)
+          }
+          _ => {}
+        } }
+        let guard := match a.guard { None => Nil, Some(g) => [if_false(&mut c, expr(&mut c, &mut f, g))] }
+        operation(&mut c, BackEdge, 0, 0, 0)
+        operation(&mut c, BlockEntry, 0, 0, 0)
+        let result := match a.kind { NArmDirect => slot(&mut c, &mut f, a.body.ty), _ => dst }
+        into(&mut c, &mut f, a.body, result, false)
+        operation(&mut c, FinishHandler, result.offset, result.width, 0)
+        land_all(&mut c, List::append(ps.snd, guard))
+        operation(&mut c, DeclineArm, 0, 0, 0)
+        f.locals := outer
+        f.live := active
+        let name := match declared { Some(op) => op.name, None => { bad(&mut c, "unknown handler operation"); "" } }
+        let symbol := intern_name(&mut c.img, name)
+        let arm := HandlerArm { name: symbol, kind: a.kind, entry: entry, params: ps.fst, k: match a.k { Some(k) => Some(k.id), None => None } }
+        Cons(arm, handler_arms(&mut c, &mut f, rest, dst, detached))
+      }
+    }
+  }
+  fn arm_params(c: &mut Build, f: &mut Frame, ps: List(NPat), tys: List(NTy)): List(Slot) × List(u64) ! {div, overflow} {
+    match #(ps, tys) {
+      #(Nil, Nil) => #(Nil, Nil)
+      #(Cons(p, tail), Cons(t, more)) => {
+        let value := slot(&mut c, &mut f, t)
+        let loc := locate(&mut c, &mut f, value)
+        let misses := arm_pattern(&mut c, &mut f, p, loc)
+        let rest := arm_params(&mut c, &mut f, tail, more)
+        #(Cons(value, rest.fst), List::append(misses, rest.snd))
+      }
+      _ => { bad(&mut c, "handler argument arity"); #(Nil, Nil) }
+    }
+  }
+  fn arm_pattern(c: &mut Build, f: &mut Frame, p: NPat, loc: Location): List(u64) ! {div, overflow} {
+    match p {
+      NWild => Nil
+      NBind(_, _) => { bind_pattern(&mut c, &mut f, p, Nil, [#(Nil, loc)]); Nil }
+      NIntPat(neg, n) => [test_word(&mut c, &mut f, loc, literal(neg, n))]
+      NNatPat(n) => [test_word(&mut c, &mut f, loc, U64::of_nat(n))]
+      NBoolPat(b) => [test_word(&mut c, &mut f, loc, if b { 1 } else { 0 })]
+      NTextPat(t) => [text_case(&mut c, &mut f, t, loc)]
+      NCtorPat(ctor, ps) => {
+        let misses := match loc.ty { NPair(_, _) => Nil, _ => [test_word(&mut c, &mut f, loc, U64::of_nat(ctor.index))] }
+        let d := layout(&mut c, loc.ty)
+        match List::nth(&d.variants, ctor.index) {
+          Some(v) => List::append(misses, arm_fields(&mut c, &mut f, ps, v.fields, loc))
+          None => { bad(&mut c, "handler pattern constructor"); misses }
+        }
+      }
+      NInjectPat(_, _, _) => { bad(&mut c, "union has no word layout"); Nil }
+    }
+  }
+  fn arm_fields(c: &mut Build, f: &mut Frame, ps: List(NPat), fs: List(Field), loc: Location): List(u64) ! {div, overflow} {
+    match #(ps, fs) {
+      #(Nil, Nil) => Nil
+      #(Cons(p, more), Cons(field, rest)) => {
+        let child := field_ref(&mut c, &mut f, loc, field)
+        let misses := arm_pattern(&mut c, &mut f, p, child)
+        List::append(misses, arm_fields(&mut c, &mut f, more, rest, loc))
+      }
+      _ => { bad(&mut c, "handler pattern arity"); Nil }
+    }
+  }
+  fn emit_expr(c: &mut Build, f: &mut Frame, e: NExpr, dst: Slot, independent: Bool, nested_control: Bool): Unit ! {div, overflow} {
+    match e.kind {
+      NUnitLit => {}
+      NIntLit(neg, n) => operation(&mut c, Literal, dst.offset, literal(neg, n), 0)
+      NBoolLit(b) => operation(&mut c, Literal, dst.offset, if b { 1 } else { 0 }, 0)
+      NFloatLit(t) => match float_lit(t) {
+        Some(x) => operation(&mut c, Literal, dst.offset, float_word(x), 0),
+        None => bad(&mut c, "invalid Float")
+      }
+      NTextLit(t) => {
+        let id := Vec::len(&c.img.literals); Vec::push(
+          &mut c.img.literals,
+          t
+        ); operation(&mut c, TextLit, dst.offset, id, 0)
+      }
+      NRead(l, use) => {
+        let s := existing(&mut c, &f, l.id)
+        match reference(s.ty) {
+          Some(_) => if n_ty_eq(s.ty, dst.ty) { move_row(&mut c, dst, s) } else {
+            operation(&mut c, LoadRow, dst.offset, s.offset, dst.width)
+          }
+          None => move_row(&mut c, dst, s)
+        }
+        match use { NClone => duplicate(&mut c, dst), _ => {} }
+        match use { NMove => { f.live := remove_local(f.live, l.id) }, _ => {} }
+      }
+      NBorrow(p) => { let loc := place(&mut c, &mut f, p); move_row(&mut c, dst, loc.addr) }
+      NBorrowMut(p) => { let loc := place(&mut c, &mut f, p); move_row(&mut c, dst, loc.addr) }
+      NTempRef(x) => {
+        let s := expr(&mut c, &mut f, x); operation(&mut c, Addr, dst.offset, s.offset, 0)
+      }
+      NDeref(x, use) => {
+        let s := expr(
+          &mut c,
+          &mut f,
+          x
+        ); operation(&mut c, LoadRow, dst.offset, s.offset, dst.width)
+        match use { NClone => duplicate(&mut c, dst), _ => {} }
+      }
+      NFieldOf(x, key, use, storage) => {
+        let s := match x.kind {
+          NRead(l, _) => existing(&mut c, &f, l.id),
+          _ => expr(&mut c, &mut f, x)
+        }
+        let d := layout(&mut c, s.ty)
+        let known_field := match d.variants {
+          Cons(v, Nil) => match key.index {
+            Some(i) => List::nth(&v.fields, i),
+            None => field_named(v.fields, key.name)
+          }
+          _ => None
+        }
+        // A field declared `&T` and read as a `T` is read through the address it holds.
+        let wanted := match reference(e.ty) { Some(_) => true, None => false }
+        match known_field {
+          Some(Field { label: _, ty: field_ty, offset: off, storage: NDirect, row: _ }) => match reference(field_ty) {
+            Some(_) => if wanted { operation(&mut c, CopyRow, dst.offset, s.offset + off, dst.width) } else {
+              operation(&mut c, LoadRow, dst.offset, s.offset + off, dst.width)
+            }
+            None => operation(&mut c, CopyRow, dst.offset, s.offset + off, dst.width)
+          }
+          _ => {
+            let base := locate(&mut c, &mut f, s)
+            let loc := next_field(&mut c, &mut f, base, key)
+            match reference(loc.ty) {
+              Some(t) => if wanted { operation(&mut c, LoadRow, dst.offset, loc.addr.offset, dst.width) } else {
+                let at := slot(&mut c, &mut f, NRef(t))
+                operation(&mut c, LoadRow, at.offset, loc.addr.offset, 1)
+                operation(&mut c, LoadRow, dst.offset, at.offset, dst.width)
+              }
+              None => operation(&mut c, LoadRow, dst.offset, loc.addr.offset, dst.width)
+            }
+          }
+        }
+        match #(use, storage) {
+          #(NClone, _) => duplicate(&mut c, dst),
+          #(NMove, NShared) => duplicate(&mut c, dst),
+          _ => {}
+        }
+      }
+      NArithOf(op, ty, xs) => binary(&mut c, &mut f, xs, dst, integer_opcode(ty, arith(op, ty)))
+      NCmpOf(op, xs) => match xs {
+        Cons(x, Cons(y, Nil)) => if n_ty_eq(
+          x.ty,
+          y.ty
+        ) { binary(&mut c, &mut f, xs, dst, integer_opcode(x.ty, compare(op, x.ty))) } else {
+          trap(&mut c, "expected i64")
+        }
+        _ => bad(&mut c, "comparison arity")
+      }
+      NEqOf(neg, xs) => match xs {
+        Cons(x, Cons(y, Nil)) => {
+          match x.ty {
+            NFloat => binary(&mut c, &mut f, xs, dst, FloatEq)
+            NInt(_) => binary(&mut c, &mut f, xs, dst, WordEq)
+            NBool => binary(&mut c, &mut f, xs, dst, WordEq)
+            t => {
+              let left := expr(&mut c, &mut f, x)
+              let right := expr(&mut c, &mut f, y)
+              let site := Vec::len(&c.img.calls)
+              Vec::push(
+                &mut c.img.calls,
+                CallSite { args: nums([left, right]), independent: false, host: None }
+              )
+              match intern(c.ds, &mut c.img.types, t) {
+                Ok(id) => operation(&mut c, TypedEq, dst.offset, id, site)
+                Err(e) => bad(&mut c, e)
+              }
+            }
+          }
+          if neg { operation(&mut c, NotBool, dst.offset, dst.offset, dst.offset) }
+        }
+        _ => bad(&mut c, "equality arity")
+      }
+      NNot(x) => binary(&mut c, &mut f, [x], dst, NotBool)
+      NIf(cond, yes, no) => branch(&mut c, &mut f, cond, yes, no, dst, true, true)
+      NAnd(x, y) => branch(
+        &mut c,
+        &mut f,
+        x,
+        y,
+        Some(NExpr { kind: NBoolLit(false), ty: NBool }),
+        dst,
+        true,
+        false
+      )
+      NOr(x, y) => branch(
+        &mut c,
+        &mut f,
+        x,
+        NExpr { kind: NBoolLit(true), ty: NBool },
+        Some(y),
+        dst,
+        false,
+        true
+      )
+      NBlockOf(b) => block(&mut c, &mut f, b, dst)
+      NCtorOf(ctor, xs) => {
+        let d := layout(&mut c, dst.ty)
+        operation(&mut c, ClearRow, dst.offset, dst.width, 0)
+        match dst.ty {
+          NPair(_, _) => {},
+          _ => operation(&mut c, Literal, dst.offset, U64::of_nat(ctor.index), 0)
+        }
+        match List::nth(&d.variants, ctor.index) {
+          Some(v) => construct(&mut c, &mut f, dst, v.fields, xs),
+          None => bad(&mut c, "missing constructor")
+        }
+      }
+      NMatchOf(m) => {
+        let s := expr(&mut c, &mut f, m.scrut)
+        let loc := locate(&mut c, &mut f, s)
+        decisions(&mut c, &mut f, loc, b_compile(m), [#(Nil, loc)], m.arms, dst)
+        operation(&mut c, BlockEntry, 0, 0, 0)
+      }
+      NCallOf(x) => {
+        let pure_child := independent && not(b_stops(x.tier))
+        invoke(&mut c, &mut f, x, dst, pure_child)
+        let has_join := match x.tier {
+          NTierS => match x.unwind { Nil => false, _ => true },
+          _ => true
+        }
+        if not(pure_child) && has_join && not(
+          nested_control || b_has_control_in_args(e)
+        ) { operation(&mut c, BlockEntry, 0, 0, 0) }
+      }
+      NFnCast(x) => into(&mut c, &mut f, x, dst, independent)
+      NFnValue(id, _) => {
+        let body := fun_id(&mut c, c.ids, id); make_closure(&mut c, &mut f, dst, body, Nil)
+      }
+      NClosureOf(x) => {
+        let outer := captured(&mut c, w_free_locals(x), f.locals)
+        let caps := prepare_captures(&mut c, &mut f, x, outer)
+        let bound_refs := ref_captures(&mut c, &mut f, x.refs, caps)
+        let id := Vec::len(&c.jobs)
+        Vec::push(
+          &mut c.jobs,
+          Job { name: None, params: x.params, ret: x.ret, body: x.body, captures: bound_refs }
+        )
+        make_closure(&mut c, &mut f, dst, id, bound_refs)
+      }
+      NPerformOf(p) => {
+        let operands := args(&mut c, &mut f, p.args)
+        match op_name(c.ops, p.op) {
+          None => bad(&mut c, "unknown operation")
+          Some(name) => {
+            let id := Vec::len(&c.img.effects)
+            let symbol := intern_name(&mut c.img, name)
+            Vec::push(&mut c.img.effects, EffectSite { type_args: match p.inst { Some(inst) => inst.type_args, None => Nil }, name: symbol, args: operands, result: dst, quantity: p.quant })
+            site(&mut c, &mut f)
+            operation(&mut c, Perform, id, 0, 0)
+            if not(nested_control) && l_perform_here(p, e) { operation(&mut c, BlockEntry, 0, 0, 0) }
+          }
+        }
+      }
+      NHandleOf(h) => handle_expr(&mut c, &mut f, h, dst)
+      _ => bad(&mut c, "unsupported expression in pure body")
+    }
+  }
+}
+
+fn land_all(
+  c: &mut Build,
+  xs: List(u64)
+): Unit { match xs { Nil => {}, Cons(w, rest) => { land(&mut c, w); land_all(&mut c, rest) } } }
+fn retain_scope(live: List(Local), scope: List(Local)): List(Local) {
+  match live {
+    Nil => Nil,
+    Cons(x, rest) => match local(
+      scope,
+      x.id
+    ) { Some(_) => Cons(x, retain_scope(rest, scope)), None => retain_scope(rest, scope) }
+  }
+}
+fn test_word(c: &mut Build, f: &mut Frame, loc: Location, w: u64): u64 ! {div, overflow} {
+  let a := slot(&mut c, &mut f, NInt(NU64))
+  let b := slot(&mut c, &mut f, NInt(NU64))
+  operation(&mut c, LoadRow, a.offset, loc.addr.offset, 1)
+  operation(&mut c, Literal, b.offset, w, 0)
+  operation(&mut c, WordEq, a.offset, a.offset, b.offset)
+  if_false(&mut c, a)
+}
+
+fn values(c: &mut Build, f: &mut Frame, xs: List(Slot)): List(Slot) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(s, rest) => match reference(s.ty) {
+      None => Cons(s, values(&mut c, &mut f, rest))
+      Some(t) => {
+        let v := slot(&mut c, &mut f, t)
+        operation(&mut c, LoadRow, v.offset, s.offset, v.width)
+        Cons(v, values(&mut c, &mut f, rest))
+      }
+    }
+  }
+}
+fn builtin(c: &mut Build, name: Text, xs: List(Slot), dst: Slot): Unit {
+  if name == "drop" || name == "release_shell" { () } else {
+    let index := Vec::len(&c.img.calls)
+    Vec::push(&mut c.img.calls, CallSite { args: nums(xs), independent: false, host: None })
+    let id := text_id(&mut c.img, name)
+    operation(&mut c, Builtin, dst.offset, id, index)
+  }
+}
+
+fn params(c: &mut Build, f: &mut Frame, xs: List(NParam)): List(Slot) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(p, rest) => {
+      let s := slot(&mut c, &mut f, p.ty)
+      bind_slot(&mut f, p.local.id, Some(intern_name(&mut c.img, p.local.name)), s)
+      Cons(s, params(&mut c, &mut f, rest))
+    }
+  }
+}
+fn cap_types(xs: List(Local)): List(NTy) {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(x.slot.ty, cap_types(rest)) }
+}
+fn bind_caps(c: &mut Build, f: &mut Frame, xs: List(Local)): Unit ! {div, overflow} {
+  match xs {
+    Nil => {},
+    Cons(x, rest) => {
+      let s := slot(
+        &mut c,
+        &mut f,
+        x.slot.ty
+      ); bind_slot(&mut f, x.id, x.name, s); bind_caps(&mut c, &mut f, rest)
+    }
+  }
+}
+
+fn register(c: &mut Build, fs: List(NFn)): Unit {
+  match fs {
+    Nil => {}
+    Cons(fn_decl, rest) => {
+      c.ids := Cons(#(fn_decl.id, Vec::len(&c.jobs)), c.ids)
+      Vec::push(
+        &mut c.jobs,
+        Job { name: Some(fn_decl.source), params: fn_decl.params, ret: fn_decl.ret, body: fn_decl.body, captures: Nil }
+      )
+      register(&mut c, rest)
+    }
+  }
+}
+
+pub fn compile(source: Text): Result(Image, Text) ! {div, overflow} {
+  match compile_named(source) { Err(e) => Err(e), Ok(pair) => Ok(pair.fst) }
+}
+
+pub fn compile_named(source: Text): Result(Image × List(Nat × u64), Text) ! {div, overflow} {
+  match nir::parse(source) {
+    Err(d) => Err(d.message)
+    Ok(tree) => match nir_read(tree) {
+      Err(e) => Err(e)
+      Ok(pkg) => {
+        var c := Build { img: image(), ds: pkg.datas, ops: pkg.ops, jobs: Vec::new(), ids: Nil, error: None }
+        if reserved_data(pkg.datas) || reserved_ops(pkg.ops) || reserved_functions(pkg.fns) { bad(&mut c, "continuation reference is an internal interpreter type") }
+        declarations(&mut c, pkg.ops)
+        register(&mut c, pkg.fns)
+        var i: u64 := 0
+        while i < Vec::len(&c.jobs) {
+          let job: Option(Job) := match Vec::get(&c.jobs, i) { Some(j) => Some(j), None => None }
+          match job {
+            None => bad(&mut c, "missing body")
+            Some(j) => {
+              let symbol := match j.name { Some(n) => Some(intern_name(&mut c.img, n)), None => None }
+              Vec::push(&mut c.img.names, symbol)
+              let first := after_binders(j.body, after_params(j.params, after_caps(j.captures, Zero)))
+              var f := Frame { first_anf: first, next_anf: first, locals: Nil, live: Nil, sites: Nil, words: 0 }
+              add_capture_types(&mut c.img.types, cap_types(j.captures))
+              bind_caps(&mut c, &mut f, j.captures)
+              let ps := params(&mut c, &mut f, j.params)
+              let result := slot(&mut c, &mut f, j.ret)
+              let entry := here(&c)
+              operation(&mut c, BlockEntry, 0, 0, 0)
+              into(&mut c, &mut f, j.body, result, false)
+              operation(&mut c, ReturnRow, result.offset, result.width, 0)
+              Vec::push(
+                &mut c.img.bodies,
+                Body {
+                  entry: entry,
+                  slots: f.words,
+                  params: ps,
+                  result: result,
+                  sites: List::reverse(f.sites)
+                }
+              )
+            }
+          }
+          i := i + 1
+        }
+        raised_bodies(&mut c)
+        match c {
+          Build { img: result, ds: _, ops: _, jobs: _, ids: functions, error: issue } => match issue {
+            Some(e) => Err(e),
+            None => Ok(#(result, functions))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn named_local(xs: List(NLocal), id: Nat): Bool {
+  match xs { Nil => false, Cons(l, rest) => l.id == id || named_local(rest, id) }
+}
+mutual {
+  fn plain(c: &mut Build, ty: NTy): Bool ! {div, overflow} {
+    match ty {
+      NText => false
+      NShown => false
+      NFn(_, _, _, _) => false
+      NVec(_) => false
+      NStd(_, _) => false
+      _ => { let d := layout(&mut c, ty); plain_variants(&mut c, d.variants) }
+    }
+  }
+  fn plain_variants(c: &mut Build, vs: List(Variant)): Bool ! {div, overflow} {
+    match vs {
+      Nil => true,
+      Cons(v, rest) => plain_fields(&mut c, v.fields) && plain_variants(&mut c, rest)
+    }
+  }
+  fn plain_fields(c: &mut Build, fs: List(Field)): Bool ! {div, overflow} {
+    match fs {
+      Nil => true,
+      Cons(f, rest) => match f.storage {
+        NDirect => plain(&mut c, f.ty) && plain_fields(&mut c, rest),
+        _ => false
+      }
+    }
+  }
+}
+fn capture_copy(c: &mut Build, f: &mut Frame, s: Slot): Slot ! {div, overflow} {
+  if needs_clone(&c.img.types, s.ty) {
+    let dst := slot(&mut c, &mut f, s.ty)
+    match intern(c.ds, &mut c.img.types, s.ty) {
+      Ok(id) => operation(&mut c, CloneRow, dst.offset, s.offset, id)
+      Err(e) => bad(&mut c, e)
+    }
+    dst
+  } else { s }
+}
+fn prepare_captures(
+  c: &mut Build,
+  f: &mut Frame,
+  closure: NClosure,
+  xs: List(Local)
+): List(Local) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => {
+      let s := x.slot
+      let held := if match s.ty { NStd("$continuation", _) => true, _ => false } {
+        s
+      } else if named_local(closure.owned_refs, x.id) {
+        match reference(s.ty) {
+          Some(t) => {
+            let v := slot(
+              &mut c,
+              &mut f,
+              t
+            ); operation(
+              &mut c,
+              LoadRow,
+              v.offset,
+              s.offset,
+              v.width
+            ); capture_copy(&mut c, &mut f, v)
+          }
+          None => { bad(&mut c, "owned capture is not a borrow"); s }
+        }
+      } else if named_local(closure.clones, x.id) || (not(closure.borrowed) && plain(&mut c, s.ty)) {
+        capture_copy(&mut c, &mut f, s)
+      } else { locate(&mut c, &mut f, s).addr }
+      Cons(Local { name: x.name, id: x.id, slot: held }, prepare_captures(&mut c, &mut f, closure, rest))
+    }
+  }
+}
+fn ref_captures(
+  c: &mut Build,
+  f: &mut Frame,
+  refs: List(NCapturedRef),
+  tail: List(Local)
+): List(Local) ! {div, overflow} {
+  match refs {
+    Nil => tail
+    Cons(r, rest) => {
+      let s := existing(&mut c, &f, r.outer.id)
+      let p := locate(&mut c, &mut f, s)
+      Cons(Local { name: Some(intern_name(&mut c.img, r.inner.name)), id: r.inner.id, slot: p.addr }, ref_captures(&mut c, &mut f, rest, tail))
+    }
+  }
+}
+
+fn path_location(xs: List(List(Nat) × Location), path: List(Nat)): Option(Location) {
+  match xs {
+    Nil => None,
+    Cons(x, rest) => if x.fst == path { Some(x.snd) } else { path_location(rest, path) }
+  }
+}
+fn case_paths(
+  c: &mut Build,
+  f: &mut Frame,
+  loc: Location,
+  path: List(Nat),
+  fs: List(Field),
+  i: Nat,
+  tail: List(List(Nat) × Location)
+): List(List(Nat) × Location) ! {div, overflow} {
+  match fs {
+    Nil => tail
+    Cons(field, rest) => {
+      let child := field_ref(&mut c, &mut f, loc, field)
+      Cons(
+        #(List::append(path, [i]), child),
+        case_paths(&mut c, &mut f, loc, path, rest, Succ(i), tail)
+      )
+    }
+  }
+}
+
+mutual {
+  fn bind_pattern(
+    c: &mut Build,
+    f: &mut Frame,
+    pat: NPat,
+    path: List(Nat),
+    paths: List(List(Nat) × Location)
+  ): Unit ! {div, overflow} {
+    match pat {
+      NBind(l, ty) => match path_location(paths, path) {
+        None => bad(&mut c, "missing binding path")
+        Some(loc) => {
+          let t := match l.repr {
+            NRefRepr => match reference(ty) { Some(_) => ty, None => NRef(ty) }
+            NRefMutRepr => match reference(ty) { Some(_) => ty, None => NRefMut(ty) }
+            _ => ty
+          }
+          let v := slot(&mut c, &mut f, t)
+          // A `ref` binding of a place that is itself a borrow (the payload of
+          // `Option(&C)`: `Some(ref n: &C)`) is that borrow, not its address.
+          let held := match reference(loc.ty) { Some(_) => n_ty_eq(t, loc.ty), None => false }
+          if held { operation(&mut c, LoadRow, v.offset, loc.addr.offset, 1) } else { match reference(t) {
+            None => {
+              operation(
+                &mut c,
+                LoadRow,
+                v.offset,
+                loc.addr.offset,
+                v.width
+              ); if loc.through_shared { duplicate(&mut c, v) }
+            }
+            Some(_) => move_row(&mut c, v, loc.addr)
+          } }
+          bind_slot(&mut f, l.id, Some(intern_name(&mut c.img, l.name)), v)
+        }
+      }
+      NCtorPat(_, ps) => bind_parts(&mut c, &mut f, ps, path, paths, 0)
+      _ => {}
+    }
+  }
+  fn bind_parts(
+    c: &mut Build,
+    f: &mut Frame,
+    ps: List(NPat),
+    path: List(Nat),
+    paths: List(List(Nat) × Location),
+    i: Nat
+  ): Unit ! {div, overflow} {
+    match ps {
+      Nil => {}
+      Cons(p, rest) => {
+        bind_pattern(
+          &mut c,
+          &mut f,
+          p,
+          List::append(path, [i]),
+          paths
+        ); bind_parts(&mut c, &mut f, rest, path, paths, Succ(i))
+      }
+    }
+  }
+}
+
+fn duplicate(c: &mut Build, dst: Slot): Unit ! {div, overflow} {
+  if needs_clone(&c.img.types, dst.ty) {
+    match intern(c.ds, &mut c.img.types, dst.ty) {
+      Ok(id) => operation(&mut c, CloneRow, dst.offset, dst.offset, id)
+      Err(e) => bad(&mut c, e)
+    }
+  }
+}
+
+// A later call or assignment could change an earlier operand's slot. Reuse
+// the slot only when every remaining operand is an immediate or a local read.
+fn simple_operands(xs: List(NExpr)): Bool {
+  match xs {
+    Nil => true
+    Cons(x, rest) => match x.kind {
+      NRead(_, _) => simple_operands(rest)
+      NIntLit(_, _) => simple_operands(rest)
+      NBoolLit(_) => simple_operands(rest)
+      NFloatLit(_) => simple_operands(rest)
+      NUnitLit => simple_operands(rest)
+      _ => false
+    }
+  }
+}
+fn reusable_operand(
+  c: &Build,
+  f: &Frame,
+  x: NExpr,
+  more: List(NExpr)
+): Option(Slot) ! {div, overflow} {
+  match x.kind {
+    NRead(l, how) => match local(f.locals, l.id) {
+      Some(s) => if n_ty_eq(s.ty, x.ty) && simple_operands(more) {
+        match how {
+          NClone => if needs_clone(&c.img.types, s.ty) { None } else { Some(s) },
+          _ => Some(s)
+        }
+      } else { None }
+      None => None
+    }
+    _ => None
+  }
+}
+
+fn integer_opcode(ty: NTy, base: Opcode): Opcode {
+  match ty {
+    NInt(w) => match w {
+      NW64 => base
+      NW8 => WidthOp(1, number(base))
+      NW16 => WidthOp(2, number(base))
+      NW32 => WidthOp(3, number(base))
+      NU8 => WidthOp(4, number(base))
+      NU16 => WidthOp(5, number(base))
+      NU32 => WidthOp(6, number(base))
+      _ => WidthOp(7, number(base))
+    }
+    _ => base
+  }
+}
+
+fn op_name(ops: List(NOp), id: Nat): Option(Text) {
+  match List::nth(&ops, id) { Some(op) => Some(op.name), None => None }
+}
+
+fn explicit_callee(c: &mut Build, f: &Frame, e: NExpr): NExpr {
+  match e.kind {
+    NCallOf(call) => match call.callee {
+      NCallLocal(l) => {
+        let s := existing(&mut c, &f, l.id)
+        let ty := match reference(s.ty) { Some(inner) => inner, None => s.ty }
+        var rewritten := call
+        rewritten.callee := NCallValue(NExpr { kind: NRead(l, NCopy), ty: ty })
+        NExpr { kind: NCallOf(rewritten), ty: e.ty }
+      }
+      _ => e
+    }
+    _ => e
+  }
+}
+
+fn operation_decl(ops: List(NOp), id: Nat): Option(NOp) {
+  match List::nth(&ops, id) { Some(op) => Some(op), None => None }
+}
+
+fn declarations(c: &mut Build, ops: List(NOp)): Unit ! {div, overflow} {
+  match ops { Nil => {}, Cons(op, tail) => {
+    let name := intern_name(&mut c.img, op.name)
+    declaration_shapes(&mut c, Cons(op.result, op.params))
+    Vec::push(&mut c.img.declarations, Operation { id: op.id, name: name, args: op.params, result: op.result, quantity: op.quant })
+    declarations(&mut c, tail)
+  } }
+}
+
+// An abortive operation raised by the host may have no perform in the NIR.
+// Its argument frame uses the same site format as a source perform so an arm
+// may park or decline without a second continuation representation.
+fn raise_params(xs: List(Slot), index: Nat, offset: u64): List(Local) ! {overflow} {
+  match xs { Nil => Nil, Cons(s, tail) => {
+    let slot := reg(offset, s.width, s.ty)
+    Cons(Local { name: None, id: index, slot: slot }, raise_params(tail, Succ(index), offset + s.width))
+  } }
+}
+fn slots_of(xs: List(Local)): List(Slot) {
+  match xs { Nil => Nil, Cons(v, rest) => Cons(v.slot, slots_of(rest)) }
+}
+fn end_of(xs: List(Local)): u64 ! {overflow} {
+  match xs { Nil => 0, Cons(v, Nil) => v.slot.offset + v.slot.width, Cons(_, rest) => end_of(rest) }
+}
+fn abortive(ops: List(NOp), name: Text): Bool {
+  match ops { Nil => false, Cons(op, rest) => (op.name == name && op.quant == NQZero) || abortive(rest, name) }
+}
+fn raised_arms(c: &mut Build, arms: List(HandlerArm)): Unit ! {div, overflow} {
+  match arms { Nil => {}, Cons(a, tail) => {
+    if abortive(c.ops, image_name(&c.img, a.name)) {
+      let id := Vec::len(&c.img.bodies)
+      let bound := raise_params(a.params, Zero, 0)
+      let ps := slots_of(bound)
+      let words := end_of(bound)
+      let d := layout(&mut c, NNever)
+      let result := reg(words, d.words, NNever)
+      let effect_id := Vec::len(&c.img.effects)
+      Vec::push(&mut c.img.effects, EffectSite { type_args: Nil, name: a.name, args: ps, result: result, quantity: NQZero })
+      let pc := here(&c)
+      operation(&mut c, Perform, effect_id, 0, 0)
+      Vec::push(&mut c.img.bodies, Body { entry: pc, params: ps, slots: words, result: result, sites: [Site { pc: pc, bound: bound }] })
+      Vec::push(&mut c.img.names, None)
+      Vec::push(&mut c.img.raises, id)
+      add_capture_types(&mut c.img.types, Nil)
+    }
+    raised_arms(&mut c, tail)
+  } }
+}
+fn raised_bodies(c: &mut Build): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < Vec::len(&c.img.handlers) {
+    let arms := match Vec::get(&c.img.handlers, i) { Some(t) => t.arms, None => Nil }
+    raised_arms(&mut c, arms)
+    i := i + 1
+  }
+}
+
+// Generic declarations and boundary-only types still keep their NIR type
+// in the image. Only a type with a concrete word layout has a shape hash.
+fn declaration_shapes(c: &mut Build, tys: List(NTy)): Unit ! {div, overflow} {
+  match tys { Nil => {}, Cons(t, more) => {
+    let descriptor := intern(c.ds, &mut c.img.types, t)
+    declaration_shapes(&mut c, more)
+  } }
+}
+
+// Handwritten NIR passes through the same boundary as compiler-emitted NIR.
+// Only an arm's k binder can introduce an interpreter continuation reference.
+mutual {
+  fn reserved_type(t: NTy): Bool ! {div} {
+    match t { NStd("$continuation", _) => true, _ => reserved_types(n_ty_parts(t)) }
+  }
+  fn reserved_types(ts: List(NTy)): Bool ! {div} {
+    match ts { Nil => false, Cons(t, rest) => reserved_type(t) || reserved_types(rest) }
+  }
+}
+fn reserved_fields(fs: List(NField)): Bool ! {div} {
+  match fs { Nil => false, Cons(f, rest) => reserved_type(f.ty) || reserved_fields(rest) }
+}
+fn reserved_ctors(xs: List(NCtor)): Bool ! {div} {
+  match xs { Nil => false, Cons(c, rest) => reserved_fields(c.fields) || reserved_ctors(rest) }
+}
+fn reserved_data(xs: List(NData)): Bool ! {div} {
+  match xs { Nil => false, Cons(d, rest) => reserved_ctors(d.ctors) || reserved_data(rest) }
+}
+fn reserved_ops(xs: List(NOp)): Bool ! {div} {
+  match xs { Nil => false, Cons(op, rest) => reserved_type(op.result) || reserved_types(op.params) || reserved_ops(rest) }
+}
+fn reserved_params(ps: List(NParam)): Bool ! {div} {
+  match ps { Nil => false, Cons(p, rest) => reserved_type(p.ty) || reserved_params(rest) }
+}
+fn reserved_exprs(xs: List(NExpr)): Bool ! {div} {
+  match xs { Nil => false, Cons(e, rest) => reserved_type(e.ty) || reserved_exprs(b_children(e,true)) || reserved_exprs(rest) }
+}
+fn reserved_functions(xs: List(NFn)): Bool ! {div} {
+  match xs { Nil => false, Cons(f, rest) => reserved_type(f.ret) || reserved_params(f.params) || reserved_exprs([f.body]) || reserved_functions(rest) }
+}

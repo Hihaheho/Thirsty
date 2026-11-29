@@ -1,0 +1,15 @@
+// `sit` counts its starts in Runs and performs `rest` at its first two.
+import api::world { wait, world_state_get, world_state_set }
+import macros::system { system }
+import nap_effects::rest { rest_sealed, RestArg, Log, rest }
+
+pub(open) struct Runs { n: i64 }
+
+@system!("sit, always") => fn sit::system
+pub fn sit(): Unit ! {
+  wait, world_state_get(Runs), world_state_set(Runs), world_state_get(Log), world_state_set(Log), overflow, rest_sealed::rest,
+} {
+  let runs := perform world_state_get(Runs { n: 0 })
+  perform world_state_set(Runs { n: runs.n + 1 })
+  if runs.n < 2 { rest(RestArg { who: runs.n }) }
+}

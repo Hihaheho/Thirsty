@@ -1,0 +1,154 @@
+import std::builtin::macro
+import std::base
+import api::entries { TriggerRegistration }
+import api::worlds { PhaseDone, PhaseSubscription }
+import "common.taut" { attr_marks, fn_type, fn_value, optional, parse_trigger_attr, placement_of, registration_fn, split_placement, world_reads }
+import "system.taut" { last_segment }
+
+// `@trigger!("name")` on a function of one parameter, its event, registers it
+// as a trigger of the tote's package (declarations.md 「trigger」):
+//
+//   @trigger!("follow") => fn follow::trigger
+//   pub fn follow(event: PhaseDone(Main, Tock)): Unit ! {query_in_world(Main, Clocks), ...} { ... }
+//
+// `{fn}::trigger()` is the `TriggerRegistration` (`api::entries`) with the
+// function itself as `run`. A first parameter of type
+// `PhaseDone(World, Phase)` subscribes to another world finishing a phase:
+// `World` is the struct that carries `@world!`, and `subscription` is a
+// `PhaseSubscription` with that world's ID and the phase's name. `PhaseDone`
+// inside `∧` is rejected: two worlds have separate clocks, so "the same tick"
+// has no meaning across them. `"name, after_commit"` starts the trigger on its
+// own after the execution that fired it commits (`after_commit`). `reads` and
+// `placement` are those of `@system!` (system.taut).
+
+// The last path segment of a possibly qualified name such as
+// `api::worlds::PhaseDone`.
+fn head_name(e: SynExpr): Text ! {div} {
+  match e {
+    ExVar(id) => last_segment(id.name, 0, 0)
+    _ => ""
+  }
+}
+
+fn is_phase_done(e: SynExpr): Bool ! {div} {
+  match e {
+    ExApp(h, _, _) => head_name(h) == "PhaseDone"
+    _ => false
+  }
+}
+
+mutual {
+  fn mentions_phase_done(e: SynExpr): Bool ! {div} {
+    match e {
+      ExApp(h, args, _) => head_name(h) == "PhaseDone" || any_phase_done(args)
+      _ => false
+    }
+  }
+
+  fn any_phase_done(xs: List(SynExpr)): Bool ! {div} {
+    match xs {
+      Nil => false
+      Cons(x, rest) => mentions_phase_done(x) || any_phase_done(rest)
+    }
+  }
+}
+
+fn is_conjunction(e: SynExpr): Bool ! {div} {
+  match e {
+    ExApp(h, _, _) => head_name(h) == "And"
+    _ => false
+  }
+}
+
+// Whether an effect row names `commit` or `wait`: an `inherit` trigger may not,
+// since it runs inside the transaction of the execution that fired it.
+fn commits(row: List(SynRowEntry)): Bool ! {div} {
+  match row {
+    Nil => false
+    Cons(e, rest) => match e {
+      EffName(full, _) => {
+        let n := last_segment(full, 0, 0)
+        n == "commit" || n == "wait" || commits(rest)
+      }
+      _ => commits(rest)
+    }
+  }
+}
+
+fn first_type(f: &SynFn): Option(SynExpr) {
+  match f.param_types {
+    Cons(Some(t), _) => Some(t)
+    _ => None
+  }
+}
+
+// The `PhaseSubscription` with the world's ID and the phase's name.
+pub fn subscription_value(world: SynIdent, phase: SynIdent, paused: Bool, at: SynSpan): SynExpr {
+  let world_fn := Syn::decl_name(world, concat(world.name, "::world"))
+  let world_id := ExField(ExApp(ExVar(world_fn), Nil, at), "id", at)
+  ExRecord(Syn::global("PhaseSubscription"), [#(world_id, "world"), #(ExText(phase.name, at), "phase"), #(ExBool(paused, at), "while_paused")], at)
+}
+
+fn phase_done_parts(t: SynExpr): Option(SynIdent × SynIdent) {
+  match t {
+    ExApp(_, Cons(ExVar(w), Cons(ExVar(p), Nil)), _) => Some(#(w, p))
+    _ => None
+  }
+}
+
+// The checks every trigger passes, and the `PhaseDone(World, Phase)` it
+// subscribes to, if any. The `trigger` macro below uses them.
+pub fn trigger_shape(f: &SynFn, independent: Bool): Option(SynIdent × SynIdent) ! {macro_error, div} {
+  match first_type(f) {
+    None => None
+    Some(t) => if is_conjunction(t) && mentions_phase_done(t) {
+      Syn::error(f.span, "PhaseDone cannot be combined with ∧: each world has its own clock, so \"the same tick\" of two worlds is undefined. Subscribe to one world's PhaseDone and read the other world with query_in_world")
+    } else if is_phase_done(t) {
+      if independent {
+        Syn::error(f.span, "a PhaseDone trigger already runs in its own transaction; drop \", after_commit\"")
+      } else {
+        match phase_done_parts(t) {
+          Some(parts) => Some(parts)
+          None => Syn::error(f.span, "write the subscription as PhaseDone(World, Phase), naming the world's struct and the phase")
+        }
+      }
+    } else if mentions_phase_done(t) {
+      Syn::error(f.span, "PhaseDone must be the whole first parameter type: PhaseDone(World, Phase)")
+    } else if not(independent) && commits(match f.effects { None => Nil, Some(row) => row }) {
+      Syn::error(f.span, "an inherit trigger runs inside the transaction of the execution that fired it, so it cannot perform commit or wait; write @trigger!(\"name, after_commit\") to start it on its own after that execution commits")
+    } else { None }
+  }
+}
+
+pub macro fn trigger(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  match s {
+    StFn(f) => match f.params {
+      Cons(_, Nil) => {
+        let parts := split_placement(e)
+        let marked := match parts.fst { ExText(t, at) => { let m := attr_marks(t, ["while_paused"])
+          #(ExText(m.fst, at), match m.snd { Nil => false, _ => true }) }, other => #(other, false) }
+        let attr := parse_trigger_attr(marked.fst)
+        let paused := marked.snd
+        let name := attr.fst.name
+        let independent := attr.snd
+        let at := f.span
+        let subscribed := match trigger_shape(&f, independent) {
+          None => if paused { Syn::error(f.span, "while_paused marks a PhaseDone trigger; a data trigger runs inside the execution that fired it") } else { None }
+          Some(parts) => Some(subscription_value(parts.fst, parts.snd, paused, at))
+        }
+        let reg := Syn::global("TriggerRegistration")
+        let value := ExRecord(reg, [
+          #(ExText(name, at), "name"),
+          #(fn_value(&f), "run"),
+          #(optional(f.name, subscribed, at), "subscription"),
+          #(ExBool(independent, at), "after_commit"),
+          #(world_reads(&f), "reads"),
+          #(optional(f.name, placement_of(&f, parts.snd), at), "placement"),
+        ], at)
+        [registration_fn(&f, "trigger", ExApp(ExVar(reg), [fn_type(&f)], at), value)]
+      }
+      _ => Syn::error(f.span, "a trigger takes one parameter, its event")
+    }
+    other => Syn::error(Syn::call_span(), "trigger! goes on a fn")
+  }
+}

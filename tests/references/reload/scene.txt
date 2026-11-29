@@ -1,0 +1,1089 @@
+@0.dump 2543
+namespace world::cells slot=0 tick=0 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=11
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  water::water-drop id=1
+    world::position v1 {x=4, y=1}
+    water::water v1 Drop {}
+  scene::drop id=12
+    world::position v1 {x=119, y=0}
+    water::water v1 Drop {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a1 id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a2 id=7
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=8
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=9
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=10
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=14
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=15
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=16
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a0 id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::b0 id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+
+@0.diagnostics 0
+
+@1.dump 3685
+namespace world::cells slot=0 tick=1 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=11
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  water::water-drop id=1
+    world::position v2 {x=3, y=1}
+    water::water v1 Drop {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a2 id=7
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=8
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=9
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=10
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=14
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=15
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=16
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b0 id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a0 id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=11, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a1 id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v4 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) Columns(103 Ids(Cons(7 Nil)) Ids(Cons(8 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(9 Nil)) Ids(Cons(10 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(11 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) Ids(Cons(14 Nil))) Columns(123 Ids(Cons(15 Nil)) Ids(Cons(16 Nil)))) NoIds))))) NoIds)) Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 NoIds Columns(3 NoIds Ids(Cons(1 Nil)))) NoIds) NoIds) NoIds) NoIds) NoIds) NoIds))) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v2 {count=1}
+  world_state Ticks v2 {count=1}
+  state fire.systems::burn FireClock v2 {tick=1, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@1.diagnostics 0
+
+@2.dump 3412
+namespace world::cells slot=0 tick=2 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=11
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a2 id=7
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=8
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=9
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=10
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=14
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=15
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=16
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b0 id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a0 id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v3 {current=10, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a1 id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=11, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v6 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) Columns(103 Ids(Cons(7 Nil)) Ids(Cons(8 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(9 Nil)) Ids(Cons(10 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(11 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) Ids(Cons(14 Nil))) Columns(123 Ids(Cons(15 Nil)) Ids(Cons(16 Nil)))) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v3 {count=2}
+  world_state Ticks v3 {count=2}
+  state fire.systems::burn FireClock v3 {tick=2, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@2.diagnostics 0
+
+@3.dump 3411
+namespace world::cells slot=0 tick=3 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=11
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a2 id=7
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=8
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=9
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=10
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=14
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=15
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=16
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b0 id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a0 id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v4 {current=9, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a1 id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v3 {current=10, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v6 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) Columns(103 Ids(Cons(7 Nil)) Ids(Cons(8 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(9 Nil)) Ids(Cons(10 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(11 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) Ids(Cons(14 Nil))) Columns(123 Ids(Cons(15 Nil)) Ids(Cons(16 Nil)))) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v4 {count=3}
+  world_state Ticks v4 {count=3}
+  state fire.systems::burn FireClock v4 {tick=3, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@3.diagnostics 0
+
+@4.reload 9
+installed
+@4.dump 2207
+namespace world::cells slot=0 tick=3 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v4 {current=9, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v3 {current=10, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v6 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) Columns(103 Ids(Cons(7 Nil)) Ids(Cons(8 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(9 Nil)) Ids(Cons(10 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(11 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) Ids(Cons(14 Nil))) Columns(123 Ids(Cons(15 Nil)) Ids(Cons(16 Nil)))) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v4 {count=3}
+  world_state Ticks v4 {count=3}
+  state fire.systems::burn FireClock v4 {tick=3, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@4.diagnostics 0
+
+@5.dump 1961
+namespace world::cells slot=0 tick=4 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v5 {current=8, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v4 {current=9, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v7 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v5 {count=4}
+  world_state Ticks v5 {count=4}
+  state fire.systems::burn FireClock v5 {tick=4, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@5.diagnostics 0
+
+@6.dump 1961
+namespace world::cells slot=0 tick=5 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v5 {current=8, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v7 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v6 {count=5}
+  world_state Ticks v6 {count=5}
+  state fire.systems::burn FireClock v6 {tick=5, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@6.diagnostics 0
+
+@7.dump 1961
+namespace world::cells slot=0 tick=6 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  wood::beam-mid id=3
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=4
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v7 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v7 {count=6}
+  world_state Ticks v7 {count=6}
+  state fire.systems::burn FireClock v7 {tick=6, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@7.diagnostics 0
+
+@8.reload 9
+installed
+@8.dump 1635
+namespace world::cells slot=0 tick=6 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v7 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) Ids(Cons(3 Nil))) Columns(7 Ids(Cons(4 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v7 {count=6}
+  world_state Ticks v7 {count=6}
+  state fire.systems::burn FireClock v7 {tick=6, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@8.diagnostics 0
+
+@9.dump 1596
+namespace world::cells slot=0 tick=7 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v8 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) NoIds) NoIds)) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v8 {count=7}
+  world_state Ticks v8 {count=7}
+  state fire.systems::burn FireClock v7 {tick=6, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@9.diagnostics 0
+
+@10.dump 1596
+namespace world::cells slot=0 tick=8 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v8 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) NoIds) NoIds)) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v9 {count=8}
+  world_state Ticks v9 {count=8}
+  state fire.systems::burn FireClock v7 {tick=6, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@10.diagnostics 0
+
+@11.dump 1598
+namespace world::cells slot=0 tick=9 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v8 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) NoIds) NoIds)) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v10 {count=9}
+  world_state Ticks v10 {count=9}
+  state fire.systems::burn FireClock v7 {tick=6, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@11.diagnostics 0
+
+@12.reload 9
+installed
+@12.dump 3927
+namespace world::cells slot=0 tick=9 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=26
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  scene::drop id=27
+    world::position v1 {x=119, y=0}
+    water::water v1 Drop {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-mid id=18
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=19
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a1 id=21
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a2 id=22
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=23
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=24
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=25
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=29
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=30
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=31
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v6 {current=7, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  wood::beam-lit id=17
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a0 id=20
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::b0 id=28
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v8 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(2 Nil)) NoIds) NoIds)) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(5 Nil)) Ids(Cons(6 Nil))) NoIds)) NoIds) Columns(120 NoIds Columns(124 Columns(122 Columns(121 Ids(Cons(13 Nil)) NoIds) NoIds) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v10 {count=9}
+  world_state Ticks v10 {count=9}
+  state fire.systems::burn FireClock v7 {tick=6, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@12.diagnostics 0
+
+@13.dump 4142
+namespace world::cells slot=0 tick=10 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=26
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-mid id=18
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=19
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a1 id=21
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a2 id=22
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=23
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=24
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=25
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=29
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=30
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=31
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b0 id=28
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v8 {current=5, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v7 {current=6, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  wood::beam-lit id=17
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a0 id=20
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=11, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v10 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(17 Cons(2 Nil))) Ids(Cons(18 Nil))) Columns(7 Ids(Cons(19 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(20 Cons(5 Nil))) Ids(Cons(21 Cons(6 Nil)))) Columns(103 Ids(Cons(22 Nil)) Ids(Cons(23 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(24 Nil)) Ids(Cons(25 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(26 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(28 Cons(13 Nil))) Ids(Cons(29 Nil))) Columns(123 Ids(Cons(30 Nil)) Ids(Cons(31 Nil)))) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v11 {count=10}
+  world_state Ticks v11 {count=10}
+  state fire.systems::burn FireClock v8 {tick=7, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@13.diagnostics 0
+
+@14.dump 4142
+namespace world::cells slot=0 tick=11 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=26
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-mid id=18
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=19
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a1 id=21
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a2 id=22
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=23
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=24
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=25
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=29
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=30
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=31
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b0 id=28
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v9 {current=4, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v8 {current=5, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  wood::beam-lit id=17
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v3 {current=2, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a0 id=20
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v3 {current=10, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v10 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(17 Cons(2 Nil))) Ids(Cons(18 Nil))) Columns(7 Ids(Cons(19 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(20 Cons(5 Nil))) Ids(Cons(21 Cons(6 Nil)))) Columns(103 Ids(Cons(22 Nil)) Ids(Cons(23 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(24 Nil)) Ids(Cons(25 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(26 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(28 Cons(13 Nil))) Ids(Cons(29 Nil))) Columns(123 Ids(Cons(30 Nil)) Ids(Cons(31 Nil)))) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v12 {count=11}
+  world_state Ticks v12 {count=11}
+  state fire.systems::burn FireClock v9 {tick=8, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@14.diagnostics 0
+
+@15.dump 4173
+namespace world::cells slot=0 tick=12 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  scene::wall id=26
+    world::position v1 {x=118, y=0}
+    stone::stone v1 Block {}
+  entity id=13
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=2
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v2 {current=3, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-mid id=18
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=19
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  scene::a2 id=22
+    world::position v1 {x=102, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a3 id=23
+    world::position v1 {x=103, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a4 id=24
+    world::position v1 {x=104, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::a5 id=25
+    world::position v1 {x=105, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b1 id=29
+    world::position v1 {x=121, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b2 id=30
+    world::position v1 {x=122, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b3 id=31
+    world::position v1 {x=123, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  scene::b0 id=28
+    world::position v1 {x=120, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+  entity id=5
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v10 {current=3, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  entity id=6
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v9 {current=4, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  wood::beam-lit id=17
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v4 {current=1, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a0 id=20
+    world::position v1 {x=100, y=0}
+    wood::wood v1 Timber {}
+    health::health v4 {current=9, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  scene::a1 id=21
+    world::position v1 {x=101, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=12, maximum=12}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+  world_state world::src::position::Cells v10 {grid=Split(64 Split(32 Split(16 Split(8 Split(4 Split(2 Split(1 Row(Columns(128 Columns(64 Columns(32 Columns(16 Columns(8 Columns(4 Columns(2 Columns(1 NoIds Ids(Cons(0 Nil))) NoIds) Columns(6 Columns(5 Ids(Cons(17 Cons(2 Nil))) Ids(Cons(18 Nil))) Columns(7 Ids(Cons(19 Nil)) NoIds))) NoIds) NoIds) NoIds) Columns(96 NoIds Columns(112 Columns(104 Columns(100 NoIds Columns(102 Columns(101 Ids(Cons(20 Cons(5 Nil))) Ids(Cons(21 Cons(6 Nil)))) Columns(103 Ids(Cons(22 Nil)) Ids(Cons(23 Nil))))) Columns(108 Columns(106 Columns(105 Ids(Cons(24 Nil)) Ids(Cons(25 Nil))) NoIds) NoIds)) Columns(120 Columns(116 NoIds Columns(118 NoIds Columns(119 Ids(Cons(26 Nil)) NoIds))) Columns(124 Columns(122 Columns(121 Ids(Cons(28 Cons(13 Nil))) Ids(Cons(29 Nil))) Columns(123 Ids(Cons(30 Nil)) Ids(Cons(31 Nil)))) NoIds))))) NoIds)) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine) NoLine)}
+  state world.systems::clock Runs v13 {count=12}
+  world_state Ticks v13 {count=12}
+  state fire.systems::burn FireClock v10 {tick=9, sparks_at=-1}
+  world_state RandomSeed v1 {value=20261122}
+
+@15.diagnostics 0
+

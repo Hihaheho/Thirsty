@@ -1,0 +1,126 @@
+import std::builtin::macro
+import api::worlds { NamespaceDeclaration, WorldDeclaration }
+
+// `@world!("feature::minimap") => fn Minimap::world` on a struct.
+// `@namespace!(#(Main::world, "feature::scratch")) => fn Scratch::namespace`
+// on a struct, and `#(Main::world, "feature::floor", primary)` for the
+// namespace that is primary when the world starts.
+//
+// `{Type}::world()` / `{Type}::namespace()` is the `WorldDeclaration` /
+// `NamespaceDeclaration` (`api::worlds`); content names a world or namespace
+// by calling it, and the engine reads the registration from its export by
+// its type (eure.md 「content」). The struct must be `pub` so that it is
+// exported.
+
+fn value_def(model: SynIdent, member: Text, ty: Text, value: SynExpr, at: SynSpan): SynStmt {
+  StFn(SynFn {
+    name: Syn::decl_name(model, concat(concat(model.name, "::"), member)),
+    generics: Nil,
+    generic_types: Nil,
+    bounds: Nil,
+    params: Nil,
+    r#borrows: Nil,
+    param_types: Nil,
+    result: Some(ExVar(Syn::global(ty))),
+    effects: Some(Nil),
+    where_: Nil,
+    body: value,
+    span: at,
+    unused: None,
+    unused_params: Nil,
+    unused_generics: Nil,
+  })
+}
+fn data_name(s: SynStmt, what: Text): SynIdent ! {macro_error} {
+  match s {
+    StStruct(d) => d.name
+    other => Syn::error(Syn::call_span(), concat(what, " goes on a struct"))
+  }
+}
+
+fn qualified_text(e: SynExpr, what: Text): Text × SynSpan ! {macro_error, div} {
+  match e {
+    ExText(id, at) => if has_qualifier(id, 0) { #(id, at) } else {
+      Syn::error(at, concat(what, " ID is written as \"feature::name\""))
+    }
+    _ => Syn::error(Syn::call_span(), concat(what, " ID is written in quotes"))
+  }
+}
+
+fn has_qualifier(t: Text, i: u64): Bool ! {div} {
+  let next := handle { i + 1 } with { overflow() => i }
+  if next >= Text::len(t) { false } else {
+    match #(Text::byte(t, i), Text::byte(t, next)) {
+      #(Some(58), Some(58)) => i > 0 && handle { next + 1 } with { overflow() => next } < Text::len(t)
+      _ => has_qualifier(t, next)
+    }
+  }
+}
+
+// The attribute argument is `"id"`, or `#("id", mark, …)` with the marks
+// `unsaved` (a world that a save does not hold, persistence.md 「save と
+// load」), `free` (a free-running clock, concurrency.md 「今の実装」) and
+// `paused` (it starts paused, worlds.md 「paused な world」), in any order.
+// The result: the ID, saved, free, paused.
+struct WorldParts { id: SynExpr, saved: Bool, free: Bool, paused: Bool }
+
+fn world_mark(parts: WorldParts, mark: SynExpr, at: SynSpan): WorldParts ! {macro_error} {
+  match mark {
+    ExVar(m) => if m.name == "unsaved" { WorldParts { id: parts.id, saved: false, free: parts.free, paused: parts.paused } } else if m.name == "free" { WorldParts { id: parts.id, saved: parts.saved, free: true, paused: parts.paused } } else if m.name == "paused" { WorldParts { id: parts.id, saved: parts.saved, free: parts.free, paused: true } } else {
+      Syn::error(at, "the marks of world! are `unsaved`, `free` and `paused`")
+    }
+    ExRecord(_, Cons(#(a, "fst"), Cons(#(b, "snd"), Nil)), _) => world_mark(world_mark(parts, a, at), b, at)
+    _ => Syn::error(at, "the marks of world! are `unsaved`, `free` and `paused`")
+  }
+}
+
+fn world_parts(e: SynExpr): WorldParts ! {macro_error} {
+  match e {
+    ExRecord(_, Cons(#(id, "fst"), Cons(#(mark, "snd"), Nil)), at) => world_mark(WorldParts { id: id, saved: true, free: false, paused: false }, mark, at)
+    _ => WorldParts { id: e, saved: true, free: false, paused: false }
+  }
+}
+
+pub macro fn world(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  let model := data_name(s, "world!")
+  let parts := world_parts(e)
+  let id := qualified_text(parts.id, "a world")
+  let ty := Syn::global("WorldDeclaration")
+  let saved := ExBool(parts.saved, id.snd)
+  let free := ExBool(parts.free, id.snd)
+  let paused := ExBool(parts.paused, id.snd)
+  let value := ExRecord(ty, [#(ExText(id.fst, id.snd), "id"), #(saved, "saved"), #(free, "free"), #(paused, "paused")], id.snd)
+  [value_def(model, "world", "WorldDeclaration", value, id.snd)]
+}
+
+// The attribute argument is `#(world, "id")`, `#(world, "id", primary)` (the
+// primary when the world starts) or `#(world, "id", active)` (a non-primary
+// namespace active from the start). The result: the world, the ID and the
+// mark ("" for none).
+fn namespace_parts(e: SynExpr): SynExpr × (SynExpr × Text) ! {macro_error} {
+  match e {
+    ExRecord(_, Cons(#(world, "fst"), Cons(#(rest, "snd"), Nil)), at) => match rest {
+      ExRecord(_, Cons(#(id, "fst"), Cons(#(mark, "snd"), Nil)), _) => match mark {
+        ExVar(m) => if m.name == "primary" || m.name == "active" { #(world, #(id, m.name)) } else {
+          Syn::error(at, "the third element of namespace! is `primary` or `active`")
+        }
+        _ => Syn::error(at, "the third element of namespace! is `primary` or `active`")
+      }
+      _ => #(world, #(rest, ""))
+    }
+    _ => Syn::error(Syn::call_span(), "write namespace! as #(World::world, \"feature::name\"), #(World::world, \"feature::name\", primary) or #(World::world, \"feature::name\", active)")
+  }
+}
+
+pub macro fn namespace(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  let model := data_name(s, "namespace!")
+  let parts := namespace_parts(e)
+  let id := qualified_text(parts.snd.fst, "a namespace")
+  let at := id.snd
+  let world_id := ExField(ExApp(parts.fst, Nil, at), "id", at)
+  let ty := Syn::global("NamespaceDeclaration")
+  let value := ExRecord(ty, [
+    #(world_id, "world"), #(ExText(id.fst, at), "id"), #(ExBool(parts.snd.snd == "primary", at), "primary"), #(ExBool(parts.snd.snd == "active", at), "active")
+  ], at)
+  [value_def(model, "namespace", "NamespaceDeclaration", value, at)]
+}

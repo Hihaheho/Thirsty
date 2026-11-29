@@ -1,0 +1,176 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Run from thirsty/ with read access to fixtures/ and permission to invoke
+// the compiler. fixtures/sleeper: the nap world starts paused; main resumes
+// it at its third tick; it pauses itself at its second stir. While it is
+// paused only `listen` and the trigger `wake` (both `while_paused`) run, and
+// the Pings the copy world sends arrive for `listen`. The copy world takes
+// the nap world once it holds entities (docs/design/worlds.md 「paused な world」).
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import api::entity_spec { InitField, InitScalar }
+import api::text { split_text }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine, is_paused }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { loaded_only, save_of, started, stepped, text_of }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/sleeper/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/sleeper", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn namespace(world: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match world {
+    Nil => perform scenario_failed(concat("missing namespace: ", name))
+    Cons(ns, rest) => if ns.name == name { ns } else { namespace(rest, name) }
+  }
+}
+
+fn field_cell(fields: List(InitField), name: Text): InitScalar ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name { f.value } else { field_cell(rest, name) }
+  }
+}
+
+// Field `name` of WorldState `ty` in namespace `ns` of world `world`; None if unset.
+fn state_cell(e: &Engine, world: Text, ns: Text, ty: Text, name: Text): Option(InitScalar) ! {scenario_failed, div, overflow} {
+  let seen := namespace(observe_world_of(e, world), ns)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => Some(field_cell(p.value.fields, name))
+    Nil => None
+  }
+}
+
+// An integer field; -9 if the WorldState is unset.
+fn int_of(e: &Engine, world: Text, ns: Text, ty: Text, name: Text): i64 ! {scenario_failed, div, overflow} {
+  match state_cell(e, world, ns, ty, name) {
+    None => -9
+    Some(InitInt(n)) => n
+    Some(_) => perform scenario_failed(concat("expected an integer field: ", name))
+  }
+}
+
+fn text_field(e: &Engine, world: Text, ns: Text, ty: Text, name: Text): Text ! {scenario_failed, div, overflow} {
+  match state_cell(e, world, ns, ty, name) {
+    None => "(unset)"
+    Some(InitText(t)) => t
+    Some(_) => perform scenario_failed(concat("expected a text field: ", name))
+  }
+}
+
+fn nap(e: &Engine, ty: Text): i64 ! {scenario_failed, div, overflow} { int_of(e, "sleeper::nap", "sleeper::doze", ty, "count") }
+fn nap_tick(e: &Engine): i64 ! {scenario_failed, div, overflow} { namespace(observe_world_of(e, "sleeper::nap"), "sleeper::doze").tick }
+fn holds(t: Text, part: Text): Bool ! {div, overflow} { match split_text(t, part) { Cons(_, Cons(_, _)) => true, _ => false } }
+
+fn paused_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("paused.taut::a world declared paused does not advance; its while_paused system and trigger run and the inbox reaches them", () => {
+  handle {
+    let start := boot()
+    expect(is_paused(&start, "sleeper::nap") && not(is_paused(&start, "sleeper::copy")), "declared paused, and only that world")
+    let two := steps(start, 2)
+    expect(is_paused(&two, "sleeper::nap"), "still paused")
+    expect(nap_tick(&two) == 0, concat("its clock did not advance: tick ", Text::of_i64(nap_tick(&two))))
+    expect(nap(&two, "Stirs") == -9, "its other systems did not run")
+    expect(nap(&two, "Awake") == 2, concat("the while_paused system ran once per tick of main: ", Text::of_i64(nap(&two, "Awake"))))
+    expect(nap(&two, "Woken") == 2, concat("the while_paused PhaseDone trigger fired: ", Text::of_i64(nap(&two, "Woken"))))
+    // The copy world sends in its step, after the nap world's: the first Ping
+    // arrives at the nap world's second (paused) step.
+    expect(nap(&two, "Heard") == 1, concat("the queued Ping reached it: ", Text::of_i64(nap(&two, "Heard"))))
+    expect(two.diagnostics == Nil, Text::join(" | ", two.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn paused_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("paused.taut::resume_world continues from the same tick; pause_world stops it again; a declared active namespace runs from the start", () => {
+  handle {
+    let three := steps(boot(), 3)
+    expect(not(is_paused(&three, "sleeper::nap")), "main resumed it at its third tick")
+    expect(nap_tick(&three) == 1, concat("it took its first step from tick 0: tick ", Text::of_i64(nap_tick(&three))))
+    expect(nap(&three, "Stirs") == 1 && nap(&three, "Awake") == 3 && nap(&three, "Heard") == 2, "its systems ran, the while_paused one too")
+    expect(int_of(&three, "sleeper::nap", "sleeper::dream", "Stirs", "count") == 1, "the namespace declared active ran in the same step")
+    expect(int_of(&three, "sleeper::nap", "sleeper::idle", "Stirs", "count") == -9, "the undeclared one stayed inactive")
+    let four := steps(three, 1)
+    expect(is_paused(&four, "sleeper::nap") && nap_tick(&four) == 2, "pause_world at its second stir")
+    let five := steps(four, 1)
+    expect(nap_tick(&five) == 2 && nap(&five, "Stirs") == 2, "paused again, it stays at its tick")
+    expect(nap(&five, "Awake") == 5 && nap(&five, "Woken") == 5, "and its while_paused content runs on")
+    expect(five.diagnostics == Nil, Text::join(" | ", five.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn paused_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("paused.taut::a save keeps whether a world is paused", () => {
+  handle {
+    var five := steps(boot(), 5)
+    let paused_text := result(save_of(&mut five))
+    var running := steps(boot(), 3)
+    let running_text := result(save_of(&mut running))
+    let back := result(loaded_only(running, paused_text))
+    expect(is_paused(&back, "sleeper::nap") && nap_tick(&back) == 2, "a running world took the paused save")
+    let taken := result(loaded_only(boot(), running_text))
+    expect(not(is_paused(&taken, "sleeper::nap")), "a world paused by its declaration took the running save")
+    let on := steps(taken, 1)
+    expect(nap_tick(&on) == 2 && is_paused(&on, "sleeper::nap"), "and goes on as the uninterrupted one")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn paused_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("paused.taut::an entity names its world: spawn, insert, query, place_here, query_in_world, save and load, and across sync", () => {
+  handle {
+    let three := steps(boot(), 3)
+    expect(text_field(&three, "sleeper::nap", "sleeper::doze", "Born", "world") == "sleeper::nap", "spawn names the world it ran in")
+    expect(int_of(&three, "sleeper::nap", "sleeper::dream", "Born", "slot") == 1, "and the namespace")
+    expect(text_field(&three, "sleeper::nap", "sleeper::dream", "Born", "here_world") == "sleeper::nap", "place_here names the world")
+    expect(int_of(&three, "sleeper::nap", "sleeper::dream", "Born", "here_slot") == 1, "and the namespace")
+    var four := steps(three, 1)
+    let cw := "sleeper::copy"
+    let ns := "sleeper::copy_ns"
+    expect(int_of(&four, cw, ns, "Checked", "rows") == 1, concat("the copy holds the nap world's primary: ", Text::of_i64(int_of(&four, cw, ns, "Checked", "rows"))))
+    expect(int_of(&four, cw, ns, "Checked", "copied") == 1, "its rows name the copy; the stored Entity still names the nap world")
+    expect(int_of(&four, cw, ns, "Checked", "same") == 1, "Entity::at takes the stored Entity to the copy, and Entity::same holds")
+    expect(int_of(&four, cw, ns, "Checked", "here") == 1, "place_here in the copy names the copy")
+    expect(int_of(&four, cw, ns, "Across", "rows") == 1 && int_of(&four, cw, ns, "Across", "named") == 1, "query_in_world rows name the world read")
+    let text := result(save_of(&mut four))
+    expect(holds(text, "sleeper::nap"), "the save holds the stored Entity's world")
+    let back := result(loaded_only(steps(boot(), 1), text))
+    expect(holds(text_of(&back), "who=Mk(id=0 world=\"sleeper::nap\" namespace=Mk(slot=0))"), concat("loaded back\n", text_of(&back)))
+    expect(four.diagnostics == Nil, Text::join(" | ", four.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn paused_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  paused_test_1()
+  paused_test_2()
+  paused_test_3()
+  paused_test_4()
+}

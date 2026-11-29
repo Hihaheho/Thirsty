@@ -1,0 +1,55 @@
+// `^world(W)` places a system in one world (namespaces.md 「配置」). Every
+// system here is `always`, so only its placement decides where it runs; each
+// counts its runs in a WorldState of the namespace it ran in.
+// - anywhere: no placement, every active namespace of every world.
+// - main_only: `^world(Main)`, main only.
+// - spare_all: `^world(Spare)`, every active namespace of the spare world.
+// - spare_primary: `^world(Spare)` and `^primary_only`, the spare world's primary only.
+// - waker: like spare_primary; at its first run it makes spare_b active
+//   (applied when the spare world's step ends).
+import macros::system { system }
+import macros::world { world, namespace }
+import api::world { Placement, NamespaceTarget, named, world, primary_only, world_state_get, world_state_set, set_namespace_active }
+import api::worlds { Main, WorldDeclaration, NamespaceDeclaration, world_registration, namespace_registration }
+
+@world!("placing::spare") => fn Spare::world
+pub struct Spare {}
+
+@namespace!(#(Spare::world, "placing::spare_a", primary)) => fn SpareA::namespace
+pub struct SpareA {}
+@namespace!(#(Spare::world, "placing::spare_b")) => fn SpareB::namespace
+pub struct SpareB {}
+
+pub(open) struct Anywhere { count: i64 }
+pub(open) struct MainOnly { count: i64 }
+pub(open) struct SpareAll { count: i64 }
+pub(open) struct SparePrimary { count: i64 }
+pub(open) struct Woken { done: Bool }
+
+@system!("anywhere, always") => fn anywhere::system
+pub fn anywhere(): Unit ! {world_state_get(Anywhere), world_state_set(Anywhere), overflow} {
+  perform world_state_set(Anywhere { count: perform world_state_get(Anywhere { count: 0 }).count + 1 })
+}
+
+@system!("main_only, always") => fn main_only::system
+pub fn main_only(): Unit ! {^world(Main), world_state_get(MainOnly), world_state_set(MainOnly), overflow} {
+  perform world_state_set(MainOnly { count: perform world_state_get(MainOnly { count: 0 }).count + 1 })
+}
+
+@system!("spare_all, always") => fn spare_all::system
+pub fn spare_all(): Unit ! {^world(Spare), world_state_get(SpareAll), world_state_set(SpareAll), overflow} {
+  perform world_state_set(SpareAll { count: perform world_state_get(SpareAll { count: 0 }).count + 1 })
+}
+
+@system!("spare_primary, always") => fn spare_primary::system
+pub fn spare_primary(): Unit ! {^world(Spare), ^primary_only, world_state_get(SparePrimary), world_state_set(SparePrimary), overflow} {
+  perform world_state_set(SparePrimary { count: perform world_state_get(SparePrimary { count: 0 }).count + 1 })
+}
+
+@system!("waker, always") => fn waker::system
+pub fn waker(): Unit ! {^world(Spare), ^primary_only, world_state_get(Woken), world_state_set(Woken), set_namespace_active} {
+  if not(perform world_state_get(Woken { done: false }).done) {
+    perform set_namespace_active(named(SpareB::namespace()), true)
+    perform world_state_set(Woken { done: true })
+  }
+}

@@ -1,0 +1,71 @@
+@0.dump 986
+namespace world::cells slot=0 tick=0 primary active
+  stone::stone id=0
+    world::position v1 {x=1, y=0}
+    stone::stone v1 Block {}
+  sand::sand-high id=1
+    world::position v1 {x=0, y=2}
+    sand::sand v1 Grain {}
+  sand::sand-on-stone id=2
+    world::position v1 {x=1, y=1}
+    sand::sand v1 Grain {}
+  sand::sand-loose id=3
+    world::position v1 {x=3, y=3}
+    sand::sand v1 Grain {}
+  water::water-drop id=4
+    world::position v1 {x=4, y=1}
+    water::water v1 Drop {}
+  wood::beam-mid id=6
+    world::position v1 {x=5, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-end id=7
+    world::position v1 {x=6, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+  wood::beam-lit id=5
+    world::position v1 {x=4, y=0}
+    wood::wood v1 Timber {}
+    health::health v1 {current=4, maximum=4}
+    fire::flammable v1 Dry {}
+    fire::burning v1 Flame {}
+
+@0.schedule 519
+node 5 world.systems::clock order=5
+node 11 board.systems::new_board order=11
+node 19 sand.systems::fall_sand order=19
+node 28 water.systems::flow_water order=28
+node 44 fire.systems::burn order=44
+phase 0 world.systems::primary::Reset par[11:-/- ]-/-
+phase 1 world.systems::primary::Fall par[5:-/- 19:-/- ]-/-
+phase 2 world.systems::primary::Flow par[28:-/- ]-/-
+phase 3 world.systems::primary::Fire par[44:-/- ]-/-
+members 0: 11
+members 1: 5,19
+members 2: 28
+members 3: 44
+batch 11
+batch 5
+batch 19
+batch 28
+batch 44
+
+@0.rules 290
+rule world.systems::clock query local=1 across=0 cells=
+rule board.systems::new_board query local=1 across=0 cells=
+rule sand.systems::fall_sand query local=2 across=0 cells=
+rule water.systems::flow_water query local=2 across=0 cells=
+rule fire.systems::burn query local=5 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

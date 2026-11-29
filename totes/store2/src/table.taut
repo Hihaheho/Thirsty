@@ -1,0 +1,108 @@
+import std::base
+
+// A mutable map from u64 keys to u64 values for the working state of one
+// commit (open pages, moved entities): open addressing with linear probing
+// in two vectors, a slot's key stored + 1 (0: empty). Unlike `Ordmap`, an
+// insert allocates nothing but the occasional doubling, and nothing is
+// freed key by key. Never shared: a commit makes one and drops it.
+pub(open) struct Table { keys: Vec(u64), vals: Vec(u64), count: u64, bits: u64 }
+
+fn zeros(n: u64): Vec(u64) ! {div, overflow} {
+  var v: Vec(u64) := Vec::new()
+  var i: u64 := 0
+  while i < n { Vec::push(&mut v, 0); i := i + 1 }
+  v
+}
+fn word(v: &Vec(u64), i: u64): u64 { match Vec::get(&v, i) { Some(w) => U64::or(w, 0), None => 0 } }
+fn put(v: &mut Vec(u64), i: u64, x: u64): Unit { match Vec::get_mut(&mut v, i) { Some(w) => { *w := x }, None => {} } }
+// An empty table (no slots until the first insert).
+pub fn table(): Table { Table { keys: Vec::new(), vals: Vec::new(), count: 0, bits: 0 } }
+pub fn table_count(t: &Table): u64 { t.count }
+fn home(k: u64, bits: u64): u64 ! {overflow} { U64::shr(U64::wrapping_mul(k + 1, 11400714819323198485), 64 - bits) }
+// The slot of `k`, or of the empty slot where it would go.
+fn slot_of(t: &Table, k: u64): u64 ! {div, overflow} {
+  let mask := U64::shl(1, t.bits) - 1
+  var i := home(k, t.bits)
+  while word(&t.keys, i) != 0 && word(&t.keys, i) != k + 1 { i := U64::and(i + 1, mask) }
+  i
+}
+pub fn table_get(t: &Table, k: u64): Option(u64) ! {div, overflow} {
+  if t.count == 0 { None } else {
+    let i := slot_of(&t, k)
+    if word(&t.keys, i) == k + 1 { Some(word(&t.vals, i)) } else { None }
+  }
+}
+fn grown(t: &Table): Table ! {div, overflow} {
+  let bits := if t.bits == 0 { 4 } else { t.bits + 1 }
+  var u := Table { keys: zeros(U64::shl(1, bits)), vals: zeros(U64::shl(1, bits)), count: t.count, bits: bits }
+  let n := Vec::len(&t.keys)
+  var i: u64 := 0
+  while i < n {
+    let k := word(&t.keys, i)
+    if k != 0 { let j := slot_of(&u, k - 1); put(&mut u.keys, j, k); put(&mut u.vals, j, word(&t.vals, i)) }
+    i := i + 1
+  }
+  u
+}
+fn grow(t: &mut Table): Unit ! {div, overflow} { let u := grown(&t); *t := u }
+// `k` maps to `v` (in place of any value it had).
+pub fn table_put(t: &mut Table, k: u64, v: u64): Unit ! {div, overflow} {
+  if (t.count + 1) * 2 > U64::shl(1, t.bits) || t.bits == 0 { grow(&mut t) }
+  let i := slot_of(&t, k)
+  if word(&t.keys, i) == 0 { t.count := t.count + 1; put(&mut t.keys, i, k + 1) }
+  put(&mut t.vals, i, v)
+}
+// `k` taken out (backward-shift deletion: the probe runs stay whole).
+pub fn table_remove(t: &mut Table, k: u64): Unit ! {div, overflow} {
+  if t.count > 0 {
+    let mask := U64::shl(1, t.bits) - 1
+    var i := slot_of(&t, k)
+    if word(&t.keys, i) == k + 1 {
+      put(&mut t.keys, i, 0)
+      t.count := t.count - 1
+      var j := U64::and(i + 1, mask)
+      while word(&t.keys, j) != 0 {
+        let kj := word(&t.keys, j)
+        let h := home(kj - 1, t.bits)
+        // Move kj back to the hole when its home is not in (i, j].
+        let between := if i <= j { h > i && h <= j } else { h > i || h <= j }
+        if not(between) { put(&mut t.keys, i, kj); put(&mut t.vals, i, word(&t.vals, j)); put(&mut t.keys, j, 0); i := j }
+        j := U64::and(j + 1, mask)
+      }
+    }
+  }
+}
+// Every (key, value), in no particular order.
+pub fn table_entries(t: &Table): List(u64 × u64) ! {div, overflow} {
+  var out: List(u64 × u64) := Nil
+  var i := Vec::len(&t.keys)
+  while i > 0 { i := i - 1; let k := word(&t.keys, i); if k != 0 { out := Cons(#(k - 1, word(&t.vals, i)), out) } }
+  out
+}
+// Ascending sort of `keys` with `vals` carried along (bottom-up merge).
+pub fn sort_pairs(keys: Vec(u64), vals: Vec(u64)): Vec(u64) × Vec(u64) ! {div, overflow} {
+  let n := Vec::len(&keys)
+  var ka := keys
+  var va := vals
+  var width: u64 := 1
+  while width < n {
+    var kb: Vec(u64) := Vec::new()
+    var vb: Vec(u64) := Vec::new()
+    var lo: u64 := 0
+    while lo < n {
+      let mid := if lo + width < n { lo + width } else { n }
+      let hi := if lo + 2 * width < n { lo + 2 * width } else { n }
+      var i := lo
+      var j := mid
+      while i < mid || j < hi {
+        let take_left := j >= hi || (i < mid && word(&ka, i) <= word(&ka, j))
+        if take_left { Vec::push(&mut kb, word(&ka, i)); Vec::push(&mut vb, word(&va, i)); i := i + 1 } else { Vec::push(&mut kb, word(&ka, j)); Vec::push(&mut vb, word(&va, j)); j := j + 1 }
+      }
+      lo := hi
+    }
+    ka := kb
+    va := vb
+    width := width * 2
+  }
+  #(ka, va)
+}

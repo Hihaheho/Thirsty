@@ -1,0 +1,144 @@
+import std::text_ops
+import std::base
+import nir::model { NTy, NIndirect }
+import "memory.taut" { Memory, read_word }
+import "descriptor.taut" { Descriptor, Field, Variant }
+import "types.taut" { Types, find }
+import "word.taut" { word_float, word_int }
+import "text.taut" { get_text }
+
+struct PairAt { ty: NTy, a: u64, b: u64 }
+
+// Where the words of a field are: in the row, or after the count of its box.
+pub fn payload(m: &Memory, at: u64, how: NIndirect): Option(u64) ! {overflow} {
+  match how {
+    NDirect => Some(at)
+    _ => match read_word(&m, at) { Some(boxed) => Some(boxed + 1), None => None }
+  }
+}
+
+fn field_pairs(
+  m: &Memory,
+  fs: List(Field),
+  a: u64,
+  b: u64,
+  rest: List(PairAt)
+): Option(List(PairAt)) ! {overflow} {
+  match fs {
+    Nil => Some(rest)
+    Cons(f, more) => match #(
+      payload(&m, a + f.offset, f.storage),
+      payload(&m, b + f.offset, f.storage)
+    ) {
+      #(Some(x), Some(y)) => field_pairs(
+        &m,
+        more,
+        a,
+        b,
+        Cons(PairAt { ty: f.ty, a: x, b: y }, rest)
+      )
+      _ => None
+    }
+  }
+}
+
+pub fn tag(m: &Memory, ty: NTy, at: u64): Option(u64) {
+  match ty { NPair(_, _) => Some(0), _ => read_word(&m, at) }
+}
+
+pub fn equal(m: &Memory, ts: &Types, ty: NTy, a: u64, b: u64): Bool ! {div, overflow} {
+  var todo := [PairAt { ty: ty, a: a, b: b }]
+  var same := true
+  var running := true
+  while same && running {
+    match todo {
+      Nil => { running := false }
+      Cons(p, rest) => {
+        todo := rest
+        match p.ty {
+          NUnit => {}
+          NInt(_) => { same := read_word(&m, p.a) == read_word(&m, p.b) }
+          NBool => { same := read_word(&m, p.a) == read_word(&m, p.b) }
+          NFloat => match #(read_word(&m, p.a), read_word(&m, p.b)) {
+            #(Some(x), Some(y)) => { same := word_float(x) == word_float(y) }
+            _ => { same := false }
+          }
+          NText => match #(read_word(&m, p.a), read_word(&m, p.b)) {
+            #(Some(x), Some(y)) => { same := get_text(&m, x) == get_text(&m, y) }
+            _ => { same := false }
+          }
+          t => match #(tag(&m, t, p.a), tag(&m, t, p.b), find(&ts, t)) {
+            #(Some(x), Some(y), Some(d)) => if x == y {
+              match List::nth(&d.variants, Nat::of_u64(x)) {
+                None => { same := false }
+                Some(v) => match field_pairs(&m, v.fields, p.a, p.b, todo) {
+                  Some(next) => { todo := next }
+                  None => { same := false }
+                }
+              }
+            } else { same := false }
+            _ => { same := false }
+          }
+        }
+      }
+    }
+  }
+  same
+}
+
+mutual {
+  pub fn display(m: &Memory, ts: &Types, t: NTy, addr: u64): Option(Text) ! {div, overflow} {
+    let w := read_word(&m, addr)
+    match t {
+      NUnit => Some("()")
+      NInt(_) => match w { Some(x) => Some(Text::of_i64(word_int(x))), None => None }
+      NBool => match w { Some(0) => Some("false"), Some(1) => Some("true"), _ => None }
+      NFloat => match w { Some(x) => Some(Text::of_float(word_float(x))), None => None }
+      NText => match w {
+        Some(p) => match get_text(
+          &m,
+          p
+        ) { Some(s) => Some(Text::join("", ["\"", s, "\""])), None => None },
+        None => None
+      }
+      _ => match #(find(&ts, t), tag(&m, t, addr)) {
+        #(Some(d), Some(n)) => match List::nth(&d.variants, Nat::of_u64(n)) {
+          None => None
+          Some(v) => match show_fields(&m, &ts, v.fields, addr) {
+            None => None
+            Some(fs) => {
+              let owner := match t {
+                NData(name, _) => name,
+                NOption(_) => "Option",
+                NResult(_, _) => "Result",
+                _ => "Pair"
+              }
+              Some(Text::join("", [owner, ".", v.name, "#", Text::of_u64(n), fs]))
+            }
+          }
+        }
+        _ => None
+      }
+    }
+  }
+
+  fn show_fields(
+    m: &Memory,
+    ts: &Types,
+    fs: List(Field),
+    base: u64
+  ): Option(Text) ! {div, overflow} {
+    match fs {
+      Nil => Some("")
+      Cons(f, rest) => match payload(&m, base + f.offset, f.storage) {
+        None => None
+        Some(p) => match #(display(&m, &ts, f.ty, p), show_fields(&m, &ts, rest, base)) {
+          #(Some(s), Some(tail)) => Some(
+            Text::join("", [" ", match f.label { Some(name) => name, None => "_" }, "=", s, tail])
+          )
+          _ => None
+        }
+      }
+    }
+  }
+}

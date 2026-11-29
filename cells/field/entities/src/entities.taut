@@ -1,0 +1,42 @@
+// A generated field of cells for running cells at other sizes.
+// The field sits at x >= 100, away from the board (x < 64), so the board
+// behaves as it does alone, and board/systems never clears the field.
+// Rows are 64 cells wide, from y = 0 upward.
+// Every fourth cell is stone; the others are sand, water and sand in turn.
+// Rows above the first fall onto what is below them.
+// `field()` returns the generated entities; the engine registers an exported
+// function that returns `List(Declaration)` like one `@entity!` per element.
+
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import world::position { Position }
+import sand::sand { Sand }
+import stone::stone { Stone }
+import water::water { Water }
+import "size.taut" { field_size }
+
+fn material(k: i64, at: Position): TemplateSpec ! {overflow, divzero} {
+  let kind := k - div(k, 4) * 4
+  let part := if kind == 0 { init(Stone::Block) } else if kind == 2 { init(Water::Drop) } else { init(Sand::Grain) }
+  TemplateSpec { inherits: Nil, components: [init(at), part] }
+}
+
+// The id spells its digits here.
+fn digit(d: i64): Text {
+  if d == 0 { "0" } else if d == 1 { "1" } else if d == 2 { "2" } else if d == 3 { "3" } else if d == 4 { "4" } else if d == 5 { "5" } else if d == 6 { "6" } else if d == 7 { "7" } else if d == 8 { "8" } else { "9" }
+}
+
+fn decimal(n: i64): Text ! {overflow, divzero, div} {
+  let low := digit(n - div(n, 10) * 10)
+  if n < 10 { low } else { concat(decimal(div(n, 10)), low) }
+}
+
+fn cell(k: i64): Declaration ! {overflow, divzero, div} {
+  let at := Position { x: 100 + k - div(k, 64) * 64, y: div(k, 64) }
+  DeclaredEntity(concat("field::cell-", decimal(k)), EntitySpec { definition: material(k, at), update: KeepDirty })
+}
+
+fn cells_from(k: i64, n: i64): List(Declaration) ! {overflow, divzero, div} {
+  if k >= n { Nil } else { Cons(cell(k), cells_from(k + 1, n)) }
+}
+
+pub fn field(): List(Declaration) ! {overflow, divzero, div} { cells_from(0, field_size()) }

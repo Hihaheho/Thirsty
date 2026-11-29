@@ -1,0 +1,126 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// The reset of a run (src/run.taut `take_keys`, F5 on a window): the engine
+// the run loop puts in place of the running one when the host reports the
+// reset key, from the content installed last. After the reset the worlds go
+// the way a fresh start goes, tick by tick; the reset key does not reach
+// content while the other keys of the same reply reach the new engine; a
+// continuation parked before the reset does not resume after it; and the
+// heap passes its check. Run from thirsty/, with read access to the games
+// and fixtures and permission to invoke the compiler.
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, stop }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/project.taut" { parse_project, render_settings, with_packages }
+import "../src/engine.taut" { Engine }
+import "../src/run.taut" { Content, reset_key, take_keys }
+import "harness.taut" { dump_of, heap_check, parked_in, planned_ahead, started, step }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+// The content of the game at `root`, with its render MODs when `view`, as the
+// run loop keeps it.
+fn content(root: Text, view: Bool): Content ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let source := read(concat(root, "/Thirsty.eure"))
+    let authored := result(parse_project(source))
+    let project := if view { with_packages(authored, List::append(authored.packages, result(render_settings(source)).mods)) } else { authored }
+    Content { project: project, compiled: result(compile_content_cached(root, project.packages)) }
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+// A new engine as the start makes it.
+fn fresh(c: &Content): Engine ! {div, overflow, scenario_failed} {
+  var e := result(started(c.project, c.compiled))
+  planned_ahead(&mut e)
+  e
+}
+
+fn ticked(e: &mut Engine, at: Text): Unit ! {div, overflow, scenario_failed} {
+  match step(&mut e) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [at, ": the step failed: ", m])) }
+  match heap_check(&e) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [at, ": ", m])) }
+}
+
+// The dumps before the first tick and after each of `n` ticks.
+fn dumps(e: &mut Engine, n: i64): List(Text) ! {div, overflow, scenario_failed} {
+  let now := result(dump_of(&e))
+  if n <= 0 { [now] } else { ticked(&mut e, "the fresh run"); Cons(now, dumps(&mut e, n - 1)) }
+}
+
+// The host's reply after a tick, the clock of the profile read as 0.
+fn keyed(e: &mut Engine, c: &Content, keys: List(Text × Bool)): Bool ! {div, divzero, overflow, scenario_failed} {
+  result(handle { take_keys(&mut e, &c, keys) } with { monotonic_clock(), k => k(0) })
+}
+
+// After the reset: the dump after each tick against the fresh run's.
+fn same_as(e: &mut Engine, wanted: List(Text), k: i64): Unit ! {div, overflow, scenario_failed} {
+  match wanted {
+    Nil => #()
+    Cons(w, rest) => {
+      let at := Text::join("", ["tick ", Text::of_i64(k), " after the reset"])
+      if result(dump_of(&e)) != w { perform scenario_failed(concat(at, ": the dump differs from the fresh run's")) }
+      match rest { Nil => #(), Cons(_, _) => { ticked(&mut e, at); same_as(&mut e, rest, k + 1) } }
+    }
+  }
+}
+
+fn reset_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("reset.taut::after a reset the run goes as a fresh start, without the reset key", () => {
+  handle {
+    let c := content("cells", true)
+    var control := fresh(&c)
+    let wanted := dumps(&mut control, 5)
+    var e := fresh(&c)
+    var i := 0
+    while i < 5 { ticked(&mut e, "before the reset"); i := i + 1 }
+    // Other keys alone go to the render world; the reset key is not one of them.
+    expect(not(keyed(&mut e, &c, [#("Code(KeyQ)", true)])), "a key that is not the reset key does not reset")
+    expect(List::length(e.requests) == Succ(Zero), "the key went to the render world's inbox")
+    ticked(&mut e, "the tick that reads the key")
+    expect(keyed(&mut e, &c, [#(reset_key(), true), #(reset_key(), false)]), "the reset key resets")
+    expect(match e.requests { Nil => true, _ => false }, "the reset key did not reach content")
+    match heap_check(&e) { Ok(_) => #(), Err(m) => perform scenario_failed(concat("after the reset: ", m)) }
+    same_as(&mut e, wanted, 0)
+    expect(not(keyed(&mut e, &c, [#(reset_key(), false)])), "a release of the reset key alone does not reset")
+    // The other keys of the reply that resets reach the new engine.
+    expect(keyed(&mut e, &c, [#(reset_key(), true), #("Code(KeyQ)", true)]), "the reset key resets among others")
+    expect(List::length(e.requests) == Succ(Zero), "the other key reached the new engine")
+    expect(e.diagnostics == Nil, Text::join(" | ", e.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn reset_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("reset.taut::a continuation parked before a reset does not resume after it", () => {
+  handle {
+    // fixtures/reloading: `sit` starts `rest` at tick 1, which writes 1 and parks in wait(2).
+    let c := content("fixtures/reloading", false)
+    var control := fresh(&c)
+    let wanted := dumps(&mut control, 5)
+    var e := fresh(&c)
+    ticked(&mut e, "before the reset")
+    expect(Nat::eq(parked_in(&e, "main"), Succ(Zero)), "a call is parked before the reset")
+    expect(keyed(&mut e, &c, [#(reset_key(), true)]), "the reset key resets")
+    expect(Nat::eq(parked_in(&e, "main"), Zero), "nothing is parked after the reset")
+    match heap_check(&e) { Ok(_) => #(), Err(m) => perform scenario_failed(concat("after the reset: ", m)) }
+    same_as(&mut e, wanted, 0)
+    expect(e.diagnostics == Nil, Text::join(" | ", e.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn reset_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  reset_test_1()
+  reset_test_2()
+}

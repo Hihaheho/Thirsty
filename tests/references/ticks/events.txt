@@ -1,0 +1,170 @@
+@0.dump 156
+namespace main::main slot=0 tick=0 primary active
+  events::thing1 id=0
+    events::base v1 {k=1, n=0}
+  events::thing2 id=1
+    events::base v1 {k=2, n=0}
+
+@1.dump 259
+namespace main::main slot=0 tick=1 primary active
+  events::thing1 id=0
+    events::base v2 {k=1, n=1}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+  events::thing2 id=1
+    events::base v2 {k=2, n=1}
+    events::b v1 {n=0}
+  world_state Log v4 {digits=123}
+
+@1.diagnostics 0
+
+@2.dump 332
+namespace main::main slot=0 tick=2 primary active
+  events::thing2 id=1
+    events::base v3 {k=2, n=2}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v3 {k=1, n=2}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+  world_state Log v8 {digits=1234567}
+
+@2.diagnostics 0
+
+@3.dump 361
+namespace main::main slot=0 tick=3 primary active
+  events::thing2 id=1
+    events::base v4 {k=2, n=3}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v4 {k=1, n=3}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v8 {digits=1234567}
+
+@3.diagnostics 0
+
+@4.dump 361
+namespace main::main slot=0 tick=4 primary active
+  events::thing2 id=1
+    events::base v5 {k=2, n=4}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v5 {k=1, n=4}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v8 {digits=1234567}
+
+@4.diagnostics 1849
+trigger chain of events.systems::first exceeded its budget at events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper → events.systems::looper; its uncommitted changes are dropped
+@5.dump 341
+namespace main::main slot=0 tick=5 primary active
+  events::thing2 id=1
+    events::base v6 {k=2, n=5}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v6 {k=1, n=5}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v10 {digits=123456798}
+
+@5.diagnostics 0
+
+@6.dump 342
+namespace main::main slot=0 tick=6 primary active
+  events::thing2 id=1
+    events::base v7 {k=2, n=6}
+    events::a v1 {n=0}
+  events::thing1 id=0
+    events::base v7 {k=1, n=6}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v11 {digits=1234567981}
+
+@6.diagnostics 0
+
+@7.dump 365
+namespace main::main slot=0 tick=7 primary active
+  events::thing2 id=1
+    events::base v8 {k=2, n=7}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v8 {k=1, n=7}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v11 {digits=1234567981}
+
+@7.diagnostics 0
+
+@8.dump 365
+namespace main::main slot=0 tick=8 primary active
+  events::thing2 id=1
+    events::base v9 {k=2, n=8}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v9 {k=1, n=8}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v11 {digits=1234567981}
+
+@8.diagnostics 0
+
+@9.dump 367
+namespace main::main slot=0 tick=9 primary active
+  events::thing2 id=1
+    events::base v10 {k=2, n=9}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v10 {k=1, n=9}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v11 {digits=1234567981}
+
+@9.diagnostics 0
+
+@10.dump 370
+namespace main::main slot=0 tick=10 primary active
+  events::thing2 id=1
+    events::base v11 {k=2, n=10}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v11 {k=1, n=10}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v11 {digits=1234567981}
+
+@10.diagnostics 0
+

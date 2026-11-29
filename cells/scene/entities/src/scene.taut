@@ -1,0 +1,37 @@
+// A small fixed scene for the fire tests (cases/cellsfire.taut). Not one of
+// the MODs of cells/Thirsty.eure: the tests load it instead of the board.
+// It lies on the floor of the field (x >= 100, world::position).
+//
+// - A wood line from (100, 0) to (105, 0); (100, 0) burns.
+// - Stone at (118, 0) holds a drop at (119, 0) beside a wood line from
+//   (120, 0) to (123, 0); (120, 0) burns and the drop puts it out.
+//
+// Every wood cell is Flammable with 12 Health already, so the fire MOD
+// marks nothing (no sparks) and the dice decide only how the fire spreads.
+
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, ComponentInit, init }
+import world::position { Position }
+import stone::stone { Stone }
+import water::water { Water }
+import wood::wood { Wood }
+import health::health { Health }
+import fire::fire { Flammable, Burning }
+
+fn named(name: Text, parts: List(ComponentInit)): Declaration ! {div} {
+  DeclaredEntity(concat("scene::", name), EntitySpec { definition: TemplateSpec { inherits: Nil, components: parts }, update: KeepDirty })
+}
+
+fn timber(x: i64, lit: Bool): List(ComponentInit) {
+  let base := [init(Position { x: x, y: 0 }), init(Wood::Timber), init(Flammable::Dry), init(Health { current: 12, maximum: 12 })]
+  if lit { Cons(init(Burning::Flame), base) } else { base }
+}
+
+pub fn scene(): List(Declaration) ! {div} {
+  [
+    named("a0", timber(100, true)), named("a1", timber(101, false)), named("a2", timber(102, false)),
+    named("a3", timber(103, false)), named("a4", timber(104, false)), named("a5", timber(105, false)),
+    named("wall", [init(Position { x: 118, y: 0 }), init(Stone::Block)]),
+    named("drop", [init(Position { x: 119, y: 0 }), init(Water::Drop)]),
+    named("b0", timber(120, true)), named("b1", timber(121, false)), named("b2", timber(122, false)), named("b3", timber(123, false)),
+  ]
+}

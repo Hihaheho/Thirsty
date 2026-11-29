@@ -1,0 +1,136 @@
+// Deterministic random numbers as library effects on top of state
+// (runtime.md 「乱数」). The engine has no random numbers of its own.
+//
+// Three shapes, as the design lists them:
+//
+// | function              | the draw is decided by                      | writes |
+// | --------------------- | ------------------------------------------- | ------ |
+// | random()              | seed, tick, the caller's call number         | State  |
+// | random_for_entity(e)  | seed, tick, the entity                       | none   |
+// | random_in_world()     | the world's one stream                       | WorldState |
+//
+// Every value is in [0, modulus()). The mixing is Park–Miller steps
+// (multiplier 48271 modulo 2^31 - 1) with a square between them (`mix`), so
+// every product fits in i64 and no step needs wrapping arithmetic.
+//
+// Notes on what the draws mix in:
+// - The registration ID and the logical execution ID are not mixed in, so two
+//   systems that call random() in the same tick with the same call number
+//   draw the same value. random() keeps its call number in the caller's
+//   State, which is per system, so it does write (a State, not the world).
+// - The tick is the WorldState RandomTick, which `advance_random_tick` (this
+//   tote) moves once per tick when a game schedules it.
+// - The three are plain functions with effect rows, not `@effect!`
+//   declarations, so a game needs no facade handlers for them. Nothing can
+//   intercept a draw.
+
+import api::world { Entity, state_get, state_set, world_state_get, world_state_set }
+
+// The seed. Ordinary world state: saved, synced and branched with the world.
+// A look-ahead world that wants other dice than reality changes it after its
+// sync (runtime.md: the AI otherwise knows the dice).
+pub(open) struct RandomSeed { value: i64 }
+
+// The tick the draws mix in.
+pub(open) struct RandomTick { tick: i64 }
+
+// random()'s call number within one tick, in the caller's State.
+pub(open) struct RandomCalls { tick: i64, n: i64 }
+
+// random_in_world()'s stream.
+pub(open) struct RandomStream { state: i64 }
+
+// The remainder of a by b (b > 0), with the sign of a, written with `div`.
+pub fn rem(a: i64, b: i64): i64 ! {overflow, divzero} { a - div(a, b) * b }
+
+pub fn modulus(): i64 { 2147483647 }
+
+fn default_seed(): i64 { 20261122 }
+
+// One Park–Miller step. The input is folded into [1, modulus()).
+pub fn step(x: i64): i64 ! {overflow, div, divzero} {
+  let m := modulus()
+  let s := rem(x, m)
+  let s1 := if s <= 0 { s + m - 1 } else { s }
+  let s2 := if s1 == 0 { 1 } else { s1 }
+  rem(s2 * 48271, m)
+}
+
+// x² mod m: x is below m < 2^31, so the product fits in i64.
+fn square(x: i64): i64 ! {overflow, div, divzero} { rem(x * x, modulus()) }
+
+// Mix one more value into a running hash. A Park–Miller step alone is
+// linear (x·48271 mod m), so steps alone would give draws that differ by a
+// constant when one input differs by one: draws keyed by a cell's x (call 1)
+// and y (call 2) would lie on a few diagonals. Squaring between the steps,
+// with the hash and the value fed in again, makes the output of a change of
+// any input by one unpredictable.
+pub fn mix(h: i64, v: i64): i64 ! {overflow, div, divzero} {
+  let m := modulus()
+  let vv := rem(v, m)
+  let vp := if vv < 0 { vv + m } else { vv }
+  let hh := rem(h, m)
+  let hp := if hh < 0 { hh + m } else { hh }
+  let a := step(hp + vp + 1)
+  let b := step(square(a) + vp + 7)
+  step(square(b) + hp + 13)
+}
+
+// The pure draw of every shape. `who` separates streams (an entity id, or 0).
+pub fn draw(seed: i64, tick: i64, who: i64, call: i64): i64 ! {overflow, div, divzero} {
+  mix(mix(mix(mix(17, seed), tick), who), call)
+}
+
+// A value in [0, n), n > 0.
+pub fn below(r: i64, n: i64): i64 ! {overflow, div, divzero} { rem(r, n) }
+
+// A value in [0, 1).
+pub fn unit(r: i64): Float ! {divzero} { Float::of_i64(r) / Float::of_i64(modulus()) }
+
+fn seed(): i64 ! {world_state_get(RandomSeed)} {
+  perform world_state_get(RandomSeed { value: default_seed() }).value
+}
+
+fn tick(): i64 ! {world_state_get(RandomTick)} {
+  perform world_state_get(RandomTick { tick: 0 }).tick
+}
+
+// A general draw. Successive calls of the same system in the same tick give
+// different values; the next tick starts its call numbers again.
+pub fn random(): i64 ! {
+  world_state_get(RandomSeed), world_state_get(RandomTick), state_get(RandomCalls), state_set(RandomCalls),
+  overflow, div, divzero,
+} {
+  let t := tick()
+  let calls := perform state_get(RandomCalls { tick: t, n: 0 })
+  let n := if calls.tick == t { calls.n } else { 0 }
+  perform state_set(RandomCalls { tick: t, n: n + 1 })
+  draw(seed(), t, 0, n)
+}
+
+// A draw for one entity. Adding or removing other entities does not change
+// it, and it writes nothing, so it keeps namespaces shareable. `k` tells
+// several draws for the same entity in the same tick apart.
+pub fn random_for_entity(e: Entity): i64 ! {world_state_get(RandomSeed), world_state_get(RandomTick), overflow, div, divzero} {
+  random_for_entity_k(e, 0)
+}
+
+pub fn random_for_entity_k(e: Entity, k: i64): i64 ! {world_state_get(RandomSeed), world_state_get(RandomTick), overflow, div, divzero} {
+  draw(seed(), tick(), e.id + 1, k)
+}
+
+// The world's one stream: every call moves it. Systems that use it conflict
+// with each other and do not run in parallel.
+pub fn random_in_world(): i64 ! {world_state_get(RandomSeed), world_state_get(RandomStream), world_state_set(RandomStream), overflow, div, divzero} {
+  let s := perform world_state_get(RandomStream { state: mix(1, seed()) })
+  let next := step(s.state)
+  perform world_state_set(RandomStream { state: next })
+  next
+}
+
+// The system body that moves RandomTick. A game registers it under its own
+// @system!.
+pub fn advance_random_tick(): Unit ! {world_state_get(RandomTick), world_state_set(RandomTick), overflow} {
+  let t := perform world_state_get(RandomTick { tick: 0 })
+  perform world_state_set(RandomTick { tick: t.tick + 1 })
+}

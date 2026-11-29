@@ -1,0 +1,190 @@
+import std::base
+import std::text_ops
+import "value.taut" { Registry, TypeKey, Layout, registry, register_type, resolve_key, state_slot, state_type, numbering_extends, copy_registry, extend_numbering, state_name, key_of, state_count }
+import "version.taut" { Version, Arch, Cell, empty_version, pin }
+import "id_index.taut" { IdIndex, empty_index }
+import "conflict.taut" { Changes }
+import "nodes.taut" { no_nodes }
+
+// A namespace: its current version (shared by reference with whoever pinned
+// it), the number of that version, and the bounded list of commit records
+// (newest first) that validation reads. `floor` is the oldest snapshot
+// number a commit can still be validated from: a branch, a sync or the
+// trimming of the record list raises it.
+//
+// There is no table of revisions: a version lives as long as something
+// holds it (the namespace, a transaction's pin, a read view, a savepoint).
+pub(open) struct Meta { number: u64, next_id: u64, epoch: u64, floor: u64, kept: u64, active: Bool, bound: u64, tick: u64 }
+pub(open) struct Records { list: List(Changes) }
+// Stamps are `tag * 2^48 + n`: worlds that sync give one another chunks, so
+// each world numbers its stamps in its own range.
+pub(open) struct World {
+  catalog: Registry, primary: u64, tag: u64, next_stamp: u64,
+  metas: Vec(Meta), versions: Vec(Version), records: Vec(Records)
+}
+pub(open) struct Cursor { namespace: u64, number: u64 }
+
+// Commit records kept per namespace for validation: at least this many;
+// once there are twice as many, a commit trims them back to this many and
+// raises the floor (one trim per `record_limit()` commits, not one per
+// commit).
+pub fn record_limit(): u64 { 256 }
+
+pub fn world_tagged(count: u64, primary: u64, tag: u64): Option(World) ! {div, overflow} {
+  if primary >= count || tag >= 65535 { None } else {
+    var w := World { catalog: registry(), primary: primary, tag: tag, next_stamp: U64::shl(tag, 48) + 1,
+      metas: Vec::new(), versions: Vec::new(), records: Vec::new() }
+    var id: u64 := 0
+    while id < count {
+      Vec::push(&mut w.metas, Meta { number: 0, next_id: 0, epoch: 0, floor: 0, kept: 0, active: id == primary, bound: 0, tick: 0 })
+      Vec::push(&mut w.versions, empty_version())
+      Vec::push(&mut w.records, Records { list: Nil })
+      id := id + 1
+    }
+    Some(w)
+  }
+}
+pub fn world_with_pool(count: u64, primary: u64): Option(World) ! {div, overflow} { world_tagged(count, primary, 0) }
+// A world that numbers its types and State slots as `model` does now, so
+// that the two can sync; `tag` must differ from the model's.
+pub fn world_sharing(count: u64, primary: u64, model: &World, tag: u64): Option(World) ! {div, overflow} {
+  if tag == model.tag { None } else {
+    match world_tagged(count, primary, tag) { None => None, Some(w) => { var out := w; out.catalog := copy_registry(&model.catalog); Some(out) } }
+  }
+}
+pub fn bind_type(w: &mut World, key: TypeKey, layout: Layout): Result(u64, Text) ! {div, overflow} { register_type(&mut w.catalog, key, layout) }
+pub fn load_type_key(w: &World, key: TypeKey): Option(u64) ! {div, overflow} { resolve_key(&w.catalog, key) }
+pub fn bind_state(w: &mut World, owner: Text, ty: u64): Option(u64) ! {div, overflow} { state_slot(&mut w.catalog, owner, ty) }
+// The target numbers every type and State slot the source has issued with the source's
+// numbers: a version of the source then means the same in the target.
+pub fn shares_numbering(target: &World, source: &World): Bool ! {div, overflow} { numbering_extends(&target.catalog, &source.catalog) }
+pub fn catalog(w: &World): &Registry { &w.catalog }
+pub fn world_tag(w: &World): u64 { w.tag }
+
+pub fn primary_namespace(w: &World): u64 { w.primary }
+pub fn pool_size(w: &World): u64 { Vec::len(&w.metas) }
+pub fn meta(w: &World, ns: u64): Option(Meta) {
+  match Vec::get(&w.metas, ns) { Some(m) => Some(Meta { number: m.number, next_id: m.next_id, epoch: m.epoch, floor: m.floor, kept: m.kept, active: m.active, bound: m.bound, tick: m.tick }), None => None }
+}
+pub fn meta_mut(w: &mut World, ns: u64): Option(&mut Meta) { Vec::get_mut(&mut w.metas, ns) }
+pub fn records_of(w: &World, ns: u64): List(Changes) { match Vec::get(&w.records, ns) { Some(r) => r.list, None => Nil } }
+pub fn cursor_of(w: &World, ns: u64): Option(Cursor) { match Vec::get(&w.metas, ns) { Some(m) => Some(Cursor { namespace: ns, number: m.number }), None => None } }
+// The current version of `ns`, pinned (copies of the references).
+pub fn version_of(w: &World, ns: u64): Option(Version) {
+  match #(Vec::get(&w.metas, ns), Vec::get(&w.versions, ns)) {
+    #(Some(m), Some(v)) => Some(Version { arches: v.arches, ids: IdIndex { height: v.ids.height, root: v.ids.root }, bound: m.bound, states: v.states, tick: m.tick })
+    _ => None
+  }
+}
+// `ns` takes `v` as its current version (the meta numbers are the caller's).
+pub fn put_version(w: &mut World, ns: u64, v: Version): Unit {
+  match Vec::get_mut(&mut w.metas, ns) { Some(m) => { m.bound := v.bound; m.tick := v.tick }, None => {} }
+  match Vec::get_mut(&mut w.versions, ns) { Some(x) => { *x := v }, None => {} }
+}
+pub fn put_records(w: &mut World, ns: u64, xs: List(Changes)): Unit {
+  match Vec::get_mut(&mut w.records, ns) { Some(r) => { r.list := xs }, None => {} }
+}
+
+pub fn set_primary(w: &mut World, ns: u64): Result(Unit, Text) {
+  if ns >= pool_size(&w) { Err("unknown namespace") } else { w.primary := ns; Ok(()) }
+}
+pub fn set_active(w: &mut World, ns: u64, active: Bool): Result(Unit, Text) {
+  match meta_mut(&mut w, ns) { None => Err("unknown namespace"), Some(m) => { m.active := active; Ok(()) } }
+}
+// `ns` takes `version` as a new revision: a branch, a sync, a restore, a
+// rollback. Every transaction open on it conflicts afterwards.
+pub fn replace_version(w: &mut World, ns: u64, version: Version, next_id: u64): Result(Unit, Text) ! {overflow} {
+  let found := match meta_mut(&mut w, ns) {
+    None => false
+    Some(m) => { m.number := m.number + 1; m.next_id := next_id; m.epoch := m.epoch + 1; m.floor := m.number; m.kept := 0; true }
+  }
+  if not(found) { Err("unknown namespace") } else { put_version(&mut w, ns, version); put_records(&mut w, ns, Nil); Ok(()) }
+}
+// The target shares the source's version: no data is copied.
+pub fn branch(w: &mut World, target: u64, source: u64): Result(Unit, Text) ! {div, overflow} {
+  if target == source { Err("same namespace") } else {
+    match #(version_of(&w, source), meta(&w, source)) {
+      #(Some(v), Some(m)) => if target >= pool_size(&w) { Err("unknown namespace") } else { replace_version(&mut w, target, v, m.next_id) }
+      _ => Err("unknown namespace")
+    }
+  }
+}
+
+// Claim at spawn, before any transaction can publish. Discarding a
+// transaction leaves a gap.
+pub fn claim_entity(w: &mut World, ns: u64): Result(u64, Text) ! {overflow} {
+  match meta_mut(&mut w, ns) {
+    None => Err("unknown namespace")
+    Some(m) => { let id := m.next_id + 0; if id == 18446744073709551615 { Err("next entity ID exceeds u64") } else { m.next_id := id + 1; Ok(id) } }
+  }
+}
+pub fn next_stamp(w: &World): u64 { w.next_stamp }
+pub fn finish_stamps(w: &mut World, next: u64): Unit { if next > w.next_stamp { w.next_stamp := next } }
+
+// The published state of every namespace, held so that a run which fails
+// after some of its transactions were published can be undone as a whole:
+// one pinned version per namespace.
+pub(open) struct Kept { version: Version, number: u64, next_id: u64, active: Bool }
+pub(open) struct Savepoint { primary: u64, kept: List(Kept) }
+pub fn savepoint(w: &World): Savepoint ! {div, overflow} {
+  var ns := pool_size(&w)
+  var kept: List(Kept) := Nil
+  while ns > 0 {
+    ns := ns - 1
+    match #(version_of(&w, ns), meta(&w, ns)) { #(Some(v), Some(m)) => { kept := Cons(Kept { version: v, number: m.number, next_id: m.next_id, active: m.active }, kept) }, _ => {} }
+  }
+  Savepoint { primary: w.primary, kept: kept }
+}
+// Every namespace that moved returns to the saved version under a new
+// revision number and epoch.
+pub fn rollback(w: &mut World, sp: &Savepoint): Result(Unit, Text) ! {div, overflow} {
+  var rest := sp.kept
+  var ns: u64 := 0
+  var result: Result(Unit, Text) := Ok(())
+  var more := true
+  while more && result == Ok(()) {
+    match rest {
+      Nil => { more := false; if ns != pool_size(&w) { result := Err("savepoint belongs to a different namespace pool") } }
+      Cons(k, tail) => {
+        result := match meta(&w, ns) {
+          None => Err("savepoint belongs to a different namespace pool")
+          Some(m) => {
+            // A namespace that did not move only takes its counter back; when that
+            // reissues IDs, a transaction open on it may hold one of them (a
+            // spawn since the savepoint), so it must not commit: a new epoch.
+            let r := if m.number != k.number { replace_version(&mut w, ns, pin(&k.version), k.next_id) } else { match meta_mut(&mut w, ns) { Some(mm) => { if mm.next_id > k.next_id { mm.epoch := mm.epoch + 1 }; mm.next_id := k.next_id; Ok(()) }, None => Ok(()) } }
+            match meta_mut(&mut w, ns) { Some(mm) => { mm.active := k.active }, None => {} }
+            r
+          }
+        }
+        rest := tail
+        ns := ns + 1
+      }
+    }
+  }
+  if result == Ok(()) { w.primary := sp.primary }
+  result
+}
+
+// Nothing to give back: a savepoint holds its versions by reference, and
+// they go when it does. Kept so that the engine's guard reads the same.
+pub fn release_savepoint(sp: Savepoint): Bool { true }
+// Take over the numbers `source` has issued since the two worlds last agreed.
+pub fn adopt_numbering(target: &mut World, source: &World): Result(Unit, Text) ! {div, overflow} {
+  if extend_numbering(&mut target.catalog, &source.catalog) { Ok(()) } else {
+    Err("target world numbers its types or State keys differently from the source")
+  }
+}
+// The State slot of (owner, saved key), issued on first use.
+pub fn load_state_key(w: &mut World, owner: Text, key: TypeKey): Option(u64) ! {div, overflow} {
+  match resolve_key(&w.catalog, key) { None => None, Some(n) => state_slot(&mut w.catalog, owner, n) }
+}
+pub fn stored_state(w: &World, slot: u64): Option(Text × TypeKey) { state_name(&w.catalog, slot) }
+pub fn stored_key(w: &World, n: u64): Option(TypeKey) { key_of(&w.catalog, n) }
+// State slot -> world type, for the engine's copy beside the world.
+pub fn state_types(w: &World): Vec(u64) ! {div, overflow} {
+  var out: Vec(u64) := Vec::new()
+  var i: u64 := 0
+  while i < state_count(&w.catalog) { Vec::push(&mut out, match state_type(&w.catalog, i) { Some(t) => t, None => 0 }); i := i + 1 }
+  out
+}

@@ -1,0 +1,254 @@
+// The window and the GPU device of the engine's host, and the hand-over
+// between the engine task and the process main thread
+// (docs/users-guide/rendering.md 「engine と pipeline」), for any rendering
+// pipeline plugin (totes/pipeline, `Plugin(F, S)`). Nothing here knows how
+// the engine keeps its values: the engine's host (src/host.taut) decodes
+// what was presented into the plugin's frame type `F` and passes it to
+// `hand_over`.
+import std::base { List }
+import std::text_ops { Text }
+import std::builtin::host { Mutex, MutexGuard, fs_write_bytes, mutex_claim, sleep, stderr, wait }
+import wgpu::render { Device, FrameStatus, Target }
+import winit::window { Event, WinitWindow }
+import pipeline::pipeline { Plugin }
+import frames::ppm { ppm }
+
+// Where the frames go. `Offscreen(dir, size)`: DIR/frame-0001.ppm, … one per
+// tick, at the frame's own pixel size or WxH (fitted by the plugin as on a
+// window). `Window(None)`: borderless fullscreen. `Window(Some(wh))`: a plain
+// window of WxH physical pixels.
+pub(open) enum Output { Offscreen(Text, Option(i64 × i64)), Window(Option(i64 × i64)) }
+
+pub(open) struct Slot(F: Shared) { frame: Option(F), seq: u64, done: Bool, closing: Bool, error: Option(Text), keys: List(Text × Bool) }
+
+fn own_slot<F: Shared + NoBorrow>(s: &Slot(F)): Slot(F) { s }
+fn put<F: Shared + NoBorrow>(s: &mut Slot(F), v: Slot(F)): Unit { *s := v }
+
+pub fn read_slot<F: Shared + NoBorrow>(cell: Mutex(Slot(F))): Slot(F) ! {mutex_claim, wait} {
+  var g := Mutex::lock(cell)
+  own_slot(MutexGuard::get(&g))
+}
+fn write_slot<F: Shared + NoBorrow>(cell: Mutex(Slot(F)), f: (Slot(F)) -> Slot(F)): Unit ! {mutex_claim, wait} {
+  var g := Mutex::lock(cell)
+  let now := own_slot(MutexGuard::get(&g))
+  put(MutexGuard::get_mut(&mut g), f(now))
+}
+
+pub fn wait_drawn<F: Shared + NoBorrow>(cell: Mutex(Slot(F))): Unit ! {sleep, div, mutex_claim, wait} {
+  let s := read_slot(cell)
+  match s.frame { Some(_) => if s.closing { #() } else { perform sleep(1); wait_drawn(cell) }, None => #() }
+}
+
+pub fn finished<F: Shared + NoBorrow>(cell: Mutex(Slot(F))): Unit ! {mutex_claim, wait} {
+  write_slot(cell, (now: Slot(F)) => Slot { frame: now.frame, seq: now.seq, done: true, closing: now.closing, error: now.error, keys: now.keys })
+}
+
+// The engine stopped (`stop`): the reason is reported when the run ends.
+pub fn failed<F: Shared + NoBorrow>(cell: Mutex(Slot(F)), m: Text): Unit ! {mutex_claim, wait} {
+  write_slot(cell, (now: Slot(F)) => Slot { frame: now.frame, seq: now.seq, done: now.done, closing: true, error: Some(m), keys: now.keys })
+}
+
+fn closing<F: Shared + NoBorrow>(cell: Mutex(Slot(F))): Unit ! {mutex_claim, wait} {
+  write_slot(cell, (now: Slot(F)) => Slot { frame: now.frame, seq: now.seq, done: now.done, closing: true, error: now.error, keys: now.keys })
+}
+
+fn key_event<F: Shared + NoBorrow>(cell: Mutex(Slot(F)), code: Text, pressed: Bool): Unit ! {mutex_claim, wait} {
+  write_slot(cell, (now: Slot(F)) => Slot { frame: now.frame, seq: now.seq, done: now.done, closing: now.closing, error: now.error, keys: Cons(#(code, pressed), now.keys) })
+}
+
+pub fn wait_done<F: Shared + NoBorrow>(cell: Mutex(Slot(F))): Unit ! {sleep, div, mutex_claim, wait} {
+  if read_slot(cell).done { #() } else { perform sleep(5); wait_done(cell) }
+}
+
+fn take_frame<F: Shared + NoBorrow>(cell: Mutex(Slot(F))): Option(F) ! {mutex_claim, wait} {
+  var g := Mutex::lock(cell)
+  let now := own_slot(MutexGuard::get(&g))
+  put(MutexGuard::get_mut(&mut g), Slot { frame: None, seq: now.seq, done: now.done, closing: now.closing, error: now.error, keys: now.keys })
+  now.frame
+}
+
+fn pad(n: u64): Text ! {div, overflow} {
+  let t := Text::of_u64(n)
+  if n < 10 { concat("000", t) } else if n < 100 { concat("00", t) } else if n < 1000 { concat("0", t) } else { t }
+}
+
+fn u32_of(v: i64): u32 ! {div, divzero, overflow} { U32::of_u64(U64::of_i64(mod(v, 4294967296))) }
+
+// One frame drawn by the plugin on an RGBA8 target of `width` × `height` and
+// read back, top row first. Each call opens and closes its own target.
+pub fn render_offscreen<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), d: &mut Device, f: &F, width: i64, height: i64): Result(Vec(u8), Text) ! {div, divzero, overflow} {
+  match Target::rgba8(&mut d, u32_of(width), u32_of(height)) {
+    Err(e) => Err(e)
+    Ok(target) => {
+      let px := match (p.init)(&mut d, target, width, height) {
+        Err(e) => Err(e)
+        Ok(s) => match (p.draw)(&mut d, s, f) {
+          Err(e) => Err(e)
+          Ok(done) => {
+            let read := Target::read(&mut d, target)
+            (p.close)(&mut d, done.fst)
+            read
+          }
+        }
+      }
+      let _t := Target::close(&mut d, target)
+      px
+    }
+  }
+}
+
+pub fn offscreen<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), cell: Mutex(Slot(F)), dir: Text, size: Option(i64 × i64)): Result((), Text) ! {stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, wait} {
+  match Device::headless() {
+    Err(e) => {
+      closing(cell)
+      Err(concat("no adapter: ", e))
+    }
+    Ok(device) => {
+      var d := device
+      var written: u64 := 0
+      var failure: Option(Text) := None
+      var going := true
+      while going {
+        let s := read_slot(cell)
+        match take_frame(cell) {
+          Some(f) => {
+            let wh := match size { None => (p.size)(&f), Some(wh) => wh }
+            match render_offscreen(p, &mut d, &f, wh.fst, wh.snd) {
+              Err(e) => { failure := Some(e); going := false }
+              Ok(px) => {
+                written := written + 1
+                match perform fs_write_bytes(Text::join("", [dir, "/frame-", pad(written), ".ppm"]), ppm(wh.fst, wh.snd, &px)) {
+                  Err(_) => { failure := Some(concat("cannot write into ", dir)); going := false }
+                  Ok(_) => #()
+                }
+              }
+            }
+          }
+          None => if s.done { going := false } else { perform sleep(2) }
+        }
+      }
+      match failure {
+        Some(e) => { closing(cell); Err(e) }
+        None => {
+          perform stderr(Text::join("", ["wrote ", Text::of_u64(written), " frames (PPM P6) to ", dir, "\n"]))
+          Ok(#())
+        }
+      }
+    }
+  }
+}
+
+fn of_u32(x: u32): i64 { I64::of_u64(U64::of_u32(x)) }
+
+// The window: shows the latest frame until the window closes, Escape is
+// pressed or the engine finishes.
+fn shown<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), cell: Mutex(Slot(F)), w: &mut WinitWindow, d: &mut Device, target: Target, start: S): Result((), Text) ! {div, divzero, overflow, mutex_claim, wait} {
+  var st := start
+  var latest: Option(F) := None
+  var failure: Option(Text) := None
+  var going := true
+  var paused := false
+  while going {
+    match take_frame(cell) {
+      Some(f) => {
+        latest := Some(f)
+        match WinitWindow::request_redraw(&mut w) { Err(e) => { failure := Some(e); going := false }, Ok(_) => #() }
+      }
+      None => if read_slot(cell).done { going := false } else { #() }
+    }
+    match WinitWindow::pull(&mut w, 8) {
+      Err(e) => { failure := Some(e); going := false }
+      Ok(CloseRequested) => { closing(cell); going := false }
+      Ok(Resized(x, y)) => if x > 0 && y > 0 {
+        match Target::resize_window(&mut d, target, x, y) {
+          Err(e) => { failure := Some(e); going := false }
+          Ok(_) => {
+            paused := false
+            st := (p.resize)(st, of_u32(x), of_u32(y))
+            match WinitWindow::request_redraw(&mut w) { Err(e) => { failure := Some(e); going := false }, Ok(_) => #() }
+          }
+        }
+      } else { paused := true }
+      Ok(Key(code, _, pressed, repeat)) => if code == "Code(Escape)" && pressed { closing(cell); going := false } else if repeat { #() } else { key_event(cell, code, pressed) }
+      Ok(RedrawRequested) => match latest {
+        None => #()
+        Some(f) => if paused { #() } else {
+          match (p.draw)(&mut d, st, &f) {
+            Err(e) => { failure := Some(e); going := false }
+            Ok(#(q, status)) => {
+              st := q
+              match status {
+                Submitted => #()
+                TimedOut => match WinitWindow::request_redraw(&mut w) { Err(e) => { failure := Some(e); going := false }, Ok(_) => #() }
+                // Reconfigure at the current size, then draw again. `Lost`
+                // gets the same: a failed reconfigure stops the run.
+                _ => match WinitWindow::size(&mut w) {
+                  Err(e) => { failure := Some(e); going := false }
+                  Ok(#(x, y)) => if x > 0 && y > 0 {
+                    match Target::resize_window(&mut d, target, x, y) {
+                      Err(e) => { failure := Some(concat("cannot reconfigure the window surface: ", e)); going := false }
+                      Ok(_) => {
+                        st := (p.resize)(st, of_u32(x), of_u32(y))
+                        match WinitWindow::request_redraw(&mut w) { Err(e) => { failure := Some(e); going := false }, Ok(_) => #() }
+                      }
+                    }
+                  } else { paused := true }
+                }
+              }
+            }
+          }
+        }
+      }
+      Ok(_) => #()
+    }
+  }
+  (p.close)(&mut d, st)
+  match failure { Some(e) => { closing(cell); Err(e) }, None => Ok(#()) }
+}
+
+pub fn windowed<F: Shared + NoBorrow, S: Shared>(p: Plugin(F, S), cell: Mutex(Slot(F)), size: Option(i64 × i64)): Result((), Text) ! {div, divzero, overflow, mutex_claim, wait} {
+  let opened := match size { None => WinitWindow::open_fullscreen("Thirsty"), Some(wh) => WinitWindow::open("Thirsty", u32_of(wh.fst), u32_of(wh.snd)) }
+  match opened {
+    Err(e) => { closing(cell); Err(e) }
+    Ok(window) => {
+      var w := window
+      let result := match WinitWindow::take_device(&mut w) {
+        Err(e) => Err(e)
+        Ok(device) => {
+          var d := device
+          match Target::window(&mut d) {
+            Err(e) => Err(e)
+            Ok(t) => match WinitWindow::size(&mut w) {
+              Err(e) => Err(e)
+              Ok(#(x, y)) => match (p.init)(&mut d, t, of_u32(x), of_u32(y)) {
+                Err(e) => Err(e)
+                Ok(s) => shown(p, cell, &mut w, &mut d, t, s)
+              }
+            }
+          }
+        }
+      }
+      match result { Err(_) => closing(cell), Ok(_) => #() }
+      match WinitWindow::close(w) { Err(e) => Err(e), Ok(_) => result }
+    }
+  }
+}
+
+// The engine task's side of the hand-over, after a tick. `got`: the frame
+// decoded from what the engine presented (`None`: nothing was presented;
+// `Err`: it could not be decoded, which stops the run with that message).
+// Gives whether the engine goes on, and the keys pressed and released since
+// the last hand-over as (code, pressed), oldest first.
+pub fn hand_over<F: Shared + NoBorrow>(cell: Mutex(Slot(F)), got: Option(Result(F, Text))): Bool × List(Text × Bool) ! {div, overflow, mutex_claim, wait} {
+  // The keys are read and cleared under one lock: a key the window records
+  // between a separate read and write would be lost.
+  var g := Mutex::lock(cell)
+  let s := own_slot(MutexGuard::get(&g))
+  let go_on := not(s.closing) && match got { Some(Err(_)) => false, _ => true }
+  put(MutexGuard::get_mut(&mut g), match got {
+    None => Slot { frame: s.frame, seq: s.seq, done: s.done, closing: s.closing, error: s.error, keys: Nil }
+    Some(Ok(f)) => Slot { frame: Some(f), seq: U64::wrapping_add(s.seq, 1), done: s.done, closing: s.closing, error: s.error, keys: Nil }
+    Some(Err(m)) => Slot { frame: s.frame, seq: s.seq, done: s.done, closing: true, error: Some(m), keys: Nil }
+  })
+  #(go_on, List::reverse(s.keys))
+}

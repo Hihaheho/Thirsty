@@ -1,0 +1,27 @@
+import "../src/frame.taut" { HostFrame, Camera, Rect, PixelRect, layout }
+import "../src/ppm.taut" { ppm }
+
+fn sample(): HostFrame {
+  HostFrame { camera: Camera { x: 0, y: 0, w: 8, h: 4 }, width: 64, height: 32, clear: 255, rects: [Rect { x: 1, y: 0, w: 1, h: 1, rgba: 1 }, Rect { x: 0, y: 3, w: 2, h: 1, rgba: 2 }] }
+}
+
+perform test("game rectangles map to pixel rectangles, y downward", () => {
+  let f := sample()
+  match layout(&f, 64, 32) {
+    Cons(a, Cons(b, Nil)) => {
+      expect(a.left == 8 && a.top == 24 && a.w == 8 && a.h == 8, "bottom cell")
+      expect(b.left == 0 && b.top == 0 && b.w == 16 && b.h == 8, "top wide cell")
+    }
+    _ => expect(false, "two rectangles")
+  }
+})
+
+perform test("a PPM keeps RGB and drops alpha", () => {
+  var px: Vec(u8) := Vec::new()
+  Vec::push(&mut px, U8::of_u64(1))
+  Vec::push(&mut px, U8::of_u64(2))
+  Vec::push(&mut px, U8::of_u64(3))
+  Vec::push(&mut px, U8::of_u64(4))
+  let b := ppm(1, 1, &px)
+  expect(Bytes::len(b) == 14, "header of 11 bytes and one RGB pixel")
+})

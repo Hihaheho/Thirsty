@@ -1,0 +1,11 @@
+// Fixture for cases/persist.taut: `save` and `load` from content and the
+// ToteLoaded trigger (persistence.md 「save と load」).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: saving.systems::primary::Go
+
+@ content
+mods = ["saving"]

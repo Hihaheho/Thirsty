@@ -1,0 +1,2 @@
+@0.rejected 141
+placement of ghosts.systems::ghostly names world ghosts::ghost, which no tote registers (^world takes a struct that carries @world!, or Main)

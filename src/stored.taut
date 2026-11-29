@@ -1,0 +1,95 @@
+import std::text_ops
+import std::base
+import std::list
+import api::entity_spec { InitField, InitScalar, InitValue }
+import nir::model { NData, NTy }
+import repr::pages { Heap }
+import repr::types { Types, find }
+import repr::descriptor { Descriptor, Field, Variant }
+import repr::view { Handle, as_bool, as_float, as_i64, as_text, ctor_index, field_at }
+
+// Stored values and the declarations they are built from.
+//
+// A stored value lies in the heap as its type lays it out (docs/design/repr.md).
+// An entity declaration gives a component as named fields (`InitValue`,
+// totes/api); src/placement.taut builds the stored value from those, and
+// compares what is stored with what was declared through `declared_value`
+// here, which reads a stored value back as a declaration writes it.
+
+// The compiled data type of a registered type name: by its compiled name, or
+// else by the name it is shown with.
+pub fn data_named(xs: &List(NData), name: Text): Option(NData) ! {div} {
+  match xs { Nil => None, Cons(d, t) => if d.name == name || d.shown == name { Some(d) } else { data_named(t, name) } }
+}
+
+// The kind of a declared field's value against its field's type. A
+// declaration gives integers, Bools, Floats and Texts only.
+pub fn kind_fits(ty: &NTy, v: &InitScalar): Bool {
+  match ty {
+    NInt(_) => match v { InitInt(_) => true, _ => false }
+    NBool => match v { InitBool(_) => true, _ => false }
+    NFloat => match v { InitFloat(_) => true, _ => false }
+    NText => match v { InitText(_) => true, _ => false }
+    NParam(_) => match v { InitUnstored(_) => false, _ => true }
+    _ => false
+  }
+}
+
+// Two declared field values are the same when they are the same kind with
+// equal parts. Floats are equal as Float `==` says (NaN is not equal to
+// itself). A field a declaration cannot give is equal to nothing.
+pub fn same_scalar(a: &InitScalar, b: &InitScalar): Bool {
+  match a {
+    InitInt(x) => match b { InitInt(y) => x == y, _ => false }
+    InitBool(x) => match b { InitBool(y) => x == y, _ => false }
+    InitFloat(x) => match b { InitFloat(y) => x == y, _ => false }
+    InitText(x) => match b { InitText(y) => x == y, _ => false }
+    InitUnstored(_) => false
+  }
+}
+
+fn not_declarable(): InitScalar { InitUnstored("a stored field that is not an i64, Bool, Float or Text") }
+
+// The value of one field as a declaration writes it.
+fn field_scalar(h: &Heap, x: Handle): InitScalar ! {div, overflow} {
+  match x.ty {
+    NInt(_) => match as_i64(&h, x) { Ok(n) => InitInt(n), Err(_) => not_declarable() }
+    NBool => match as_bool(&h, x) { Ok(b) => InitBool(b), Err(_) => not_declarable() }
+    NFloat => match as_float(&h, x) { Ok(f) => InitFloat(f), Err(_) => not_declarable() }
+    NText => match as_text(&h, x) { Ok(t) => InitText(t), Err(_) => not_declarable() }
+    _ => not_declarable()
+  }
+}
+
+fn fields_from(h: &Heap, ts: &Types, x: Handle, fs: List(Field), position: u64): Result(List(InitField), Text) ! {div, overflow} {
+  match fs {
+    Nil => Ok(Nil)
+    Cons(f, rest) => match #(field_at(&h, &ts, x, position), fields_from(&h, &ts, x, rest, position + 1)) {
+      #(Ok(part), Ok(more)) => Ok(Cons(InitField { name: match f.label { Some(l) => l, None => "" }, value: field_scalar(&h, part) }, more))
+      #(Err(e), _) | #(_, Err(e)) => Err(e)
+    }
+  }
+}
+
+// A stored component or State value as a declaration sees it: its
+// constructor (none for a struct's `Mk`) and its fields by name, each an
+// integer, a Bool, a Float or a Text, or `InitUnstored` for a field of
+// another type. A value without constructors has no fields.
+pub fn declared_value(h: &Heap, ts: &Types, x: Handle): Result(InitValue, Text) ! {div, overflow} {
+  match find(&ts, x.ty) {
+    None => Err("a stored value has a type the generation does not describe")
+    Some(d) => match d.variants {
+      Nil => Ok(InitValue { variant: None, fields: Nil })
+      vs => match ctor_index(&h, &ts, x) {
+        Err(e) => Err(e)
+        Ok(n) => match List::nth(&vs, Nat::of_u64(n)) {
+          None => Err("a stored value has a constructor its type does not have")
+          Some(v) => match fields_from(&h, &ts, x, v.fields, 0) {
+            Err(e) => Err(e)
+            Ok(fields) => Ok(InitValue { variant: if v.name == "Mk" { None } else { Some(v.name) }, fields: fields })
+          }
+        }
+      }
+    }
+  }
+}

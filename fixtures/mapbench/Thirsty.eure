@@ -1,0 +1,13 @@
+// Fixture for src/bench.taut `map`: one WorldState, Big, holding an Ordmap of
+// `map_size()` entries (map/systems/src/size.taut, rewritten by the bench,
+// which also sets the full map before the first tick); every tick updates
+// one key.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: map.systems::primary::Go
+
+@ content
+mods = ["map"]

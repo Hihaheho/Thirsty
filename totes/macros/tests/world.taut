@@ -1,0 +1,52 @@
+import "../src/world.taut" { world, namespace }
+
+@world!("maps::minimap") => fn Minimap::world
+pub struct Minimap {}
+
+@namespace!(#(Minimap::world, "maps::overview", primary)) => fn Overview::namespace
+pub struct Overview {}
+
+@namespace!(#(Minimap::world, "maps::detail")) => fn Detail::namespace
+pub struct Detail {}
+
+perform test("world! and namespace! build their declarations", () => {
+  expect(Minimap::world().id == "maps::minimap", "world id")
+  let o := Overview::namespace()
+  expect(o.world == "maps::minimap" && o.id == "maps::overview" && o.primary, "primary namespace")
+  let d := Detail::namespace()
+  expect(d.world == "maps::minimap" && d.id == "maps::detail" && not(d.primary), "other namespace")
+})
+
+@world!(#("maps::scratch", unsaved)) => fn Scratch::world
+pub struct Scratch {}
+
+perform test("world! #(\"id\", unsaved) declares a world a save does not hold", () => {
+  expect(Scratch::world().id == "maps::scratch" && not(Scratch::world().saved), "unsaved")
+  expect(Minimap::world().saved, "a world is saved unless declared unsaved")
+})
+
+@world!(#("maps::ahead", free)) => fn Ahead::world
+pub struct Ahead {}
+@world!(#("maps::trial", unsaved, free)) => fn Trial::world
+pub struct Trial {}
+
+perform test("world! #(\"id\", free) declares a free-running clock, with unsaved in either order", () => {
+  expect(Ahead::world().free && Ahead::world().saved, "free")
+  expect(Trial::world().free && not(Trial::world().saved), "unsaved and free")
+  expect(not(Minimap::world().free) && not(Scratch::world().free), "a world follows main unless declared free")
+})
+
+@world!(#("maps::later", unsaved, paused)) => fn Later::world
+pub struct Later {}
+@namespace!(#(Later::world, "maps::later_a", primary)) => fn LaterA::namespace
+pub struct LaterA {}
+@namespace!(#(Later::world, "maps::later_b", active)) => fn LaterB::namespace
+pub struct LaterB {}
+
+perform test("world! #(\"id\", paused) starts paused; namespace! #(w, \"id\", active) starts active", () => {
+  expect(Later::world().paused && not(Later::world().saved), "paused and unsaved")
+  expect(not(Minimap::world().paused) && not(Ahead::world().paused), "a world starts running unless declared paused")
+  expect(LaterB::namespace().active && not(LaterB::namespace().primary), "active, not primary")
+  expect(not(LaterA::namespace().active) && LaterA::namespace().primary, "the primary mark is separate")
+  expect(not(Detail::namespace().active), "a namespace starts inactive unless declared active")
+})

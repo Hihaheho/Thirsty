@@ -1,0 +1,625 @@
+import std::map
+import std::base
+import nir::model { NTy, NIndirect }
+import "pages.taut" { Heap, Owner, owner }
+import "pool.taut" { Pool, take, give }
+import "memory.taut" { read_word, write_word, copy_words, size }
+import "descriptor.taut" { Field, Variant, Descriptor, no_row }
+import "types.taut" { Types, find, find_at, find_ref, number_at, row_ref, row_of, host_base, host_function, capture_types }
+
+// A row has no header. Box and StringBox each own a reference count.
+pub(open) enum Object { Box(NTy), StringBox, ClosureBox }
+// A type in a task comes with its number among the rows (types.taut
+// `find_at`): the walk searches for the root type and for no field's type.
+enum Task { Row(NTy, u64, u64, u64), Link(Object, u64, u64, u64) }
+pub(open) struct External { obj: Object, addr: u64 }
+pub struct References { borrow_words: Vec(u64), entries: Vec(External), controls: Vec(u64) }
+pub fn references(): References { References { borrow_words: Vec::new(), entries: Vec::new(), controls: Vec::new() } }
+
+fn word(h: &Heap, at: u64): u64 {
+  match read_word(&h.mem, at) { Some(w) => w, None => 0 }
+}
+fn put(h: &mut Heap, at: u64, value: u64): Unit { let ok := write_word(&mut h.mem, at, value) }
+
+fn object_size(h: &Heap, ts: &Types, obj: Object, row: u64, base: u64): Option(u64) ! {div, overflow} {
+  match obj {
+    ClosureBox => match capture_fields(
+      &ts,
+      word(&h, base + 1)
+    ) { Some(pair) => Some(2 + pair.fst), None => None }
+    StringBox => Some(3 + U64::shr(word(&h, base + 1), 3))
+    Box(t) => match row_ref(&ts, number_at(&ts, row, &t)) { Some(d) => Some(1 + d.words), None => None }
+  }
+}
+
+// The tag of the value of `d` at `at` (a pair has one variant).
+fn tag_at(h: &Heap, d: &Descriptor, at: u64): u64 { match d.ty { NPair(_, _) => 0, _ => word(&h, at) } }
+// The fields of variant `i`, lent; `None` for a tag that is not a variant.
+fn variant_fields(vs: &List(Variant), i: u64): Option(&List(Field)) ! {overflow} {
+  match vs { Nil => None, Cons(v, rest) => if i == 0 { Some(&v.fields) } else { variant_fields(rest, i - 1) } }
+}
+
+// The tasks of the fields `fs`, pushed so that the first field is on top.
+fn visit_fields(fs: &List(Field), src: u64, dst: u64, work: &mut Vec(Task)): Unit ! {overflow} {
+  match fs {
+    Nil => {}
+    Cons(f, rest) => {
+      visit_fields(rest, src, dst, &mut work)
+      let a := src + f.offset
+      let b := dst + f.offset
+      Vec::push(&mut work, match f.storage { NDirect => Row(f.ty, f.row, a, b), _ => Link(Box(f.ty), f.row, a, b) })
+    }
+  }
+}
+
+// Both walks use a work list so that a boxed List does not consume the host
+// call stack. Existing store links retained by a fiber are recorded there.
+pub fn copy_out(
+  h: &mut Heap,
+  p: &mut Pool,
+  ts: &Types,
+  ty: NTy,
+  src: u64,
+  refs: &mut References,
+  fiber: Bool
+): Result(u64, Text) ! {div, overflow} {
+  transfer(&mut h, &mut p, &ts, ty, no_row(), src, &mut refs, fiber, None, false)
+}
+
+// The same for a value whose descriptor the caller holds (`d` is of `ts`).
+pub fn copy_out_of(
+  h: &mut Heap, p: &mut Pool, ts: &Types, d: &Descriptor, src: u64, refs: &mut References, fiber: Bool
+): Result(u64, Text) ! {div, overflow} {
+  transfer(&mut h, &mut p, &ts, d.ty, d.id, src, &mut refs, fiber, None, false)
+}
+
+// dst is an unoccupied row of a store chunk. Publish it only on success.
+// The chunk header and the storage for the row stay caller-owned.
+pub fn copy_row(
+  h: &mut Heap, p: &mut Pool, ts: &Types, ty: NTy, src: u64, dst: u64
+): Result(Unit, Text) ! {div, overflow} {
+  var refs := references()
+  match transfer(&mut h, &mut p, &ts, ty, no_row(), src, &mut refs, false, Some(dst), false) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+// The same for a row whose descriptor the caller holds (`d` is of `ts`).
+pub fn copy_row_of(
+  h: &mut Heap, p: &mut Pool, ts: &Types, d: &Descriptor, src: u64, dst: u64
+): Result(Unit, Text) ! {div, overflow} {
+  var refs := references()
+  match transfer(&mut h, &mut p, &ts, d.ty, d.id, src, &mut refs, false, Some(dst), false) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+// The copies a transfer has made of transient boxes, old address → new, so
+// that a box reached twice is copied once: pairs in one vector, found by
+// open addressing (an old address is never 0; at most half the pairs are in
+// use). An ordered map costs a path of new nodes for every box moved.
+fn copy_slot(v: &Vec(u64), old: u64): u64 ! {div, overflow} {
+  let mask := U64::shr(Vec::len(&v), 1) - 1
+  var i := U64::and(old, mask)
+  var looking := true
+  while looking {
+    match Vec::get(&v, i * 2) {
+      Some(k) => if k == old || k == 0 { looking := false } else { i := U64::and(i + 1, mask) }
+      None => { looking := false }
+    }
+  }
+  i * 2
+}
+fn copy_of(v: &Vec(u64), old: u64): Option(u64) ! {div, overflow} {
+  if Vec::len(&v) == 0 { None } else {
+    let at := copy_slot(&v, old)
+    match #(Vec::get(&v, at), Vec::get(&v, at + 1)) {
+      #(Some(k), Some(fresh)) => if k == old { Some(fresh) } else { None }
+      _ => None
+    }
+  }
+}
+fn put_copy(v: &mut Vec(u64), old: u64, fresh: u64): Unit ! {div, overflow} {
+  let at := copy_slot(&v, old)
+  match Vec::get_mut(&mut v, at) { Some(k) => { *k := old }, None => {} }
+  match Vec::get_mut(&mut v, at + 1) { Some(x) => { *x := fresh }, None => {} }
+}
+// `v`, holding `used` pairs, with the pair of `old` and `fresh` added.
+fn with_copy(v: Vec(u64), used: u64, old: u64, fresh: u64): Vec(u64) ! {div, overflow} {
+  if (used + 1) * 4 <= Vec::len(&v) {
+    var same := v
+    put_copy(&mut same, old, fresh)
+    same
+  } else {
+    let words := if Vec::len(&v) == 0 { 32 } else { Vec::len(&v) * 2 }
+    var bigger: Vec(u64) := Vec::new()
+    while Vec::len(&bigger) < words { Vec::push(&mut bigger, 0) }
+    var i: u64 := 0
+    while i < Vec::len(&v) {
+      match #(Vec::get(&v, i), Vec::get(&v, i + 1)) {
+        #(Some(k), Some(x)) => if k != 0 { put_copy(&mut bigger, k, x) }
+        _ => {}
+      }
+      i := i + 2
+    }
+    put_copy(&mut bigger, old, fresh)
+    bigger
+  }
+}
+
+fn transfer(
+  h: &mut Heap, p: &mut Pool, ts: &Types, ty: NTy, row: u64, src: u64,
+  refs: &mut References, fiber: Bool, destination: Option(u64), parked: Bool
+): Result(u64, Text) ! {div, overflow} {
+  match row_ref(&ts, number_at(&ts, row, &ty)) {
+    None => Err("missing root descriptor")
+    Some(root) => if match destination {
+      None => false
+      Some(dst) => {
+        let limit := size(&h.mem)
+        dst > limit || src > limit || root.words > limit - dst || root.words > limit - src ||
+          (root.words > 0 && (if dst >= src { dst - src < root.words } else { src - dst < root.words }))
+      }
+    } { Err("invalid or overlapping row") } else {
+      var allocations: List(u64 × u64) := Nil
+      var copied: Vec(u64) := Vec::new()
+      var copies: u64 := 0
+      var retains: List(u64) := Nil
+      let original_refs := Vec::len(&refs.entries)
+      let original_borrows := Vec::len(&refs.borrow_words)
+      let original_controls := Vec::len(&refs.controls)
+      let base := match destination {
+        Some(dst) => dst
+        None => {
+          let fresh := take(&mut h, &mut p, root.words + 1)
+          allocations := [#(fresh, root.words + 1)]
+          put(&mut h, fresh, 1)
+          fresh
+        }
+      }
+      let target := match destination { Some(dst) => dst, None => base + 1 }
+      var work: Vec(Task) := Vec::new()
+      Vec::push(&mut work, Row(ty, root.id, src, target))
+      var error: Option(Text) := None
+      var go := true
+      while go {
+        match Vec::pop(&mut work) {
+          None => { go := false }
+          Some(task) => {
+            match task {
+              Link(obj, row, a, b) => {
+                let old := word(&h, a)
+                let count := word(&h, old)
+                let region := owner(&h, old)
+                let valid := match region {
+                  Some(RunPage) => count == 18446744073709551615
+                  Some(StorePage) => count != 18446744073709551615
+                  Some(FiberPage(_)) => true
+                  _ => false
+                }
+                let transient := count == 18446744073709551615 || match region {
+                  Some(FiberPage(_)) => true,
+                  _ => false
+                }
+                if not(valid) {
+                  error := Some("box header disagrees with page owner"); go := false
+                } else if transient {
+                  match copy_of(&copied, old) {
+                    Some(past) => {
+                      put(&mut h, b, past)
+                      if not(fiber) { let held := word(&h, past); put(&mut h, past, held + 1) }
+                    }
+                    None => match object_size(&h, &ts, obj, row, old) {
+                      None => { error := Some("missing box descriptor"); go := false }
+                      Some(n) => {
+                        let fresh := take(&mut h, &mut p, n)
+                        allocations := Cons(#(fresh, n), allocations)
+                        copied := with_copy(copied, copies, old, fresh)
+                        copies := copies + 1
+                        put(&mut h, b, fresh)
+                        put(&mut h, fresh, 1)
+                        match obj {
+                          Box(t) => { Vec::push(&mut work, Row(t, row, old + 1, fresh + 1)) }
+                          ClosureBox => match capture_fields(&ts, word(&h, old + 1)) {
+                            None => { error := Some("missing capture layout"); go := false }
+                            Some(pair) => {
+                              put(&mut h, fresh + 1, word(&h, old + 1))
+                              visit_fields(&pair.snd, old + 2, fresh + 2, &mut work)
+                            }
+                          }
+                          StringBox => {
+                            let ok := copy_words(&mut h.mem, fresh + 1, old + 1, n - 1)
+                          }
+                        }
+                      }
+                    }
+                  }
+                } else {
+                  put(&mut h, b, old)
+                  if count != 0 {
+                    put(&mut h, old, count + 1)
+                    retains := Cons(old, retains)
+                    if fiber { Vec::push(&mut refs.entries, External { obj: obj, addr: old }) }
+                  }
+                }
+              }
+              Row(t, row, a, b) => match row_ref(&ts, number_at(&ts, row, &t)) {
+                None => { error := Some("missing field descriptor"); go := false }
+                Some(d) => {
+                  let ok := copy_words(&mut h.mem, b, a, d.words)
+                  match t {
+                    NStd("$type", Nil) => if not(fiber) { error := Some("type reference cannot be stored: the descriptor belongs to an image"); go := false }
+                    NStd("$continuation", _) => if fiber { Vec::push(&mut refs.controls, b) } else { error := Some("continuation reference cannot be stored: it belongs to a fiber"); go := false }
+                    NText => { Vec::push(&mut work, Link(StringBox, no_row(), a, b)) }
+                    NRef(_) => if parked { Vec::push(&mut refs.borrow_words, b) } else { error := Some("a borrow escapes the run"); go := false }
+                    NRefMut(_) => if parked { Vec::push(&mut refs.borrow_words, b) } else { error := Some("a mutable borrow escapes the run"); go := false }
+                    NStd("Slots", args) => match slots_layout(&ts, args) {
+                      None => { error := Some("missing Slots layout"); go := false }
+                      Some(s) => {
+                        copy_slots(&mut h, &mut p, s, a, b, &mut allocations, &mut work)
+                      }
+                    }
+                    NVec(elem) => match find_ref(&ts, elem) {
+                      None => { error := Some("missing vector element layout"); go := false }
+                      Some(ed) => {
+                        let header := word(&h, a)
+                        let data := word(&h, header)
+                        let length := word(&h, header + 1)
+                        let dst_head := take(&mut h, &mut p, 3)
+                        let dst_data := take(&mut h, &mut p, length * ed.words)
+                        allocations := Cons(
+                          #(dst_data, length * ed.words),
+                          Cons(#(dst_head, 3), allocations)
+                        )
+                        put(&mut h, b, dst_head)
+                        put(&mut h, dst_head, dst_data)
+                        put(&mut h, dst_head + 1, length)
+                        put(&mut h, dst_head + 2, length)
+                        var i := length
+                        while i > 0 {
+                          i := i - 1
+                          let offset := i * ed.words
+                          Vec::push(&mut work, Row(elem, ed.id, data + offset, dst_data + offset))
+                        }
+                      }
+                    }
+                    NFn(_, _, _, _) => {
+                      let id := word(&h, word(&h, a) + 1)
+                      if parked && id >= host_base() {
+                        match host_function(&ts, id) {
+                          None => { error := Some("unregistered host function"); go := false }
+                          Some(f) => if not(f.saveable) { error := Some(concat("unsaveable host function: ", f.name)); go := false }
+                        }
+                      }
+                      if go { Vec::push(&mut work, Link(ClosureBox, no_row(), a, b)) }
+                    }
+                    _ => match d.variants {
+                      Nil => {}
+                      _ => match variant_fields(&d.variants, tag_at(&h, &d, a)) {
+                        None => { error := Some("invalid constructor"); go := false }
+                        Some(fs) => { visit_fields(fs, a, b, &mut work) }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      match error {
+        None => Ok(base)
+        Some(e) => {
+          while Vec::len(&refs.borrow_words) > original_borrows { let removed := Vec::pop(&mut refs.borrow_words) }
+          while Vec::len(&refs.controls) > original_controls { let discarded := Vec::pop(&mut refs.controls) }
+          while Vec::len(&refs.entries) > original_refs {
+            let removed := Vec::pop(&mut refs.entries)
+          }
+          rollback_retains(&mut h, retains)
+          rollback_allocations(&mut h, &mut p, allocations)
+          Err(e)
+        }
+      }
+    }
+  }
+}
+
+// As in `Task`, a type comes with its number among the rows.
+enum DropTask { ObjectAt(Object, u64, u64), RowAt(NTy, u64, u64), FreeAt(u64, u64) }
+
+// The tasks of the fields `fs`, pushed so that the first field is on top.
+fn drop_fields(
+  h: &Heap,
+  fs: &List(Field),
+  at: u64,
+  work: &mut Vec(DropTask)
+): Unit ! {overflow} {
+  match fs {
+    Nil => {}
+    Cons(f, more) => {
+      drop_fields(&h, more, at, &mut work)
+      let slot := at + f.offset
+      Vec::push(&mut work, match f.storage {
+        NDirect => RowAt(f.ty, f.row, slot),
+        _ => ObjectAt(Box(f.ty), f.row, word(&h, slot))
+      })
+    }
+  }
+}
+
+pub fn release(
+  h: &mut Heap,
+  store: &mut Pool,
+  ts: &Types,
+  obj: Object,
+  base: u64
+): Bool ! {div, overflow} {
+  release_from(&mut h, &mut store, &ts, ObjectAt(obj, no_row(), base))
+}
+
+// The same for a box of a value whose descriptor the caller holds (`d` is of `ts`).
+pub fn release_box_of(
+  h: &mut Heap, store: &mut Pool, ts: &Types, d: &Descriptor, base: u64
+): Bool ! {div, overflow} {
+  release_from(&mut h, &mut store, &ts, ObjectAt(Box(d.ty), d.id, base))
+}
+
+// Drop the contents of an initialized row, leaving the chunk allocated.
+pub fn release_row(
+  h: &mut Heap, store: &mut Pool, ts: &Types, ty: NTy, at: u64
+): Bool ! {div, overflow} {
+  match find(&ts, ty) {
+    None => false
+    Some(d) => {
+      let limit := size(&h.mem)
+      at <= limit && d.words <= limit - at && release_from(&mut h, &mut store, &ts, RowAt(ty, d.id, at))
+    }
+  }
+}
+// The same for a row whose descriptor the caller holds (`d` is of `ts`).
+pub fn release_row_of(
+  h: &mut Heap, store: &mut Pool, ts: &Types, d: &Descriptor, at: u64
+): Bool ! {div, overflow} {
+  let limit := size(&h.mem)
+  at <= limit && d.words <= limit - at && release_from(&mut h, &mut store, &ts, RowAt(d.ty, d.id, at))
+}
+
+fn release_from(
+  h: &mut Heap, store: &mut Pool, ts: &Types, first: DropTask
+): Bool ! {div, overflow} {
+  var work: Vec(DropTask) := Vec::new()
+  Vec::push(&mut work, first)
+  var go := true
+  var ok := true
+  while go && ok {
+    match Vec::pop(&mut work) {
+      None => { go := false }
+      Some(task) => {
+        match task {
+          FreeAt(p, n) => { ok := give(&mut h, &mut store, p, n) }
+          RowAt(t, row, at) => match t {
+            NStd("Slots", args) => match slots_layout(&ts, args) {
+              None => { ok := false }
+              Some(s) => { drop_slots(&h, s, word(&h, at), &mut work) }
+            }
+            NVec(elem) => match find_ref(&ts, elem) {
+              None => { ok := false }
+              Some(d) => {
+                let header := word(&h, at)
+                let data := word(&h, header)
+                let length := word(&h, header + 1)
+                Vec::push(&mut work, FreeAt(header, 3))
+                Vec::push(&mut work, FreeAt(data, word(&h, header + 2) * d.words))
+                var i := length
+                while i > 0 { i := i - 1; Vec::push(&mut work, RowAt(elem, d.id, data + i * d.words)) }
+              }
+            }
+            NFn(_, _, _, _) => { Vec::push(&mut work, ObjectAt(ClosureBox, no_row(), word(&h, at))) }
+            NText => { Vec::push(&mut work, ObjectAt(StringBox, no_row(), word(&h, at))) }
+            _ => match row_ref(&ts, number_at(&ts, row, &t)) {
+              None => { ok := false }
+              Some(d) => match d.variants {
+                Nil => {}
+                _ => match variant_fields(&d.variants, tag_at(&h, &d, at)) { None => { ok := false }, Some(fs) => { drop_fields(&h, fs, at, &mut work) } }
+              }
+            }
+          }
+          ObjectAt(kind, row, p) => {
+            let count := word(&h, p)
+            if count == 1 {
+              match object_size(&h, &ts, kind, row, p) {
+                None => { ok := false }
+                Some(n) => {
+                  Vec::push(&mut work, FreeAt(p, n))
+                  match kind { Box(t) => { Vec::push(&mut work, RowAt(t, row, p + 1)) }, StringBox => {}, ClosureBox => match capture_fields(
+                    &ts,
+                    word(&h, p + 1)
+                  ) {
+                      Some(pair) => { drop_fields(&h, &pair.snd, p + 2, &mut work) }
+                      None => { ok := false }
+                    } }
+                }
+              }
+            } else if count > 1 { put(&mut h, p, count - 1) }
+          }
+        }
+      }
+    }
+  }
+  ok
+}
+
+pub fn release_references(
+  h: &mut Heap,
+  store: &mut Pool,
+  ts: &Types,
+  refs: &mut References
+): Bool ! {div, overflow} {
+  var ok := true
+  while ok && Vec::len(&refs.entries) > 0 {
+    match Vec::pop(&mut refs.entries) {
+      None => {},
+      Some(r) => { ok := release(&mut h, &mut store, &ts, r.obj, r.addr) }
+    }
+  }
+  ok
+}
+
+fn rollback_retains(h: &mut Heap, entries: List(u64)): Unit ! {overflow} {
+  match entries {
+    Nil => {}
+    Cons(p, rest) => {
+      let count := word(&h, p); put(&mut h, p, count - 1); rollback_retains(&mut h, rest)
+    }
+  }
+}
+fn rollback_allocations(
+  h: &mut Heap,
+  pool: &mut Pool,
+  entries: List(u64 × u64)
+): Unit ! {overflow, div} {
+  match entries {
+    Nil => {}
+    Cons(entry, rest) => {
+      let freed := give(
+        &mut h,
+        &mut pool,
+        entry.fst,
+        entry.snd
+      ); rollback_allocations(&mut h, &mut pool, rest)
+    }
+  }
+}
+
+// The width of a function value's captured words and where each capture is.
+pub fn capture_fields(ts: &Types, body: u64): Option(u64 × List(Field)) ! {div, overflow} {
+  match capture_types(&ts, body) { None => None, Some(xs) => capture_offsets(&ts, xs, 0) }
+}
+fn capture_offsets(
+  ts: &Types,
+  xs: List(NTy),
+  offset: u64
+): Option(u64 × List(Field)) ! {div, overflow} {
+  match xs {
+    Nil => Some(#(offset, Nil))
+    Cons(t, rest) => match find(&ts, t) {
+      None => None
+      Some(d) => match capture_offsets(&ts, rest, offset + d.words) {
+        Some(pair) => Some(
+          #(
+            pair.fst,
+            Cons(Field { ty: t, label: None, storage: NDirect, offset: offset, row: d.id }, pair.snd)
+          )
+        )
+        None => None
+      }
+    }
+  }
+}
+
+struct SlotsLayout { state: Descriptor, marker: Descriptor, element: Descriptor }
+fn slots_layout(ts: &Types, args: List(NTy)): Option(SlotsLayout) ! {div, overflow} {
+  match args {
+    Cons(s, Cons(m, Cons(a, Nil))) => match #(find(&ts, s), find(&ts, m), find(&ts, a)) {
+      #(Some(state), Some(marker), Some(element)) => Some(
+        SlotsLayout { state: state, marker: marker, element: element }
+      )
+      _ => None
+    }
+    _ => None
+  }
+}
+fn take_tracked(
+  h: &mut Heap,
+  pool: &mut Pool,
+  n: u64,
+  log: &mut List(u64 × u64)
+): u64 ! {div, overflow} {
+  let p := take(&mut h, &mut pool, n)
+  *log := Cons(#(p, n), log)
+  p
+}
+fn copy_slots(
+  h: &mut Heap,
+  pool: &mut Pool,
+  layout: SlotsLayout,
+  src: u64,
+  dst: u64,
+  log: &mut List(u64 × u64),
+  todo: &mut Vec(Task)
+): Unit ! {div, overflow} {
+  let old := word(&h, src)
+  let cap := word(&h, old + 1)
+  let fresh := take_tracked(&mut h, &mut pool, 5 + layout.state.words, &mut log)
+  let values := take_tracked(&mut h, &mut pool, cap * layout.element.words, &mut log)
+  let flags := take_tracked(&mut h, &mut pool, cap, &mut log)
+  let marks := take_tracked(&mut h, &mut pool, cap * layout.marker.words, &mut log)
+  let vacant := take_tracked(&mut h, &mut pool, layout.marker.words, &mut log)
+  put(&mut h, dst, fresh)
+  put(&mut h, fresh, values)
+  put(&mut h, fresh + 1, cap)
+  put(&mut h, fresh + 2, flags)
+  put(&mut h, fresh + 3, marks)
+  put(&mut h, fresh + 4, vacant)
+  let old_flags := word(&h, old + 2)
+  let copied := copy_words(&mut h.mem, flags, old_flags, cap)
+  Vec::push(&mut todo, Row(layout.marker.ty, layout.marker.id, word(&h, old + 4), vacant))
+  Vec::push(&mut todo, Row(layout.state.ty, layout.state.id, old + 5, fresh + 5))
+  var i: u64 := 0
+  while i < cap {
+    let m := i * layout.marker.words
+    Vec::push(&mut todo, Row(layout.marker.ty, layout.marker.id, word(&h, old + 3) + m, marks + m))
+    if word(&h, flags + i) == 1 {
+      let a := i * layout.element.words
+      Vec::push(&mut todo, Row(layout.element.ty, layout.element.id, word(&h, old) + a, values + a))
+    }
+    i := i + 1
+  }
+}
+fn drop_slots(
+  h: &Heap,
+  layout: SlotsLayout,
+  head: u64,
+  todo: &mut Vec(DropTask)
+): Unit ! {div, overflow} {
+  let cap := word(&h, head + 1)
+  let values := word(&h, head)
+  let flags := word(&h, head + 2)
+  let marks := word(&h, head + 3)
+  let vacant := word(&h, head + 4)
+  Vec::push(&mut todo, FreeAt(head, 5 + layout.state.words))
+  Vec::push(&mut todo, FreeAt(flags, cap))
+  Vec::push(&mut todo, FreeAt(values, cap * layout.element.words))
+  Vec::push(&mut todo, FreeAt(vacant, layout.marker.words))
+  Vec::push(&mut todo, FreeAt(marks, cap * layout.marker.words))
+  Vec::push(&mut todo, RowAt(layout.marker.ty, layout.marker.id, vacant))
+  Vec::push(&mut todo, RowAt(layout.state.ty, layout.state.id, head + 5))
+  var i: u64 := 0
+  while i < cap {
+    Vec::push(&mut todo, RowAt(layout.marker.ty, layout.marker.id, marks + i * layout.marker.words))
+    if word(&h, flags + i) == 1 { Vec::push(&mut todo, RowAt(layout.element.ty, layout.element.id, values + i * layout.element.words)) }
+    i := i + 1
+  }
+}
+
+// Destination words containing continuation links discovered by the same
+// descriptor walk that copied the frame. The fiber owns their relocation.
+pub fn pop_control_ref(refs: &mut References): Option(u64) { Vec::pop(&mut refs.controls) }
+
+pub fn copy_parked_local(h: &mut Heap, p: &mut Pool, ts: &Types, ty: NTy, src: u64, refs: &mut References): Result(u64, Text) ! {div, overflow} {
+  transfer(&mut h, &mut p, &ts, ty, no_row(), src, &mut refs, true, None, true)
+}
+pub fn pop_borrow(refs: &mut References): Option(u64) { Vec::pop(&mut refs.borrow_words) }
+
+// The store links a fiber retained, each one counted reference, oldest
+// first: what the heap audit counts as owners of those boxes.
+pub fn retained_links(refs: &References): List(External) ! {div, overflow} {
+  var i := Vec::len(&refs.entries)
+  var out: List(External) := Nil
+  while i > 0 {
+    i := i - 1
+    match Vec::get(&refs.entries, i) { Some(r) => { out := Cons(External { obj: r.obj, addr: r.addr }, out) }, None => {} }
+  }
+  out
+}

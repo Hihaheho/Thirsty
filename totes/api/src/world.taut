@@ -1,0 +1,276 @@
+import "worlds.taut" { NamespaceDeclaration, WorldDeclaration }
+
+// An entity ID is stable within its namespace. A branch can contain another
+// entity with the same local ID.
+pub(open) struct WorldNamespace { slot: i64 }
+
+// An entity names where it lives: its id, the world (its registered ID,
+// `"main"` for main) and the namespace of that world. After a `sync_world` or
+// a `branch_namespace` the copy holds the same ids in other worlds or
+// namespaces; `Entity::at` names that copy.
+pub(open) struct Entity {
+  id: i64,
+  world: Text,
+  namespace: WorldNamespace,
+}
+
+// Where content runs, or where an entity lives: a world and one of its
+// namespaces. `place_here()` is the place the performing content runs in.
+pub(open) struct Place { world: Text, namespace: WorldNamespace }
+
+pub fn Entity::place(e: &Entity): Place ! {} { Place { world: e.world, namespace: e.namespace } }
+// The entity with id `id` in place `p` (an index keeps bare ids).
+pub fn Place::entity(p: &Place, id: i64): Entity ! {} { Entity { id: id, world: p.world, namespace: p.namespace } }
+// The same entity in place `p`: the copy a sync or a branch made there.
+pub fn Entity::at(e: &Entity, p: &Place): Entity ! {} { Entity { id: e.id, world: p.world, namespace: p.namespace } }
+// Whether `a` and `b` are the same entity, wherever each copy lives: their
+// ids are equal (a sync and a branch keep ids).
+pub fn Entity::same(a: &Entity, b: &Entity): Bool ! {} { a.id == b.id }
+
+// The rows of a query: every entity that matches, in one walk. One entity is
+// read with `get`, not through the rows.
+pub(open) struct Rows(T: Shared) {
+  iter: () -> List(T),
+}
+
+pub(open) struct With(T: Shared) {}
+pub(open) struct Without(T: Shared) {}
+pub(open) struct Has(T: Shared) { present: Bool }
+
+// Events a same-world trigger subscribes to with its first parameter type
+// (declarations.md 「trigger」). Each carries the entities of the material
+// that fired it, without duplicates, in the order the events happened.
+// `Added(A × B)`: entities to which both A and B were added. `And(L, R)`:
+// both events in the same tick of the namespace, the entities may differ.
+// `Or(L, R)`: either event or both at one judgement point; the side that did
+// not fire is `None`.
+// `Updated(C)` and `Removed(C)` also give, per entity, the value C had before
+// (`before`, in the order of `entities`): the value as of the previous
+// judgement point of the namespace, before the earliest of the changes this
+// event reports (declarations.md 「前の値」). A despawn removes every
+// component, so it is a `Removed(C)` for each C the entity had. The value now
+// is read through the trigger's own query.
+pub(open) struct Before(C: Shared) { entity: Entity, value: &C }
+pub(open) struct Spawned { entities: List(Entity) }
+pub(open) struct Despawned { entities: List(Entity) }
+pub(open) struct Added(C: Shared) { entities: List(Entity) }
+pub(open) struct Removed(C: Shared) { entities: List(Entity), before: List(Before(C)) }
+pub(open) struct Updated(C: Shared) { entities: List(Entity), before: List(Before(C)) }
+pub(open) struct And(L: Shared, R: Shared) { left: L, right: R }
+pub(open) struct Or(L: Shared, R: Shared) { left: Option(L), right: Option(R) }
+
+// `InWorld(id)`: the content runs only in world `id` (`^world(W)` in a row):
+// in every namespace of it, or with `Primary` only in its primary, or with
+// `Named` only in those of its namespaces.
+pub(open) enum NamespaceTarget {
+  Primary,
+  Named(Text),
+  InWorld(Text),
+}
+
+pub(open) struct Placement { namespaces: List(NamespaceTarget) }
+
+// A namespace named by its registered declaration.
+pub fn named(ns: NamespaceDeclaration): NamespaceTarget ! {} { NamespaceTarget::Named(ns.id) }
+
+// `^primary_only` in the row of a system, trigger or effect: it runs only in
+// the primary namespace of each world, and a continuation it parks follows the
+// primary when it is switched (namespaces.md 「配置」). It is never performed;
+// `@system!`, `@trigger!` and `@effect!` read it from the row.
+pub(open) effect primary_only(): Never resume 0
+
+// The `Placement` of every entry whose row names `^primary_only`.
+pub fn primary_placement(): Placement ! {} { Placement { namespaces: [NamespaceTarget::Primary] } }
+
+// `^world(W)` in the row of a system, trigger or effect: it runs only in world
+// `W` (the struct carrying `@world!`, or `Main`), in every namespace of it;
+// with `^primary_only` also, only in the primary of `W` (namespaces.md
+// 「配置」). Like `primary_only` it is never performed; the macros read it.
+pub(open) effect world<W: Shared>(): Never resume 0
+
+pub(open) effect entity_not_found(entity: Entity): Never resume 0
+pub(open) effect component_not_found(entity: Entity): Never resume 0
+pub(open) effect component_already_exists(entity: Entity): Never resume 0
+
+// `System`: the ways one run of a system may end in failure. A row writes
+// `System` instead of listing these: an operation on an entity or component
+// that is not there (or already is), and arithmetic that overflows or
+// divides by zero.
+pub effect System {
+  entity_not_found,
+  component_not_found,
+  component_already_exists,
+  overflow,
+  divzero
+}
+
+pub(open) effect query<T: Shared>(): Rows(T)
+// A system starts in a namespace where one of the `query` entries of its row
+// matches a non-empty archetype (namespaces.md 「配置」). Write `^query(Q)`
+// for a query the body does not perform: the `^` only tells Tauto so.
+pub(open) effect query_across<T: Shared>(): Rows(T)
+// The place (world and namespace) the performing content runs in. A value
+// kept by content that names entities by id (an index,
+// docs/users-guide/indexes.md) rebuilds them with `Place::entity`: a sync or
+// a branch copies the value into places it was not made in.
+pub(open) effect place_here(): Place
+
+// Where and when the performing content runs: the tick of its namespace, its
+// world and namespace, and the phase of the schedule it runs in (the
+// declared name; "" for a trigger or a resumed continuation outside the
+// schedule). Reading it changes nothing.
+pub(open) struct RunContext { tick: i64, world: Text, namespace: WorldNamespace, phase: Text }
+pub(open) effect run_context(): RunContext
+
+// Registration data: the number of namespaces registered for world `world`
+// (its declaration, `W::world()`), fixed for a generation.
+pub(open) effect namespace_count(world: WorldDeclaration): i64
+// Reads world `W` (the struct carrying `@world!`) without stopping it. Every
+// system of one schedule run of the reader sees the same committed version
+// of `W`, fixed when the run starts; a trigger keeps the version of the
+// world it watches from when it fired, also after its first commit. The
+// content declares the read in the `reads` of its registration (written by `@system!`
+// and `@trigger!` from the effect row), so the engine can reject worlds that
+// would wait on each other.
+// The rows name `W` in their type (`world` is always empty) so the engine
+// knows which world is read: the perform signature the host receives does
+// not list the type arguments.
+pub(open) struct WorldRows(W: Shared, T: Shared) {
+  iter: () -> List(T),
+  world: List(W),
+}
+pub(open) effect query_in_world<W: Shared, T: Shared>(): WorldRows(W, T)
+
+// Makes the world the performing content runs in take world `W` as its own
+// state (worlds.md 「sync」): at the end of this world's step, its contents
+// and parked continuations become a copy of `W`'s latest committed version
+// and continuations; its earlier ones are dropped. `W` is declared like a
+// `query_in_world` read (the registration's `reads`), so it is an edge of the
+// one-way rule. The result names `W` in its type, as `WorldRows` does.
+pub(open) struct WorldSync(W: Shared) { world: List(W) }
+pub(open) effect sync_world<W: Shared>(): WorldSync(W)
+
+// The input queue (worlds.md 「向きと入力の queue」), the one way back against
+// the direction of reads. `send_to_world(W, T)` enqueues `value` for world
+// `W` (the struct carrying `@world!`); it is declared like a read
+// (the registration's `reads`), so the sender reads or syncs `W` or lies downstream
+// of it. The value is applied at `W`'s next tick boundary, when its next step
+// starts, and stamped with that tick. During that step, and only then, every
+// namespace of `W` reads it with `world_inbox(T)`: the values of type `T`
+// that arrived for this tick, in send order. The result names `W` in its type
+// (as `WorldRows` does).
+pub(open) struct WorldSend(W: Shared) { world: List(W) }
+pub(open) effect send_to_world<W: Shared, T: Shared>(value: T): WorldSend(W)
+pub(open) effect world_inbox<T: Shared>(): List(T)
+
+// The hand-over to the host (worlds.md 「描画はコンテンツ」), the reverse of the
+// input queue: `present_frame(T)` gives `frame` to the host program that runs
+// the engine, for the world the performing content runs in. Perform it in
+// that world's last phase. The host reads, after each step of main, the
+// latest value per world; an earlier one of the same world that the host did
+// not read yet is dropped. Nothing in any world changes, and content never
+// reads it back. `T` is checked at registration like an inbox type.
+pub(open) effect present_frame<T: Shared>(frame: T): Unit
+
+// Pausing and resuming worlds (worlds.md 「paused な world」). A paused
+// world's clock does not advance and its content does not run, except the
+// systems and PhaseDone triggers marked `while_paused`.
+// - `pause_world()`: the world the performing content runs in becomes paused
+//   when its step ends.
+// - `pause_world_of(world)` / `resume_world(world)`: world `world` (its
+//   declaration, `W::world()`, or `Main::world()`) becomes paused / running
+//   when the step of the performing content's world ends. Resuming a world
+//   that runs, or pausing a paused one, changes nothing. `world` need not be
+//   declared as a read: pausing is not a read of it.
+pub(open) effect pause_world(): Unit
+pub(open) effect pause_world_of(world: WorldDeclaration): Unit
+pub(open) effect resume_world(world: WorldDeclaration): Unit
+
+// Namespaces of the world the performing content runs in (namespaces.md).
+// `Primary` is that world's current primary, `Named` one of its namespaces.
+// Each request applies when the world's step ends, at its tick boundary, in
+// request order. A failing one is reported and the world goes on.
+// - `branch_namespace(target, source)`: `target` becomes a snapshot of
+//   `source`, its parked continuations included (fresh copies; both resume
+//   on their own). It keeps its own active mark.
+// - `set_namespace_active(target, active)`: an inactive namespace runs
+//   nothing while the world's tick goes on; made active it is at that tick.
+//   The primary stays active.
+// - `set_primary_namespace(target)`: moves the primary marker to an active
+//   namespace; `[primary]`-placed continuations resume there.
+pub(open) effect branch_namespace(target: NamespaceTarget, source: NamespaceTarget): Unit
+pub(open) effect set_namespace_active(target: NamespaceTarget, active: Bool): Unit
+pub(open) effect set_primary_namespace(target: NamespaceTarget): Unit
+
+pub(open) effect insert<T: Shared>(entity: Entity, value: T): Unit ! {
+  entity_not_found,
+  component_already_exists,
+}
+
+pub(open) effect update<T: Shared>(entity: Entity, value: T): Unit ! {
+  entity_not_found,
+  component_not_found,
+}
+
+pub(open) effect remove<T: Shared>(entity: Entity): Unit ! {
+  entity_not_found,
+  component_not_found,
+}
+
+// The row `T` (written as for `query`) of `entity`, which lives in the
+// world and namespace the performing content runs in. It does not decide
+// where a system starts; it reads `entity` and the components the fields of
+// `T` name. An `Option(&C)` field is `None` when `C` is absent; a required
+// component that is absent, or a filter field that fails, is
+// `component_not_found`. The run's own earlier writes are seen.
+pub(open) effect get<T: Shared>(entity: Entity): T ! {
+  entity_not_found,
+  component_not_found,
+}
+
+// Entities created and removed at run time (declarations.md 「mutation」).
+// `spawn()` makes a new entity with no components in the namespace the
+// performing content runs in and returns it; its components are added with
+// `insert`, in the same transaction or later. `despawn(entity)` removes the
+// entity with all its components; afterwards every operation on it is
+// `entity_not_found`, and no later spawn hands out the same `Entity` again.
+pub(open) effect spawn(): Entity
+pub(open) effect despawn(entity: Entity): Unit ! {
+  entity_not_found,
+}
+
+pub(open) effect commit(): Unit
+
+// Save and load (persistence.md 「save と load」), from the primary namespace
+// of main only. `save(path)` commits the segment that requests it; at this
+// tick's boundary the engine saves every saved world as it is, the caller's
+// continuation with it, and writes the file. The caller resumes at the next
+// tick with `Saved`, and with `Loaded` in a world loaded from that file.
+// `load(path)` commits the segment that requests it; between this boundary
+// and the next step the engine replaces the saved worlds with the file's,
+// continuations included. Its caller does not continue. A refused request
+// (from elsewhere, or while another is in progress) is reported in the
+// diagnostics and its caller does not continue either.
+pub(open) enum Save { Saved, Loaded }
+pub(open) effect save(path: Text): Save
+pub(open) effect load(path: Text): Unit
+// The continuation of `wait` is ω by design (runtime.md 「wait」); a sync
+// copies it and each copy resumes on its own. The engine re-ids the copies.
+pub(open) effect wait(ticks: i64): Unit
+
+// State(T) and WorldState(T) (runtime.md 「State」). A State cell belongs to
+// the standing system that performs it, a WorldState cell to the world; both
+// are keyed by T. `get` returns the current value and, for an empty cell,
+// stores `default` first. Pass the type's effect-free default; it is only
+// stored when the cell is empty.
+pub(open) effect state_get<T: Shared>(default: T): T
+pub(open) effect state_set<T: Shared>(value: T): Unit
+pub(open) effect world_state_get<T: Shared>(default: T): T
+pub(open) effect world_state_set<T: Shared>(value: T): Unit
+
+// Delivered to a trigger whose first parameter is `ToteLoaded`
+// (declarations.md 「trigger」): once per enabled tote when a world starts,
+// after a successful load, and when a tote is added while running, before
+// main's next tick. `tote` names the tote as its registrations do
+// (`fire.systems` for the package `fire/systems`).
+pub(open) struct ToteLoaded { tote: Text }

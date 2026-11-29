@@ -1,0 +1,243 @@
+import std::base
+import std::list
+import std::text
+import nir::model { NTy, NWidth, NIndirect, n_ty_eq }
+import "pages.taut" { Heap }
+import "memory.taut" { read_word }
+import "descriptor.taut" { Descriptor, Field, Variant }
+import "types.taut" { Types, find, at, host_function }
+import "layout.taut" { type_name }
+import "word.taut" { word_int, word_float }
+import "text.taut" { get_text }
+import "inspect.taut" { payload, tag, equal, display }
+import "transfer.taut" { capture_fields }
+
+// A value in the heap, as its reader knows it: the type and the address of
+// its words. A handle owns nothing and reading through it allocates nothing.
+pub(open) struct Handle { ty: NTy, addr: u64 }
+pub fn handle_at(ty: NTy, addr: u64): Handle { Handle { ty: ty, addr: addr } }
+
+// A host function value has no content type of its own. It fits every slot
+// whose declared type is a function type and no other slot.
+pub fn host_function_type(): NTy { NStd("$host", Nil) }
+pub fn fits(slot: NTy, value: NTy): Bool ! {div} {
+  n_ty_eq(slot, value) || match #(slot, value) {
+    #(NFn(_, _, _, _), NStd("$host", Nil)) => true
+    _ => false
+  }
+}
+
+fn not_a(x: Handle, wanted: Text): Text ! {div} {
+  Text::concat_all([type_name(x.ty), " is not ", wanted])
+}
+fn outside(x: Handle): Text ! {div} {
+  Text::concat_all([type_name(x.ty), " at ", Text::of_u64(x.addr), " is outside the heap"])
+}
+
+struct Chosen { index: u64, variant: Variant }
+fn chosen(h: &Heap, ts: &Types, x: Handle): Result(Chosen, Text) ! {div, overflow} {
+  match find(&ts, x.ty) {
+    None => Err(concat("no descriptor for ", type_name(x.ty)))
+    Some(d) => match d.variants {
+      Nil => Err(not_a(x, "a value with constructors"))
+      _ => match tag(&h.mem, x.ty, x.addr) {
+        None => Err(outside(x))
+        Some(n) => match List::nth(&d.variants, Nat::of_u64(n)) {
+          None => Err(Text::concat_all([type_name(x.ty), " has no constructor ", Text::of_u64(n)]))
+          Some(c) => Ok(Chosen { index: n, variant: c })
+        }
+      }
+    }
+  }
+}
+
+pub fn ctor_index(h: &Heap, ts: &Types, x: Handle): Result(u64, Text) ! {div, overflow} {
+  match chosen(&h, &ts, x) { Err(e) => Err(e), Ok(c) => Ok(c.index) }
+}
+pub fn ctor_name(h: &Heap, ts: &Types, x: Handle): Result(Text, Text) ! {div, overflow} {
+  match chosen(&h, &ts, x) { Err(e) => Err(e), Ok(c) => Ok(c.variant.name) }
+}
+
+fn field_handle(h: &Heap, x: Handle, f: Field): Result(Handle, Text) ! {div, overflow} {
+  match payload(&h.mem, x.addr + f.offset, f.storage) {
+    Some(p) => Ok(Handle { ty: f.ty, addr: p })
+    None => Err(outside(x))
+  }
+}
+fn labelled(fs: List(Field), label: Text): Option(Field) {
+  match fs { Nil => None, Cons(f, rest) => if f.label == Some(label) { Some(f) } else { labelled(rest, label) } }
+}
+fn missing_field(x: Handle, c: Chosen, what: Text): Text ! {div} {
+  Text::concat_all([type_name(x.ty), ".", c.variant.name, " has no field ", what])
+}
+
+pub fn field(h: &Heap, ts: &Types, x: Handle, label: Text): Result(Handle, Text) ! {div, overflow} {
+  match chosen(&h, &ts, x) {
+    Err(e) => Err(e)
+    Ok(c) => match labelled(c.variant.fields, label) {
+      None => Err(missing_field(x, c, label))
+      Some(f) => field_handle(&h, x, f)
+    }
+  }
+}
+pub fn field_at(h: &Heap, ts: &Types, x: Handle, position: u64): Result(Handle, Text) ! {div, overflow} {
+  match chosen(&h, &ts, x) {
+    Err(e) => Err(e)
+    Ok(c) => match List::nth(&c.variant.fields, Nat::of_u64(position)) {
+      None => Err(missing_field(x, c, Text::of_u64(position)))
+      Some(f) => field_handle(&h, x, f)
+    }
+  }
+}
+pub fn field_count(h: &Heap, ts: &Types, x: Handle): Result(u64, Text) ! {div, overflow} {
+  match chosen(&h, &ts, x) { Err(e) => Err(e), Ok(c) => Ok(U64::of_nat(List::length(c.variant.fields))) }
+}
+
+pub fn option(h: &Heap, ts: &Types, x: Handle): Result(Option(Handle), Text) ! {div, overflow} {
+  match x.ty {
+    NOption(_) => match chosen(&h, &ts, x) {
+      Err(e) => Err(e)
+      Ok(c) => match c.variant.fields {
+        Nil => Ok(None)
+        Cons(f, _) => match field_handle(&h, x, f) { Ok(inner) => Ok(Some(inner)), Err(e) => Err(e) }
+      }
+    }
+    _ => Err(not_a(x, "an Option"))
+  }
+}
+
+// A List is an enum of `Nil` and `Cons(head, tail)` whose tail has the type
+// of the whole. One step gives the head and the rest, or None at the end.
+pub fn list_next(h: &Heap, ts: &Types, x: Handle): Result(Option(Handle × Handle), Text) ! {div, overflow} {
+  match chosen(&h, &ts, x) {
+    Err(e) => Err(e)
+    Ok(c) => match c.variant.fields {
+      Nil => if c.variant.name == "Nil" { Ok(None) } else { Err(not_a(x, "a List")) }
+      Cons(head, Cons(tail, Nil)) => if c.variant.name == "Cons" && n_ty_eq(tail.ty, x.ty) {
+        match #(field_handle(&h, x, head), field_handle(&h, x, tail)) {
+          #(Ok(a), Ok(b)) => Ok(Some(#(a, b)))
+          #(Err(e), _) => Err(e)
+          #(_, Err(e)) => Err(e)
+        }
+      } else { Err(not_a(x, "a List")) }
+      _ => Err(not_a(x, "a List"))
+    }
+  }
+}
+pub fn list_items(h: &Heap, ts: &Types, x: Handle): Result(List(Handle), Text) ! {div, overflow} {
+  var rest := x
+  var seen: List(Handle) := Nil
+  var failure: Option(Text) := None
+  var more := true
+  while more {
+    match list_next(&h, &ts, rest) {
+      Err(e) => { failure := Some(e); more := false }
+      Ok(None) => { more := false }
+      Ok(Some(step)) => { seen := Cons(step.fst, seen); rest := step.snd }
+    }
+  }
+  match failure { Some(e) => Err(e), None => Ok(List::reverse(seen)) }
+}
+
+fn unsigned(w: NWidth): Bool {
+  match w { NU8 => true, NU16 => true, NU32 => true, NU64 => true, NHost => true, NNat => true, _ => false }
+}
+fn word_of(h: &Heap, x: Handle): Result(u64, Text) ! {div} {
+  match read_word(&h.mem, x.addr) { Some(w) => Ok(w), None => Err(outside(x)) }
+}
+
+pub fn as_i64(h: &Heap, x: Handle): Result(i64, Text) ! {div, overflow} {
+  match x.ty {
+    NInt(w) => match word_of(&h, x) {
+      Err(e) => Err(e)
+      Ok(n) => if unsigned(w) && n >= 9223372036854775808 {
+        Err(concat(type_name(x.ty), " value exceeds i64"))
+      } else { Ok(word_int(n)) }
+    }
+    _ => Err(not_a(x, "an integer"))
+  }
+}
+pub fn as_u64(h: &Heap, x: Handle): Result(u64, Text) ! {div, overflow} {
+  match x.ty {
+    NInt(w) => match word_of(&h, x) {
+      Err(e) => Err(e)
+      Ok(n) => if not(unsigned(w)) && n >= 9223372036854775808 {
+        Err(concat(type_name(x.ty), " value is negative"))
+      } else { Ok(n) }
+    }
+    _ => Err(not_a(x, "an integer"))
+  }
+}
+pub fn as_bool(h: &Heap, x: Handle): Result(Bool, Text) ! {div} {
+  match x.ty {
+    NBool => match word_of(&h, x) {
+      Ok(0) => Ok(false)
+      Ok(1) => Ok(true)
+      Ok(_) => Err("invalid Bool word")
+      Err(e) => Err(e)
+    }
+    _ => Err(not_a(x, "a Bool"))
+  }
+}
+pub fn as_float(h: &Heap, x: Handle): Result(Float, Text) ! {div} {
+  match x.ty {
+    NFloat => match word_of(&h, x) { Ok(w) => Ok(word_float(w)), Err(e) => Err(e) }
+    _ => Err(not_a(x, "a Float"))
+  }
+}
+pub fn as_text(h: &Heap, x: Handle): Result(Text, Text) ! {div, overflow} {
+  match x.ty {
+    NText => match word_of(&h, x) {
+      Err(e) => Err(e)
+      Ok(p) => match get_text(&h.mem, p) { Some(t) => Ok(t), None => Err("invalid Text box") }
+    }
+    _ => Err(not_a(x, "a Text"))
+  }
+}
+pub fn as_unit(x: Handle): Result(Unit, Text) ! {div} {
+  match x.ty { NUnit => Ok(()), _ => Err(not_a(x, "Unit")) }
+}
+// A type reference is the ordinal of a descriptor of this image.
+pub fn as_type(h: &Heap, ts: &Types, x: Handle): Result(NTy, Text) ! {div} {
+  match x.ty {
+    NStd("$type", Nil) => match word_of(&h, x) {
+      Err(e) => Err(e)
+      Ok(id) => match at(&ts, id) { Some(d) => Ok(d.ty), None => Err("type reference outside this image") }
+    }
+    _ => Err(not_a(x, "a type reference"))
+  }
+}
+
+fn capture_handles(fs: List(Field), base: u64): List(Handle) ! {overflow} {
+  match fs { Nil => Nil, Cons(f, rest) => Cons(Handle { ty: f.ty, addr: base + f.offset }, capture_handles(rest, base)) }
+}
+// The captured values of the function numbered `function`, whose words start at `addr`.
+pub fn captures_at(ts: &Types, function: u64, addr: u64): Result(List(Handle), Text) ! {div, overflow} {
+  match capture_fields(&ts, function) {
+    None => Err("missing capture layout")
+    Some(layout) => Ok(capture_handles(layout.snd, addr))
+  }
+}
+// The registered name and the captures of a host function value.
+pub fn host_closure_parts(h: &Heap, ts: &Types, x: Handle): Result(Text × List(Handle), Text) ! {div, overflow} {
+  let function := match x.ty { NFn(_, _, _, _) => true, NStd("$host", Nil) => true, _ => false }
+  if not(function) { Err(not_a(x, "a function value")) } else {
+    match word_of(&h, x) {
+      Err(e) => Err(e)
+      Ok(env) => match read_word(&h.mem, env + 1) {
+        None => Err(outside(x))
+        Some(id) => match host_function(&ts, id) {
+          None => Err("the function value is not a registered host function")
+          Some(f) => match captures_at(&ts, id, env + 2) { Ok(caps) => Ok(#(f.name, caps)), Err(e) => Err(e) }
+        }
+      }
+    }
+  }
+}
+
+pub fn equals(h: &Heap, ts: &Types, a: Handle, b: Handle): Bool ! {div, overflow} {
+  n_ty_eq(a.ty, b.ty) && equal(&h.mem, &ts, a.ty, a.addr, b.addr)
+}
+pub fn show(h: &Heap, ts: &Types, x: Handle): Option(Text) ! {div, overflow} {
+  display(&h.mem, &ts, x.ty, x.addr)
+}

@@ -1,0 +1,27 @@
+import "effect.taut" { r#effect }
+
+pub(open) struct HealArg { entity: i64 }
+pub(open) struct HealthQuery { entity: i64 }
+
+@effect!("heal") => replace fn heal, fn heal_body, module heal_sealed, enum heal_sealed::Execution, effect heal_sealed::heal, fn heal_sealed::heal_run, fn thirsty_action_heal
+pub fn heal(arg: HealArg, healths: HealthQuery): Unit {
+  if arg.entity == healths.entity { #() } else { #() }
+}
+
+fn caller(arg: HealArg): Unit ! {heal_sealed::heal} {
+  heal(arg)
+}
+
+fn handled(arg: HealArg, q: HealthQuery): Unit {
+  handle { caller(arg) } with {
+    heal_sealed::heal(a), k => k(heal_sealed::Execution::Execute(a, q))
+    return v => v
+  }
+}
+
+fn skipped(arg: HealArg): Unit {
+  handle { caller(arg) } with {
+    heal_sealed::heal(_a), k => k(heal_sealed::Execution::Ret(#()))
+    return v => v
+  }
+}

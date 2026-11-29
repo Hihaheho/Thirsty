@@ -1,0 +1,6 @@
+// The namespace this game adds to the main world.
+import api::worlds { Main, NamespaceDeclaration, namespace_registration }
+import macros::world { namespace }
+
+@namespace!(#(Main::world, "world::cells", primary)) => fn Cells::namespace
+pub struct Cells {}

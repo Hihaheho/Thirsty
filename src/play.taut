@@ -1,0 +1,758 @@
+import std::text_ops
+import std::base
+import std::list
+import std::builtin::host { monotonic_clock }
+import scheduler::schedule { Mode, Node, Phase, PlanInput, PlanResult, SchedStep, ScheduleBody, phase_members, plan_for_nodes }
+import repr::host { generation_image, ticket_mark }
+import repr::parked { Parked, is_waiting, parked_empty, take_due }
+import nir::model { NTy }
+import "stores/worlds.taut" {
+  Pin, WorldStore, Watch, any_live, any_live_active, filters_empty, forget_unread, last_change, namespace_active, namespace_tick_of, next_entity, pin_current,
+  reads_same_now, release_pin, store_pool_size, store_primary, take_execution, type_number, watch_of, world_state_ids,
+}
+import "stores/write.taut" { advance_tick, drop_kept, take_declared }
+import "content.taut" { Availability, TriggerDef, namespace_in }
+import "registration.taut" { WorldNamespace, WorldPool }
+import "plans.taut" { keep_plan, kept_plan, plan_key_kept }
+import "profile.taut" { Prof, prof_cleared, prof_clock, prof_from, prof_new, prof_now, prof_span, prof_switch }
+import "engine.taut" { Done, Engine, Realm, here_id, here_primary, here_world, issued, retain_generations, world_index }
+import "sharing.taut" { ShareRule, share_rule }
+import repr::types { lookup }
+import "program.taut" { RunGate, RunRule }
+import "driver.taut" {
+  Event, Guard, drop_tx, guard_close, guard_open, open_tx, phase_label, phase_of, placed, publish, resume_parked, run_facts,
+  run_failed, run_phase_trigger, run_system, run_trigger, runs_paused, trigger_namespace, quiet_judgement, keep_material,
+}
+import "across.taut" { apply_boundary, apply_step_end, arrive, current_versions, drop_material, has_requests, held_points, is_phase_trigger, release_aside }
+import "render.taut" { latest_frames }
+
+// One step of the engine: `main`, then each world that follows main's ticks, then the
+// free-running worlds; in each world every active namespace, the primary
+// first; a paused world takes a paused step. `PhaseDone` triggers run while
+// the world they watch is stepped, and what content requested (sync,
+// branch, active, primary, pause, inputs between worlds) is applied at the
+// boundaries of its world (src/across.taut). A save is made when main's
+// step ends; the engine process writes it and applies a load between two
+// steps (src/persist.taut `run_io`).
+
+fn at(e: &mut Engine, owner: Text, bucket: Text): Unit ! {prof_clock, div} {
+  if e.prof.on { e.prof := prof_switch(e.prof, owner, bucket) }
+}
+
+fn ok<A>(r: Result(A, Text)): A ! {run_failed} {
+  match r { Ok(x) => x, Err(m) => perform run_failed(m) }
+}
+
+// ---- where a standing system starts (src/program.taut `RunRule`) ----------------
+
+fn rule_named(rules: &List(RunRule), name: Text): Option(&RunRule) {
+  match rules { Nil => None, Cons(r, rest) => if r.name == name { Some(r) } else { rule_named(rest, name) } }
+}
+// Whether `label` ends with `::` and `name`. Looked at in place:
+// `Text::ends_with` turns both texts into lists of bytes, and this is asked
+// for every system that starts and for every trigger at every end of a phase.
+fn ends_with_name(label: Text, name: Text): Bool ! {overflow} {
+  let n := Text::len(label)
+  let m := Text::len(name)
+  n >= m + 2 && Text::occurs_at(label, name, n - m) && Text::occurs_at(label, "::", n - m - 2)
+}
+fn has_cell(cells: &List(Text), ty: Text): Bool ! {div, overflow} {
+  match cells { Nil => false, Cons(c, rest) => c == ty || ends_with_name(c, ty) || has_cell(rest, ty) }
+}
+fn any_cell(cells: &List(Text), want: &List(Text)): Bool ! {div, overflow} {
+  match want { Nil => false, Cons(t, rest) => has_cell(cells, t) || any_cell(cells, rest) }
+}
+
+// Whether system `name` starts in `ns` now, by its run rule on the committed
+// state: a query-bound system where one of its filters matches a non-empty
+// archetype, a system bound by WorldState cells where one of them has a
+// value. Content with no rule is not decided here.
+fn starts(e: &Engine, ns: u64, name: Text): Bool ! {run_failed, div, overflow} {
+  match rule_named(&e.program.rules, name) {
+    None => true
+    Some(r) => match r.gate {
+      Everywhere => true
+      _ => match here_world(&e) {
+        None => perform run_failed("the engine has no world in focus")
+        Some(w) => starts_by(&e, &w, ns, &r)
+      }
+    }
+  }
+}
+fn starts_by(e: &Engine, w: &WorldStore, ns: u64, r: &RunRule): Bool ! {run_failed, div, overflow} {
+  match r.gate {
+    Everywhere => true
+    ByCells => any_cell(&ok(world_state_ids(&e.heap, &w, ns)), &r.cells)
+    QueryBound => {
+      let local := if filters_empty(&r.local) { false } else { ok(any_live(&e.heap, &w, ns, &r.local)) }
+      let far := if filters_empty(&r.across) { false } else { ok(any_live_active(&e.heap, &w, &r.across)) }
+      local || far
+    }
+  }
+}
+fn parked_here(e: &Engine, ns: u64, name: Text): Bool {
+  match Vec::get(&e.worlds, e.at) { Some(r) => is_waiting(&r.parked, ns, name), None => false }
+}
+
+// ---- the schedule ------------------------------------------------------------------
+
+// The scheduled nodes that may run in `ns` (their placement) and are not
+// waiting there.
+fn active(e: &Engine, ns: u64, nodes: List(Node)): List(i64) {
+  match nodes {
+    Nil => Nil
+    Cons(n, rest) => {
+      let tail := active(e, ns, rest)
+      if placed(&e.program.placements, here_id(&e), here_primary(&e), ns, n.label) && not(parked_here(&e, ns, n.label)) { Cons(n.id, tail) } else { tail }
+    }
+  }
+}
+fn label(nodes: &List(Node), id: i64): Text ! {run_failed} {
+  match nodes { Nil => perform run_failed("unknown scheduled system"), Cons(n, rest) => if n.id == id { n.label } else { label(rest, id) } }
+}
+fn flatten(steps: List(SchedStep)): List(i64) ! {div} {
+  match steps {
+    Nil => Nil
+    Cons(step, rest) => match step {
+      SchedStep::Batch(ids) => List::append(ids, flatten(rest))
+      SchedStep::Chain(ids) => List::append(ids, flatten(rest))
+    }
+  }
+}
+
+// The ids of this tick in plan order. A plan depends on the tick only
+// through which nodes are awake; one kept for the same mode and awake ids is
+// used again (src/plans.taut). The engine empties `planned` when a reload
+// replaces the schedule (engine.taut `reload_engine`).
+fn planned(e: &mut Engine, clock: i64, awake: List(i64)): List(i64) ! {run_failed, div} {
+  let input := e.program.schedule
+  let keyed := plan_key_kept(e.planned, &input, input.mode, clock, &awake)
+  match kept_plan(&keyed.fst, keyed.snd) {
+    Some(ids) => { e.planned := keyed.fst; ids }
+    None => match plan_for_nodes(input, clock, awake) {
+      PlanError(_) => perform run_failed("could not schedule namespace tick")
+      Plan(p) => {
+        let ids := match p.body {
+          ScheduleBody::Serial(xs) => xs
+          ScheduleBody::Scheduled(steps) => flatten(steps)
+          ScheduleBody::Speculative(_) => perform run_failed("unsupported speculative schedule")
+        }
+        e.planned := keep_plan(keyed.fst, keyed.snd, ids)
+        ids
+      }
+    }
+  }
+}
+
+// The plans the first step of every world will ask for, computed now: for
+// each world and each namespace of its pool, the plan of the nodes placed
+// there at the namespace's tick. Ordering a schedule the first time costs
+// far more than a tick (src/plans.taut), so the engine process does it after
+// an install and after a reload, not inside the first step of a world. A
+// later tick with other nodes awake (`every`, a parked system) still plans
+// when it comes. Nothing of the worlds changes; what cannot be planned is
+// left for the tick to report.
+pub fn plan_ahead(e: &mut Engine): Unit ! {div, overflow} {
+  let focus := e.at
+  var wi: u64 := 0
+  while wi < Vec::len(&e.worlds) {
+    e.at := wi
+    var ns := match here_world(&e) { Some(w) => store_pool_size(&w), None => 0 }
+    while ns > 0 {
+      ns := ns - 1
+      let known := handle {
+        let clock := clock_of(&e, ns)
+        let awake := active(&e, ns, e.program.schedule.nodes)
+        let ids := planned(&mut e, clock, awake)
+        true
+      } with { run_failed(_) => false }
+    }
+    wi := wi + 1
+  }
+  e.at := focus
+}
+
+fn run_ids(e: &mut Engine, ns: u64, ids: List(i64)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match ids {
+    Nil => {}
+    Cons(id, rest) => {
+      let name := label(&e.program.schedule.nodes, id)
+      at(&mut e, "engine", "run set")
+      if starts(&e, ns, name) { if e.share_now { run_shared(&mut e, ns, name) } else { run_system(&mut e, ns, name) } }
+      run_ids(&mut e, ns, rest)
+    }
+  }
+}
+// ---- one execution for several namespaces (namespaces.md 「namespace 間での実行の共有」) ----
+//
+// While a world with more than one active namespace is stepped (`share_now`),
+// each run of a system that may share (src/sharing.taut) is kept with the
+// revisions of its namespace before and after it (`Done`). A later namespace
+// of the same step that would start the same system takes such a run
+// instead of running it when everything the run read is the same version in
+// it (src/stores/worlds.taut `reads_same_now`: the tick, its State cells, the shape of the
+// archetypes, and for its queries the rows, ID chunks and read columns of
+// the archetypes they match; with lookups by ID the rows and ID chunks of
+// every archetype), its entity counter is the same, its judgement point
+// would fire no trigger there, and it is the same version wherever the run
+// wrote (`share_commit` checks that while it takes the run's blocks). A run
+// that fired a trigger, said something or did not end in one commit is not
+// kept. What does not fit runs as before, and is kept in turn.
+
+fn state_slots(e: &Engine, name: Text, xs: &List(NTy × Bool)): List(u64) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => {
+      let tail := state_slots(&e, name, rest)
+      let k: Option(u64) := match generation_image(&e.host, e.generation.id) {
+        None => None
+        Some(img) => match lookup(&img.types, x.fst) { Some(d) => type_number(&e.generation.map, d), None => None }
+      }
+      match k {
+        None => tail
+        Some(t) => match issued(&e.slots, if x.snd { "" } else { name }, t) { Some(s) => Cons(s, tail), None => tail }
+      }
+    }
+  }
+}
+fn observe_of(e: &Engine, rule: &ShareRule): Watch ! {div, overflow} {
+  watch_of(&rule.filters, rule.lookups, state_slots(&e, rule.name, &rule.states))
+}
+
+fn hold_here(e: &mut Engine, ns: u64): Pin ! {run_failed, overflow} {
+  let at := e.at
+  let held := match Vec::get(&e.worlds, at) { Some(r) => pin_current(&mut e.heap, &r.named, ns), None => None }
+  match held { Some(root) => root, None => perform run_failed("unknown executing namespace") }
+}
+fn release_here(e: &mut Engine, pin: &Pin): Unit ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    Some(img) => { let freed := release_pin(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, pin) }
+    None => {}
+  }
+}
+fn counter_here(e: &Engine, ns: u64): u64 {
+  match here_world(&e) { Some(w) => match next_entity(&w, ns) { Some(n) => n, None => 0 }, None => 0 }
+}
+fn forget_each(e: &mut Engine, xs: List(Done)): Unit ! {div, overflow} {
+  match xs { Nil => {}, Cons(d, rest) => { release_here(&mut e, &d.before); release_here(&mut e, &d.after); forget_each(&mut e, rest) } }
+}
+// The runs kept for the step of the world in focus are given up.
+fn forget_done(e: &mut Engine): Unit ! {div, overflow} {
+  let done := e.done
+  e.done := Nil
+  forget_each(&mut e, done)
+}
+
+// Namespace `ns` takes run `d` when it fits (see above).
+fn take(e: &mut Engine, ns: u64, o: &Watch, d: &Done): Bool ! {run_failed, div, overflow} {
+  let fits := match here_world(&e) {
+    None => false
+    Some(w) => next_entity(&w, ns) == Some(d.next_before) && reads_same_now(&e.heap, &w, ns, &d.before, o)
+  }
+  if not(fits) { false } else {
+    match quiet_judgement(&e, ns, d.facts) {
+      None => false
+      Some(material) => {
+        let at := e.at
+        let out := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, at)) {
+          #(Some(img), Some(r)) => take_execution(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, ns, &d.before, &d.after, d.next_after, &d.info)
+          _ => Err("no installed code for a commit")
+        }
+        match out {
+          Err(m) => perform run_failed(m)
+          Ok(false) => false
+          Ok(true) => {
+            match material { Some(p) => keep_material(&mut e, ns, p), None => {} }
+            e.commits := e.commits + 1
+            true
+          }
+        }
+      }
+    }
+  }
+}
+fn took(e: &mut Engine, ns: u64, name: Text, o: &Watch, xs: List(Done)): Bool ! {run_failed, div, overflow} {
+  match xs {
+    Nil => false
+    Cons(d, rest) => if d.name == name && d.ns != ns && take(&mut e, ns, o, &d) { true } else { took(&mut e, ns, name, o, rest) }
+  }
+}
+
+// Runs system `name` in `ns` and keeps the run for the later namespaces.
+fn run_kept(e: &mut Engine, ns: u64, name: Text): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  let before := hold_here(&mut e, ns)
+  let next_before := counter_here(&e, ns)
+  let runs := e.runs
+  let commits := e.commits
+  let said := List::length(e.diagnostics)
+  e.judged := Nil
+  let out: Result(Unit, Text) := handle { run_system(&mut e, ns, name); Ok(()) } with { run_failed(m) => Err(m) }
+  match out {
+    Err(m) => { release_here(&mut e, &before); perform run_failed(m) }
+    Ok(_) => if e.runs == runs + 1 && e.commits == commits + 1 && Nat::eq(List::length(e.diagnostics), said) {
+      let after := hold_here(&mut e, ns)
+      let info := match here_world(&e) { Some(w) => last_change(&w, ns), None => None }
+      match info {
+        Some(c) => {
+          let next_after := counter_here(&e, ns)
+          let facts := e.judged
+          e.done := Cons(Done { name: name, ns: ns, before: before, after: after, next_before: next_before, next_after: next_after, facts: facts, info: c }, e.done)
+        }
+        None => { release_here(&mut e, &before); release_here(&mut e, &after) }
+      }
+    } else { release_here(&mut e, &before) }
+  }
+}
+
+// A system that starts in `ns` while the world in focus shares.
+fn run_shared(e: &mut Engine, ns: u64, name: Text): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  e.candidates := e.candidates + 1
+  let found: Option(Watch) := match share_rule(&e.sharing, name) { Some(r) => Some(observe_of(&e, r)), None => None }
+  match found {
+    None => run_system(&mut e, ns, name)
+    Some(o) => {
+      at(&mut e, "engine", "share")
+      let done := e.done
+      if took(&mut e, ns, name, &o, done) { e.taken := e.taken + 1 } else { run_kept(&mut e, ns, name) }
+    }
+  }
+}
+
+// The ids of one phase: the longest prefix of `ids` in `phase`, and the rest.
+fn split_phase(members: &List(i64 × List(i64)), phase: i64, ids: List(i64)): List(i64) × List(i64) {
+  match ids {
+    Nil => #(Nil, Nil)
+    Cons(id, rest) => if phase_of(members, id) == phase {
+      let more := split_phase(members, phase, rest)
+      #(Cons(id, more.fst), more.snd)
+    } else { #(Nil, ids) }
+  }
+}
+fn has_id(xs: &List(i64), id: i64): Bool { match xs { Nil => false, Cons(x, rest) => x == id || has_id(rest, id) } }
+fn phase_ids(phases: List(Phase)): List(i64) { match phases { Nil => Nil, Cons(p, rest) => Cons(p.id, phase_ids(rest)) } }
+
+// `PhaseDone(W, P)` names the phase by its declared name: `label` is the
+// phase's full name, or ends with `::` and the name.
+fn subscribed(t: &TriggerDef, world: Text, label: Text): Bool ! {div, overflow} {
+  t.subscription.world == world && (t.subscription.phase == label || ends_with_name(label, t.subscription.phase))
+}
+fn fire(e: &mut Engine, watched: Text, label: Text, ts: List(TriggerDef)): Unit ! {div, overflow, divzero, prof_clock} {
+  match ts {
+    Nil => {}
+    Cons(t, rest) => {
+      if subscribed(&t, watched, label) { run_phase_trigger(&mut e, t.name) }
+      fire(&mut e, watched, label, rest)
+    }
+  }
+}
+// Phase `phase` of this tick has ended in the world in focus: every trigger
+// subscribed to it runs up to its first commit before the world goes on. A
+// phase ends once per world tick: in the primary, which all active
+// namespaces share the tick with.
+fn phase_done(e: &mut Engine, ns: u64, phase: i64): Unit ! {div, overflow, divzero, prof_clock} {
+  if ns == here_primary(&e) {
+    match phase_label(&e.program.schedule, phase) {
+      None => {}
+      Some(label) => match e.program.triggers {
+        Nil => {}
+        ts => { let watched := here_id(&e); fire(&mut e, watched, label, ts) }
+      }
+    }
+  }
+}
+// Ends every pending phase before `phase` (they have no node to run here);
+// the phases still pending after `phase`.
+fn skip_to(e: &mut Engine, ns: u64, pending: List(i64), phase: i64): List(i64) ! {div, overflow, divzero, prof_clock} {
+  match pending {
+    Nil => Nil
+    Cons(p, rest) => if p == phase { rest } else { phase_done(&mut e, ns, p); skip_to(&mut e, ns, rest, phase) }
+  }
+}
+fn end_all(e: &mut Engine, ns: u64, pending: List(i64)): Unit ! {div, overflow, divzero, prof_clock} {
+  match pending { Nil => {}, Cons(p, rest) => { phase_done(&mut e, ns, p); end_all(&mut e, ns, rest) } }
+}
+// Runs the planned ids phase by phase, in plan order, and ends every phase
+// of the schedule, also one with no node in this world; a phase is timed as
+// a span when the profile is on.
+fn run_phases(e: &mut Engine, ns: u64, members: &List(i64 × List(i64)), pending: List(i64), ids: List(i64)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match ids {
+    Nil => end_all(&mut e, ns, pending)
+    Cons(id, _) => {
+      let phase := phase_of(members, id)
+      let parts := split_phase(members, phase, ids)
+      let left := if has_id(&pending, phase) { skip_to(&mut e, ns, pending, phase) } else { pending }
+      let origin := prof_now(&e.prof)
+      run_ids(&mut e, ns, parts.fst)
+      phase_done(&mut e, ns, phase)
+      if e.prof.on {
+        let name := match phase_label(&e.program.schedule, phase) { Some(l) => l, None => "(no phase)" }
+        e.prof := prof_span(e.prof, here_id(&e), if ns == here_primary(&e) { "primary" } else { concat("ns ", Text::of_u64(ns)) }, name, origin)
+      }
+      run_phases(&mut e, ns, members, left, parts.snd)
+    }
+  }
+}
+
+fn wake(e: &mut Engine, due: List(Parked)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match due { Nil => {}, Cons(p, rest) => { resume_parked(&mut e, p); wake(&mut e, rest) } }
+}
+
+fn clock_of(e: &Engine, ns: u64): i64 ! {run_failed, overflow} {
+  match here_world(&e) { None => perform run_failed("the engine has no world in focus"), Some(w) => ok(namespace_tick_of(&e.heap, &w, ns)) }
+}
+// Every revision of `ns` of the world in focus that nothing reads any longer
+// is given back.
+fn forget_unread_here(e: &mut Engine, ns: u64): Unit ! {run_failed, div, overflow} {
+  let held := held_points(&e, here_id(&e))
+  let at := e.at
+  match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, at)) {
+    #(Some(img), Some(r)) => ok(forget_unread(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, ns, held))
+    _ => {}
+  }
+}
+fn take_parked(e: &mut Engine, ns: u64, clock: i64): List(Parked) ! {div} {
+  let at := e.at
+  match Vec::get_mut(&mut e.worlds, at) { Some(r) => take_due(&mut r.parked, Some(ns), clock), None => Nil }
+}
+
+// One tick of namespace `ns` of the world in focus: the continuations due
+// now, then the planned systems phase by phase, then the tick counter.
+// Every transaction of the tick has ended by then, so the namespace keeps
+// only the revisions something still reads.
+fn tick(e: &mut Engine, ns: u64): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  at(&mut e, "engine", "schedule active")
+  let clock := clock_of(&e, ns)
+  let awake := active(&e, ns, e.program.schedule.nodes)
+  at(&mut e, "engine", "schedule plan")
+  let ids := planned(&mut e, clock, awake)
+  at(&mut e, "engine", "wake")
+  let due := take_parked(&mut e, ns, clock)
+  // The versions this run reads with `query_in_world` are fixed here, at its start.
+  e.reads := current_versions(&e)
+  wake(&mut e, due)
+  let members := phase_members(&e.program.schedule)
+  run_phases(&mut e, ns, &members, phase_ids(e.program.schedule.phases), ids)
+  at(&mut e, "engine", "tick end")
+  drop_material(&mut e, ns)
+  var tx := open_tx(&e, ns)
+  match here_world(&e) {
+    None => perform run_failed("the engine has no world in focus")
+    Some(w) => ok(advance_tick(&e.heap, &w, &mut tx))
+  }
+  publish(&mut e, &mut tx)
+  forget_unread_here(&mut e, ns)
+}
+
+// ---- before the tick: the declared entities and `ToteLoaded` -----------------------------
+
+fn run_loaded(e: &mut Engine, tote: Text, names: List(Text)): Unit ! {div, overflow, divzero, prof_clock} {
+  match names {
+    Nil => {}
+    Cons(name, rest) => {
+      let ns := trigger_namespace(&e.program.placements, here_primary(&e), name)
+      run_trigger(&mut e, ns, name, Tote(tote))
+      run_loaded(&mut e, tote, rest)
+    }
+  }
+}
+fn loaded_each(e: &mut Engine, totes: List(Text)): Unit ! {div, overflow, divzero, prof_clock} {
+  match totes { Nil => {}, Cons(t, rest) => { run_loaded(&mut e, t, e.program.loaded); loaded_each(&mut e, rest) } }
+}
+
+// What is queued for main, delivered before its tick: first the judgement
+// point of placing the declarations (an execution with no body in the
+// primary whose facts are those of the placement; declarations.md 「宣言した
+// entity の出来事」), then `ToteLoaded` once per tote in package order, each
+// trigger in its own transaction.
+fn deliver(e: &mut Engine): Unit ! {div, overflow, divzero, prof_clock} {
+  let facts := take_declared(&mut e.declared, &mut e.kept)
+  match facts {
+    Nil => {}
+    _ => match e.listeners { Nil => {}, _ => { let ns := here_primary(&e); run_facts(&mut e, ns, "thirsty::declarations", facts) } }
+  }
+  let totes := e.loaded
+  e.loaded := Nil
+  loaded_each(&mut e, totes)
+}
+
+// ---- the step of a world -------------------------------------------------------------------
+
+// The active namespaces of the world in focus other than its primary, in
+// slot order.
+fn active_namespaces(e: &Engine): List(u64) ! {div, overflow} {
+  match here_world(&e) {
+    None => Nil
+    Some(w) => {
+      var ns := store_pool_size(&w)
+      var out: List(u64) := Nil
+      while ns > 0 {
+        ns := ns - 1
+        let on := match namespace_active(&w, ns) { Some(a) => a, None => false }
+        if on && ns != store_primary(&w) { out := Cons(ns, out) }
+      }
+      out
+    }
+  }
+}
+fn tick_each(e: &mut Engine, xs: List(u64)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match xs { Nil => {}, Cons(ns, rest) => { tick(&mut e, ns); tick_each(&mut e, rest) } }
+}
+
+fn only_named(nodes: &List(Node), ids: List(i64), names: &List(Text)): List(i64) ! {run_failed} {
+  match ids {
+    Nil => Nil
+    Cons(id, rest) => {
+      let tail := only_named(nodes, rest, names)
+      if runs_paused(names, label(nodes, id)) { Cons(id, tail) } else { tail }
+    }
+  }
+}
+// The `while_paused` systems of namespace `ns`, as a tick would select them,
+// without advancing its tick.
+fn paused_tick(e: &mut Engine, ns: u64, names: &List(Text)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  let clock := clock_of(&e, ns)
+  let ids := match plan_for_nodes(e.program.schedule, clock, active(&e, ns, e.program.schedule.nodes)) {
+    PlanError(_) => perform run_failed("could not schedule namespace tick")
+    Plan(p) => match p.body {
+      ScheduleBody::Serial(xs) => xs
+      ScheduleBody::Scheduled(steps) => flatten(steps)
+      ScheduleBody::Speculative(_) => perform run_failed("unsupported speculative schedule")
+    }
+  }
+  e.reads := current_versions(&e)
+  let chosen := only_named(&e.program.schedule.nodes, ids, names)
+  run_ids(&mut e, ns, chosen)
+  forget_unread_here(&mut e, ns)
+}
+fn paused_each(e: &mut Engine, xs: List(u64), names: &List(Text)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match xs { Nil => {}, Cons(ns, rest) => { paused_tick(&mut e, ns, names); paused_each(&mut e, rest, names) } }
+}
+fn placed_somewhere(e: &Engine, name: Text, ns: u64, count: u64): Bool ! {div, overflow} {
+  if ns >= count { false } else { placed(&e.program.placements, here_id(&e), here_primary(&e), ns, name) || placed_somewhere(&e, name, ns + 1, count) }
+}
+// The `while_paused` systems placed in some namespace of the world in focus.
+fn paused_systems_here(e: &Engine, names: List(Text)): List(Text) ! {div, overflow} {
+  match names {
+    Nil => Nil
+    Cons(n, rest) => {
+      let tail := paused_systems_here(&e, rest)
+      let count := match here_world(&e) { Some(w) => store_pool_size(&w), None => 0 }
+      if not(is_phase_trigger(&e.program.triggers, n)) && placed_somewhere(&e, n, 0, count) { Cons(n, tail) } else { tail }
+    }
+  }
+}
+fn any_system(e: &Engine, names: &List(Text)): Bool {
+  match names { Nil => false, Cons(n, rest) => not(is_phase_trigger(&e.program.triggers, n)) || any_system(&e, rest) }
+}
+
+// A paused world's step (worlds.md 「paused な world」). Its clock stays: no
+// tick passes, no phase ends (no `PhaseDone`), no parked continuation is
+// due. Syncs requested for it at the boundary apply. When some of its
+// systems are marked `while_paused`, the values sent to it arrive (they are
+// theirs to read with `world_inbox` during this step) and those systems run
+// once in each active namespace, the primary first, in schedule order. Then
+// the requests of the step apply; a `resume_world` among them makes the
+// world's next step a normal one. A world with nothing of this costs
+// nothing: its inbox waits for it.
+fn paused_step(e: &mut Engine, wi: u64, id: Text): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  if has_requests(&e, id) || any_system(&e, &e.program.while_paused) {
+    at(&mut e, "engine", "boundary")
+    apply_boundary(&mut e, wi)
+    e.at := wi
+    let names := paused_systems_here(&e, e.program.while_paused)
+    match names {
+      Nil => {}
+      _ => {
+        arrive(&mut e, id)
+        let primary := here_primary(&e)
+        paused_tick(&mut e, primary, &names)
+        let others := active_namespaces(&e)
+        paused_each(&mut e, others, &names)
+      }
+    }
+    at(&mut e, "engine", "syncs")
+    apply_step_end(&mut e, wi)
+  }
+}
+
+// One step of world `wi`: its released trigger remainders and due
+// continuations, then its placed systems phase by phase, in every active
+// namespace at the same tick, the primary first and the others in slot
+// order (namespaces.md); a paused world takes a paused step instead.
+fn step_world(e: &mut Engine, wi: u64): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  let found: Option(Text × Bool) := match Vec::get(&e.worlds, wi) { Some(r) => Some(#(r.id, r.paused)), None => None }
+  match found {
+    None => {}
+    Some(w) => if w.snd { paused_step(&mut e, wi, w.fst) } else {
+      // Syncs a PhaseDone trigger requested for this world apply at this boundary.
+      at(&mut e, "engine", "boundary")
+      apply_boundary(&mut e, wi)
+      e.at := wi
+      // Inputs sent to this world are applied at this tick boundary.
+      arrive(&mut e, w.fst)
+      if wi == 0 { deliver(&mut e) }
+      let primary := here_primary(&e)
+      // No namespace becomes active or inactive before the step ends.
+      let others := active_namespaces(&e)
+      e.share_now := e.share && others != Nil && match e.trace { None => true, Some(_) => false }
+      tick(&mut e, primary)
+      tick_each(&mut e, others)
+      e.share_now := false
+      forget_done(&mut e)
+      at(&mut e, "engine", "syncs")
+      apply_step_end(&mut e, wi)
+    }
+  }
+}
+
+// ---- advance -------------------------------------------------------------------------------
+
+// The worlds other than `main` that follow its ticks, or run free, in
+// registration order.
+fn worlds_running(e: &Engine, free: Bool): List(u64) ! {div, overflow} {
+  var i := Vec::len(&e.worlds)
+  var out: List(u64) := Nil
+  while i > 1 {
+    i := i - 1
+    match Vec::get(&e.worlds, i) { Some(r) => { if r.free == free { out := Cons(i, out) } }, None => {} }
+  }
+  out
+}
+fn step_each(e: &mut Engine, xs: List(u64)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match xs { Nil => {}, Cons(wi, rest) => { step_world(&mut e, wi); step_each(&mut e, rest) } }
+}
+fn still_running(e: &Engine, xs: List(u64)): List(u64) {
+  match xs {
+    Nil => Nil
+    Cons(wi, rest) => {
+      let tail := still_running(&e, rest)
+      if match Vec::get(&e.worlds, wi) { Some(r) => r.paused, None => true } { tail } else { Cons(wi, tail) }
+    }
+  }
+}
+// `left` rounds, each one step of every free-running world in `ids` that is
+// not paused, in registration order. A paused world takes one paused step
+// per tick of main: the later rounds skip the worlds that are still paused.
+fn free_rounds(e: &mut Engine, ids: List(u64), left: Nat): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  match ids {
+    Nil => {}
+    _ => match left {
+      Zero => {}
+      Succ(n) => {
+        step_each(&mut e, ids)
+        e.at := 0
+        let rest := still_running(&e, ids)
+        free_rounds(&mut e, rest, n)
+      }
+    }
+  }
+}
+
+fn nothing_kept(e: &Engine): Bool ! {div, overflow} {
+  var i: u64 := 0
+  var none := true
+  while i < Vec::len(&e.worlds) {
+    match Vec::get(&e.worlds, i) { Some(r) => { if r.material != Nil || r.held != Nil { none := false } }, None => {} }
+    i := i + 1
+  }
+  none
+}
+// A step has ended: what it set aside is freed, the presented values a later
+// one replaced, and the boxes of the values before once no trigger material
+// and no held fact refers to them.
+fn end_step(e: &mut Engine): Unit ! {div, overflow} {
+  release_aside(&mut e)
+  retain_generations(&mut e)
+  // Nothing can take a presented value back now: only the latest of each
+  // world is kept for the host.
+  let presented := e.frames
+  e.frames := Nil
+  e.frames := match generation_image(&e.host, e.generation.id) {
+    Some(img) => latest_frames(&mut e.heap, &mut e.pool, &img.types, presented)
+    None => presented
+  }
+  if nothing_kept(&e) {
+    match generation_image(&e.host, e.generation.id) {
+      None => {}
+      Some(img) => { let freed := drop_kept(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &mut e.kept) }
+    }
+  }
+}
+
+fn advance_body(e: &mut Engine): Result(Unit, Text) ! {div, overflow, divzero, prof_clock} {
+  e.at := 0
+  e.step_mark := ticket_mark(&e.host)
+  // Kept with the diagnostics and what tools were shown of the step before: a
+  // failing step leaves them as they were.
+  let g := guard_open(&mut e, true)
+  e.diagnostics := Nil
+  e.observations := Nil
+  let out: Result(Unit, Text) := handle {
+    step_world(&mut e, 0)
+    e.at := 0
+    let following := worlds_running(&e, false)
+    step_each(&mut e, following)
+    e.at := 0
+    let free := worlds_running(&e, true)
+    let rounds := e.program.project.free_steps
+    free_rounds(&mut e, free, rounds)
+    Ok(())
+  } with { run_failed(m) => Err(m) }
+  e.at := 0
+  // A failing system stops the engine: what the step published, parked,
+  // woke and requested in any world is taken back.
+  // A failing step leaves the runs it kept for sharing.
+  e.share_now := false
+  forget_done(&mut e)
+  let problems := guard_close(&mut e, g, match out { Ok(_) => false, Err(_) => true })
+  end_step(&mut e)
+  at(&mut e, "engine", "other")
+  match out {
+    Ok(_) => Ok(())
+    Err(m) => Err(match problems { Nil => m, _ => Text::join("; ", Cons(m, problems)) })
+  }
+}
+
+// Steps `main`, then each other registered world that follows main's ticks
+// once, in registration order, then every free-running world
+// `simulation.free-steps-per-tick` times (concurrency.md 「今の実装」). Ends
+// with `main` in focus. `Err`: a system failed (or the content needs what is
+// not implemented here) and the engine does not go on.
+pub fn advance(e: &mut Engine): Result(Unit, Text) ! {div, overflow, divzero} {
+  handle { advance_body(&mut e) } with { prof_clock(), k => k(0) }
+}
+// The same, timing the tick when the engine's profile is on (src/profile.taut).
+pub fn advance_profiled(e: &mut Engine): Result(Unit, Text) ! {div, overflow, divzero, monotonic_clock} {
+  handle { advance_body(&mut e) } with { prof_clock(), k => k(perform monotonic_clock()) }
+}
+
+// Turns the profile on or off; on, it starts timing now.
+pub fn prof_start(e: &mut Engine, on: Bool): Unit ! {monotonic_clock} {
+  e.prof := if on { prof_from(perform monotonic_clock()) } else { prof_new(false) }
+}
+// The profile so far; the engine's is emptied and keeps timing.
+pub fn prof_take(e: &mut Engine): Prof ! {div, monotonic_clock} {
+  if e.prof.on { e.prof := handle { prof_switch(e.prof, "engine", "loop") } with { prof_clock(), k => k(perform monotonic_clock()) } }
+  let p := e.prof
+  e.prof := prof_cleared(p)
+  p
+}
+
+// Whether standing system `name` would start in namespace `ns` of world
+// `world` now: its placement and its run rule (namespaces.md 「配置」),
+// decided the way a tick decides it (tests and tools).
+pub fn starts_in(e: &mut Engine, world: Text, ns: Text, name: Text): Result(Bool, Text) ! {div, overflow} {
+  match #(world_index(&e, world), namespace_in(&e.program.registered, world, ns)) {
+    #(Some(wi), Some(found)) => {
+      let focus := e.at
+      e.at := wi
+      let slot := U64::of_nat(found.slot)
+      let out: Result(Bool, Text) := handle {
+        Ok(placed(&e.program.placements, here_id(&e), here_primary(&e), slot, name) && starts(&e, slot, name))
+      } with { run_failed(m) => Err(m) }
+      e.at := focus
+      out
+    }
+    _ => Err(concat("unknown namespace ", ns))
+  }
+}

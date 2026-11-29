@@ -1,0 +1,24 @@
+// The rendering pipeline plugin `iso` (docs/users-guide/rendering.md): boxes
+// seen from a fixed isometric eye, with a depth buffer. `src/scene.taut` is
+// the pure part (the frame, its decoder, the projection, the bytes);
+// `src/iso.taut` draws it with the wgpu tote.
+package {
+  name = "iso"
+  version = "0.1.0"
+  additional-sources = ["tests"]
+}
+
+dependencies {
+  repr { path = "../../totes/repr" }
+  nir {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/nir"
+  }
+  pipeline { path = "../../totes/pipeline" }
+  wgpu {
+    git = "https://github.com/tauto-lang/draw.git"
+    ref = "refs/heads/main"
+    dir = "totes/wgpu"
+  }
+}

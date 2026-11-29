@@ -1,0 +1,147 @@
+// Shared cell contract. Empty space is not a component and not an entity.
+// y increases upward. A cell is empty when no entity has that Position.
+// Movement lives in the material systems and only updates this component.
+
+import std::base
+import std::list
+import macros::component { component }
+import macros::trigger { trigger }
+import api::world { Entity, Place, Added, Updated, Removed, Before, Or, get, world_state_get, world_state_set, entity_not_found, component_not_found }
+
+@component!("world::position") => instance Component
+pub(open) struct Position {
+  x: i64,
+  y: i64,
+}
+
+// ---- the cells by position, kept by hand (docs/users-guide/indexes.md)
+
+// The ids on each cell. A trigger gives the Position each changed entity had
+// before, so a move or a removal finds the entry to drop.
+//
+// Not an `Ordmap`: with hundreds of cells on the board, one `Ordmap` insert
+// (closure compares, AVL heights) cost about 4000 VM instructions and the
+// index was most of a tick. The cells are a fixed binary split of the rows
+// (y in [0, 128)), each row a fixed binary split of the columns (x in
+// [0, 256)), both halving down to one cell (`row_halves`, `column_halves`).
+// A lookup is one compare per level; a change goes down once and rebuilds the
+// path. Empty halves are not stored. Positions are never outside those
+// ranges (`Cells::inside` is smaller).
+pub(open) enum Line { NoIds, Ids(List(i64)), Columns(i64, Line, Line) }
+pub(open) enum Grid { NoLine, Row(Line), Split(i64, Grid, Grid) }
+pub(open) struct Cells { grid: Grid }
+pub(open) struct CellsRow { entity: Entity, position: &Position }
+
+fn row_halves(): List(i64) { [64, 32, 16, 8, 4, 2, 1] }
+fn column_halves(): List(i64) { [128, 64, 32, 16, 8, 4, 2, 1] }
+
+pub fn Cells::none(): Cells { Cells { grid: NoLine } }
+
+fn ids_in_line(l: Line, x: i64): List(i64) {
+  match l { NoIds => Nil, Ids(ids) => ids, Columns(m, low, high) => if x < m { ids_in_line(low, x) } else { ids_in_line(high, x) } }
+}
+fn line_in_grid(g: Grid, y: i64): Line {
+  match g { NoLine => NoIds, Row(l) => l, Split(m, low, high) => if y < m { line_in_grid(low, y) } else { line_in_grid(high, y) } }
+}
+fn ids_on(c: &Cells, p: i64 × i64): List(i64) { ids_in_line(line_in_grid(c.grid, p.snd), p.fst) }
+
+fn without(ids: List(i64), id: i64): List(i64) {
+  match ids { Nil => Nil, Cons(n, rest) => if n == id { without(rest, id) } else { Cons(n, without(rest, id)) } }
+}
+// The ids after the change: `id` first when `adding`, else without it.
+fn changed(ids: List(i64), id: i64, adding: Bool): List(i64) { if adding { Cons(id, without(ids, id)) } else { without(ids, id) } }
+
+fn columns(m: i64, low: Line, high: Line): Line {
+  match #(low, high) { #(NoIds, NoIds) => NoIds, _ => Columns(m, low, high) }
+}
+fn split_of(m: i64, low: Grid, high: Grid): Grid {
+  match #(low, high) { #(NoLine, NoLine) => NoLine, _ => Split(m, low, high) }
+}
+fn ids_line(ids: List(i64)): Line { match ids { Nil => NoIds, _ => Ids(ids) } }
+
+// `l`, covering x from `start`, with `id` added on or dropped from column x.
+fn change_line(l: Line, start: i64, hs: List(i64), x: i64, id: i64, adding: Bool): Line ! {overflow} {
+  match hs {
+    Nil => match l { Ids(ids) => ids_line(changed(ids, id, adding)), _ => ids_line(changed(Nil, id, adding)) }
+    Cons(h, rest) => match l {
+      Columns(m, low, high) => if x < m { columns(m, change_line(low, start, rest, x, id, adding), high) } else { columns(m, low, change_line(high, m, rest, x, id, adding)) }
+      _ => if x < start + h { columns(start + h, change_line(NoIds, start, rest, x, id, adding), NoIds) } else { columns(start + h, NoIds, change_line(NoIds, start + h, rest, x, id, adding)) }
+    }
+  }
+}
+fn row_line(l: Line): Grid { match l { NoIds => NoLine, _ => Row(l) } }
+fn change_grid(g: Grid, start: i64, hs: List(i64), p: i64 × i64, id: i64, adding: Bool): Grid ! {overflow} {
+  match hs {
+    Nil => match g { Row(l) => row_line(change_line(l, 0, column_halves(), p.fst, id, adding)), _ => row_line(change_line(NoIds, 0, column_halves(), p.fst, id, adding)) }
+    Cons(h, rest) => match g {
+      Split(m, low, high) => if p.snd < m { split_of(m, change_grid(low, start, rest, p, id, adding), high) } else { split_of(m, low, change_grid(high, m, rest, p, id, adding)) }
+      _ => if p.snd < start + h { split_of(start + h, change_grid(NoLine, start, rest, p, id, adding), NoLine) } else { split_of(start + h, NoLine, change_grid(NoLine, start + h, rest, p, id, adding)) }
+    }
+  }
+}
+
+// `c` with `id` on `p`. A run that moves a cell puts it in its own copy, so
+// that its later lookups see the move.
+pub fn Cells::put(c: Cells, id: i64, p: i64 × i64): Cells ! {overflow} { Cells { grid: change_grid(c.grid, 0, row_halves(), p, id, true) } }
+fn take(c: Cells, was: Before(Position)): Cells ! {overflow} {
+  Cells { grid: change_grid(c.grid, 0, row_halves(), #(was.value.x, was.value.y), was.entity.id, false) }
+}
+fn cell_now(e: Entity): Option(i64 × i64) ! {get(CellsRow)} {
+  handle { let r := perform get(<T: CellsRow>, e)
+    Some(#(r.position.x, r.position.y)) } with { entity_not_found(_) => None, component_not_found(_) => None }
+}
+fn put_now(c: Cells, e: Entity): Cells ! {get(CellsRow), overflow} { match cell_now(e) { Some(p) => Cells::put(c, e.id, p), None => c } }
+
+// Direct recursion, not `List::foldl`: fewer calls, and the steps may
+// perform overflow.
+fn take_all(c: Cells, xs: List(Before(Position))): Cells ! {overflow} { match xs { Nil => c, Cons(was, rest) => take_all(take(c, was), rest) } }
+fn put_all(c: Cells, es: List(Entity)): Cells ! {get(CellsRow), overflow} { match es { Nil => c, Cons(e, rest) => put_all(put_now(c, e), rest) } }
+
+// Drop each changed entity from the cell it was on, and put each added or
+// moved one on the cell it is on now. A despawn is a Removed(Position).
+@trigger!("cells_changed") => fn cells_changed::trigger
+pub fn cells_changed(event: Or(Added(Position), Or(Updated(Position), Removed(Position)))): Unit ! {get(CellsRow), world_state_get(Cells), world_state_set(Cells), overflow} {
+  let moved := match event.right { Some(o) => o.left, None => None }
+  let gone := match event.right { Some(o) => o.right, None => None }
+  let old := List::append(match moved { Some(updated) => updated.before, None => Nil }, match gone { Some(removed) => removed.before, None => Nil })
+  let now := List::append(match event.left { Some(added) => added.entities, None => Nil }, match moved { Some(updated) => updated.entities, None => Nil })
+  perform world_state_set(put_all(take_all(perform world_state_get(Cells::none()), old), now))
+}
+
+// Whether something is on `p` in `c` and still there in this run (`here` is
+// the run's place; each entity is read with `get(CellsRow)`). `c` is the
+// WorldState as the run started, or that with the run's own moves put in.
+// The world's bounds: the board, Cells::width() × Cells::height() cells from
+// (0, 0) (the camera of cells/view, laid by board/systems), and the generated
+// field's 64 columns from x = 100 (field/entities), from the floor y = 0
+// upward. A cell outside counts as taken, so sand and water stop on the
+// floor, under the ceiling and at the side walls instead of leaving.
+pub fn Cells::width(): i64 { 64 }
+pub fn Cells::height(): i64 { 36 }
+pub fn Cells::inside(p: i64 × i64): Bool { p.snd >= 0 && ((p.fst >= 0 && p.fst < Cells::width() && p.snd < Cells::height()) || (p.fst >= 100 && p.fst < 164)) }
+
+pub fn Cells::taken(c: &Cells, here: Place, p: i64 × i64): Bool ! {get(CellsRow)} { if Cells::inside(p) { still_on(here, p, ids_on(c, p)) } else { true } }
+
+// The entities on `p` in `c` that are still there in this run, as `taken`
+// checks them; none outside the world. The fire MOD finds its neighbours so.
+pub fn Cells::on(c: &Cells, here: Place, p: i64 × i64): List(Entity) ! {get(CellsRow)} { if Cells::inside(p) { now_on(here, p, ids_on(c, p)) } else { Nil } }
+
+fn now_on(here: Place, p: i64 × i64, ids: List(i64)): List(Entity) ! {get(CellsRow)} {
+  match ids {
+    Nil => Nil
+    Cons(id, rest) => {
+      let e := Place::entity(&here, id)
+      let more := now_on(here, p, rest)
+      match cell_now(e) { Some(q) => if q.fst == p.fst && q.snd == p.snd { Cons(e, more) } else { more }, None => more }
+    }
+  }
+}
+
+// A recursive function rather than `List::any`, whose predicate cannot perform
+// `get` (docs/users-guide/indexes.md 「引く」).
+fn still_on(here: Place, p: i64 × i64, ids: List(i64)): Bool ! {get(CellsRow)} {
+  match ids {
+    Nil => false
+    Cons(id, rest) => match cell_now(Place::entity(&here, id)) { Some(q) => q.fst == p.fst && q.snd == p.snd, None => false } || still_on(here, p, rest)
+  }
+}

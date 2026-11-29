@@ -1,0 +1,17 @@
+import "effect.taut" { r#effect }
+
+pub(open) struct SeekArg { n: i64 }
+
+@effect!("seek, ω") => replace fn seek, fn seek_body, module seek_sealed, enum seek_sealed::Execution, effect seek_sealed::seek, fn seek_sealed::seek_run
+pub fn seek(arg: SeekArg): i64 { arg.n }
+
+fn twice(arg: SeekArg): i64 {
+  handle { seek(arg) } with {
+    seek_sealed::seek(a), k => {
+      let first := k(seek_sealed::Execution::Execute(a))
+      let second := k(seek_sealed::Execution::Execute(a))
+      if first == second { first } else { second }
+    }
+    return v => v
+  }
+}

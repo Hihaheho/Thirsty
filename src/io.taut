@@ -1,0 +1,43 @@
+import std::builtin::host { IoError, Process, ProcessOutput, fs_create_dir, fs_list_dir, fs_read, fs_remove, fs_temp_dir, fs_write, io_message, proc_run, read_file, stop }
+
+// Reading files and running programs, each stopping with the path or program
+// and the host's reason when the host fails.
+
+pub fn die<T>(what: Text, e: IoError): T ! {stop, div} {
+  perform stop(concat(concat(what, ": "), io_message(e)))
+}
+
+pub fn read(path: Text): Text ! {fs_read, stop, div} {
+  match read_file(path) {
+    Ok(t) => t
+    Err(why) => perform stop(concat(concat(path, ": "), why))
+  }
+}
+
+pub fn list_dir(path: Text): List(Text) ! {fs_list_dir, stop, div} {
+  match perform fs_list_dir(path) { Ok(names) => names, Err(e) => die(path, e) }
+}
+
+pub fn remove(path: Text): Unit ! {fs_remove, stop, div} {
+  match perform fs_remove(path) { Ok(u) => u, Err(e) => die(path, e) }
+}
+
+pub fn temp_dir(): Text ! {fs_temp_dir, stop, div} {
+  match perform fs_temp_dir() { Ok(d) => d, Err(e) => die("a temporary directory", e) }
+}
+
+// Runs a program with these arguments where this run is, with an
+// empty environment (the child `tauto` needs none) and no input, and gives
+// how it ended.
+pub fn run_program(program: Text, args: List(Text)): ProcessOutput ! {proc_run, stop, div} {
+  let p := Process { program: program, args: args, dir: "", env: Nil, stdin: Bytes::of_text("") }
+  match perform proc_run(p) { Ok(o) => o, Err(e) => die(program, e) }
+}
+
+pub fn write(path: Text, contents: Text): Unit ! {fs_write, stop, div} {
+  match perform fs_write(path, contents) { Ok(u) => u, Err(e) => die(path, e) }
+}
+
+pub fn make_dir(path: Text): Unit ! {fs_create_dir, stop, div} {
+  match perform fs_create_dir(path) { Ok(u) => u, Err(e) => die(path, e) }
+}

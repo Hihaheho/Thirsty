@@ -1,0 +1,539 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NCtor, NData, NField, NTy }
+import api::entity_spec { ComponentInit, FieldUpdate, InitField, InitScalar, InitValue, UpdatePolicy }
+import repr::pages { Heap, mark, rewind }
+import repr::pool { Pool }
+import repr::types { Types, find }
+import repr::descriptor { Descriptor }
+import repr::view { Handle }
+import repr::build { Part, construct }
+import "stores/worlds.taut" { Numbering, StateKeys, WorldStore, store_primary }
+import "stores/write.taut" {
+  Declared, Tx, abort_txn, component_count, component_now, despawn_entity, open_txn, publish_placing, put_component, remove_component,
+  replace_component, spawn_entity,
+}
+import "stored.taut" { data_named, declared_value, kind_fits, same_scalar }
+import "entities.taut" { AuthoredEntity }
+
+// Placing the declared entities in the store. A declared component is its named
+// fields; the stored value is built in the run area in the order of its
+// constructor and copied into the store by the transaction.
+//
+// A new world places every declared entity; a reload applies the edited
+// declarations to the running world by their update policies (`applied` is
+// the definition value last applied, `definition` what it was placed with).
+
+// A registered component type of a generation: its public ID, its compiled
+// type, the descriptor number in that generation's image and the world's
+// type number.
+pub(open) struct BoundType { id: Text, type_name: Text, ty: NTy, descriptor: u64, world: u64 }
+
+pub(open) struct BoundComponent { world: u64, applied: Option(InitValue), definition: ComponentInit }
+pub(open) struct EntityBinding { key: Text, id: u64, components: List(BoundComponent), update: UpdatePolicy }
+
+// `events`: what placing published, newest first, for the triggers of the
+// declared entities; the holder releases it (src/stores/write.taut `release_declared_facts`).
+pub(open) struct Placed { bindings: List(EntityBinding), events: Declared }
+
+pub fn component_type(types: &List(BoundType), id: Text): Option(BoundType) {
+  match types { Nil => None, Cons(t, rest) => if t.id == id { Some(t) } else { component_type(rest, id) } }
+}
+
+pub fn authored_key(bindings: &List(EntityBinding), id: u64): Option(Text) {
+  match bindings { Nil => None, Cons(b, rest) => if b.id == id { Some(b.key) } else { authored_key(rest, id) } }
+}
+
+// ---- the stored value of a declaration ----------------------------------------
+
+fn short_name(owner: Text, name: Text): Text ! {div} {
+  let prefix := concat(owner, "::")
+  if Text::starts_with(name, prefix) { Text::slice_or_empty(name, Text::len(prefix), Text::len(name)) } else { name }
+}
+
+struct Picked { ctor: NCtor, tag: Nat }
+
+fn ctor_named(xs: &List(NCtor), owner: Text, name: Text, tag: Nat): Option(Picked) ! {div} {
+  match xs {
+    Nil => None
+    Cons(c, t) => if c.name == name || c.name == concat(concat(owner, "::"), name) { Some(Picked { ctor: c, tag: tag }) } else { ctor_named(t, owner, name, Succ(tag)) }
+  }
+}
+
+// The constructor a declaration names: a struct's only one when it names none.
+fn picked(d: &NData, variant: &Option(Text)): Option(Picked) ! {div} {
+  match variant {
+    None => match d.ctors {
+      Cons(c, Nil) => Some(Picked { ctor: c, tag: Zero })
+      _ => ctor_named(&d.ctors, d.name, "Mk", Zero)
+    }
+    Some(name) => ctor_named(&d.ctors, d.name, name, Zero)
+  }
+}
+
+fn find_field(fs: &List(InitField), name: Text): Option(InitField) {
+  match fs { Nil => None, Cons(f, t) => if f.name == name { Some(f) } else { find_field(t, name) } }
+}
+
+// A declaration's fields by name, in the constructor's order, each of the
+// kind of its field's type.
+fn named_fields(type_name: Text, shape: &List(NField), fs: &List(InitField)): Result(List(InitScalar), Text) ! {div} {
+  match shape {
+    Nil => Ok(Nil)
+    Cons(s, rest) => match s.name {
+      None => Err(concat("a stored type has a field without a name: ", type_name))
+      Some(name) => match find_field(fs, name) {
+        None => Err(Text::join("", ["the value of ", type_name, " lacks field ", name]))
+        Some(f) => if kind_fits(&s.ty, &f.value) {
+          match named_fields(type_name, rest, fs) { Ok(more) => Ok(Cons(f.value, more)), Err(e) => Err(e) }
+        } else { Err(Text::join("", ["field ", name, " of ", type_name, " has a value of another kind"])) }
+      }
+    }
+  }
+}
+
+// The declared values of the fields of a constructor as what repr::build
+// takes: each is written in place.
+fn parts_of(cs: List(InitScalar)): Result(List(Part), Text) {
+  match cs {
+    Nil => Ok(Nil)
+    Cons(c, rest) => match parts_of(rest) {
+      Err(e) => Err(e)
+      Ok(more) => match c {
+        InitInt(n) => Ok(Cons(PInt(n), more))
+        InitBool(b) => Ok(Cons(PBool(b), more))
+        InitFloat(x) => Ok(Cons(PFloat(x), more))
+        InitText(t) => Ok(Cons(PText(t), more))
+        InitUnstored(reason) => Err(reason)
+      }
+    }
+  }
+}
+
+// The value of `type_name` with the constructor and fields of `v`, built in
+// the run area. `ty` is the compiled type the generation describes.
+pub fn stored_value(h: &mut Heap, ts: &Types, datas: &List(NData), type_name: Text, ty: NTy, v: &InitValue): Result(Handle, Text) ! {div, overflow, divzero} {
+  match data_named(datas, type_name) {
+    None => Err(concat("unknown compiled data type: ", type_name))
+    Some(d) => match picked(&d, &v.variant) {
+      None => Err(concat("unknown constructor of ", type_name))
+      Some(p) => match named_fields(type_name, &p.ctor.fields, &v.fields) {
+        Err(e) => Err(e)
+        Ok(cells) => match find(&ts, ty) {
+          None => Err(concat("the generation does not describe ", type_name))
+          Some(desc) => match List::nth(&desc.variants, p.tag) {
+            None => Err(concat("unknown constructor of ", type_name))
+            Some(variant) => match parts_of(cells) {
+              Err(e) => Err(Text::join("", [type_name, ": ", e]))
+              Ok(parts) => construct(&mut h, &ts, ty, variant.name, parts)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- validation ---------------------------------------------------------------
+
+fn find_update(updates: List(FieldUpdate), name: Text): Option(UpdatePolicy) {
+  match updates { Nil => None, Cons(head, tail) => if head.name == name { Some(head.update) } else { find_update(tail, name) } }
+}
+
+fn field_names_unique(fields: List(InitField)): Bool {
+  match fields {
+    Nil => true
+    Cons(head, tail) => match find_field(&tail, head.name) { Some(_) => false, None => field_names_unique(tail) }
+  }
+}
+
+fn valid_field_updates(fields: List(InitField), updates: List(FieldUpdate)): Bool {
+  match updates {
+    Nil => true
+    Cons(head, tail) => match #(find_field(&fields, head.name), find_update(tail, head.name)) {
+      #(Some(_), None) => valid_field_updates(fields, tail)
+      _ => false
+    }
+  }
+}
+
+fn bound_type(types: &List(BoundType), definition: &ComponentInit): Result(BoundType, Text) ! {div} {
+  match component_type(types, definition.id) {
+    None => Err(Text::join("", ["unknown component ", definition.id]))
+    Some(ty) => if ty.type_name == definition.type_name { Ok(ty) } else {
+      Err(Text::join("", ["initializer has the wrong type for ", definition.id]))
+    }
+  }
+}
+
+fn validate_initializers(values: List(ComponentInit), types: &List(BoundType)): Result(Unit, Text) ! {div} {
+  match values {
+    Nil => Ok(())
+    Cons(head, tail) => if field_names_unique(head.value.fields) && valid_field_updates(head.value.fields, head.field_updates) {
+      match bound_type(types, &head) { Err(e) => Err(e), Ok(_) => validate_initializers(tail, types) }
+    } else { Err(Text::join("", ["invalid field definitions or update policies for ", head.id])) }
+  }
+}
+
+fn validate_values(values: List(AuthoredEntity), types: &List(BoundType)): Result(Unit, Text) ! {div} {
+  match values {
+    Nil => Ok(())
+    Cons(head, tail) => match validate_initializers(head.components, types) { Err(e) => Err(e), Ok(_) => validate_values(tail, types) }
+  }
+}
+
+// ---- the update policies (persistence.md 「hot reload」) -------------------------
+// What a reload does with a declared entity that is already placed: each
+// component and field follows its policy (`force`, `never`, `keep_dirty`),
+// where dirty means changed since the definition value last applied.
+
+fn same_field(a: Option(InitField), b: Option(InitField)): Bool {
+  match #(a, b) {
+    #(None, None) => true
+    #(Some(x), Some(y)) => same_scalar(&x.value, &y.value)
+    _ => false
+  }
+}
+fn same_variant(a: Option(Text), b: Option(Text)): Bool {
+  match #(a, b) {
+    #(None, None) => true
+    #(Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+fn fields_equal(a: List(InitField), b: &List(InitField)): Bool {
+  match a {
+    Nil => true
+    Cons(head, tail) => same_field(Some(head), find_field(b, head.name)) && fields_equal(tail, b)
+  }
+}
+fn same_value(a: &Option(InitValue), b: &Option(InitValue)): Bool {
+  match #(a, b) {
+    #(None, None) => true
+    #(Some(x), Some(y)) => same_variant(x.variant, y.variant) && List::length(x.fields) == List::length(y.fields) && fields_equal(x.fields, &y.fields)
+    _ => false
+  }
+}
+
+fn should_apply(policy: UpdatePolicy, clean: Bool): Bool {
+  match policy { Force => true, NeverUpdate => false, KeepDirty => clean }
+}
+fn effective(entity: UpdatePolicy, detail: UpdatePolicy): UpdatePolicy {
+  match entity { KeepDirty => detail, _ => entity }
+}
+fn field_policy(definition: &ComponentInit, name: Text): UpdatePolicy {
+  match find_update(definition.field_updates, name) { None => definition.update, Some(policy) => policy }
+}
+
+struct MergedFields { value: List(InitField), baseline: List(InitField) }
+
+fn prepend_field(field: Option(InitField), fields: List(InitField)): List(InitField) {
+  match field { None => fields, Some(value) => Cons(value, fields) }
+}
+
+// Keep runtime-only fields. A definition that loses a field stops managing it,
+// even if its previous policy preserves the value in this application.
+fn remaining_fields(
+  current: List(InitField), previous: &InitValue, old: &ComponentInit, desired: &ComponentInit, entity: UpdatePolicy
+): List(InitField) {
+  match current {
+    Nil => Nil
+    Cons(head, tail) => {
+      let rest := remaining_fields(tail, previous, old, desired, entity)
+      match find_field(&desired.value.fields, head.name) {
+        Some(_) => rest
+        None => match find_field(&old.value.fields, head.name) {
+          None => Cons(head, rest)
+          Some(_) => {
+            let policy := effective(entity, field_policy(old, head.name))
+            if should_apply(policy, same_field(Some(head), find_field(&previous.fields, head.name))) { rest } else { Cons(head, rest) }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn merge_fields(
+  authored: List(InitField), current: &InitValue, previous: &InitValue, old: &ComponentInit, desired: &ComponentInit, entity: UpdatePolicy
+): MergedFields {
+  match authored {
+    Nil => MergedFields { value: remaining_fields(current.fields, previous, old, desired, entity), baseline: Nil }
+    Cons(head, tail) => {
+      let rest := merge_fields(tail, current, previous, old, desired, entity)
+      let was := find_field(&previous.fields, head.name)
+      let now := find_field(&current.fields, head.name)
+      let policy := effective(entity, field_policy(desired, head.name))
+      if should_apply(policy, same_field(was, now)) {
+        MergedFields { value: Cons(head, rest.value), baseline: Cons(head, rest.baseline) }
+      } else {
+        MergedFields { value: prepend_field(now, rest.value), baseline: prepend_field(was, rest.baseline) }
+      }
+    }
+  }
+}
+
+struct ComponentChange { value: Option(InitValue), baseline: Option(InitValue) }
+
+fn full_change(policy: UpdatePolicy, now: Option(InitValue), before: Option(InitValue), desired: InitValue): ComponentChange {
+  if should_apply(policy, same_value(&now, &before)) {
+    ComponentChange { value: Some(desired), baseline: Some(desired) }
+  } else { ComponentChange { value: now, baseline: before } }
+}
+
+fn component_change(entity: UpdatePolicy, current: Option(InitValue), old: Option(BoundComponent), desired: &ComponentInit): ComponentChange {
+  let policy := effective(entity, desired.update)
+  match old {
+    None => full_change(policy, current, None, desired.value)
+    Some(known) => match #(current, known.applied) {
+      #(Some(value), Some(previous)) => {
+        if same_variant(value.variant, previous.variant) && same_variant(value.variant, desired.value.variant) {
+          let fields := merge_fields(desired.value.fields, &value, &previous, &known.definition, desired, entity)
+          ComponentChange {
+            value: Some(InitValue { variant: value.variant, fields: fields.value }),
+            baseline: Some(InitValue { variant: value.variant, fields: fields.baseline }),
+          }
+        } else { full_change(policy, current, known.applied, desired.value) }
+      }
+      _ => full_change(policy, current, known.applied, desired.value)
+    }
+  }
+}
+
+fn bound_component(bound: &List(BoundComponent), world: u64): Option(BoundComponent) {
+  match bound { Nil => None, Cons(head, tail) => if head.world == world { Some(head) } else { bound_component(tail, world) } }
+}
+fn has_definition(components: &List(ComponentInit), id: Text): Bool {
+  match components { Nil => false, Cons(head, tail) => head.id == id || has_definition(tail, id) }
+}
+fn baseline_size(bound: &List(BoundComponent)): Nat {
+  match bound {
+    Nil => Zero
+    Cons(head, tail) => match head.applied { None => baseline_size(tail), Some(_) => Succ(baseline_size(tail)) }
+  }
+}
+fn binding_named(bindings: &List(EntityBinding), key: Text): Option(EntityBinding) {
+  match bindings { Nil => None, Cons(head, tail) => if head.key == key { Some(head) } else { binding_named(tail, key) } }
+}
+fn has_entity(entities: &List(AuthoredEntity), key: Text): Bool {
+  match entities { Nil => false, Cons(head, tail) => head.id == key || has_entity(tail, key) }
+}
+
+// ---- placing --------------------------------------------------------------------
+
+effect placing_failed(reason: Text): Never resume 0
+
+fn sure<A>(r: Result(A, Text)): A ! {placing_failed} {
+  match r { Ok(x) => x, Err(m) => perform placing_failed(m) }
+}
+fn staged(r: Result(Unit, Text)): Unit ! {placing_failed, div} {
+  match r { Ok(_) => {}, Err(e) => perform placing_failed(concat("world rejected a staged entity change: ", e)) }
+}
+
+// The components of entity `id` as the transaction sees it; nothing when it
+// does not exist.
+fn record(h: &Heap, ts: &Types, im: &Numbering, w: &WorldStore, tx: &Tx, id: u64): Option(u64) ! {placing_failed, div, overflow} {
+  sure(component_count(&h, &ts, &im, &w, &tx, id))
+}
+
+// The value of component `world` of entity `id` as a declaration writes it.
+fn current_value(h: &Heap, ts: &Types, im: &Numbering, w: &WorldStore, tx: &Tx, id: u64, world: u64): Option(InitValue) ! {placing_failed, div, overflow} {
+  let read := (hh: &Heap, tt: &Types, x: Handle) => match declared_value(&hh, &tt, x) {
+    Ok(v) => Ok(v)
+    Err(_) => Err("a stored component could not be read")
+  }
+  sure(component_now(&h, &ts, &im, &w, &tx, id, world, read))
+}
+
+// Brings component `ty` of entity `id` from `current` to `desired`.
+fn write_value(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &WorldStore, tx: &mut Tx,
+  datas: &List(NData), id: u64, ty: BoundType, current: Option(InitValue), desired: Option(InitValue)
+): Unit ! {placing_failed, div, overflow, divzero} {
+  if not(same_value(&current, &desired)) {
+    match #(current, desired) {
+      #(None, Some(value)) => {
+        let x := sure(stored_value(&mut h, &ts, datas, ty.type_name, ty.ty, &value))
+        staged(put_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, ty.world, x))
+      }
+      #(Some(_), Some(value)) => {
+        let x := sure(stored_value(&mut h, &ts, datas, ty.type_name, ty.ty, &value))
+        staged(replace_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, ty.world, x))
+      }
+      #(Some(_), None) => staged(remove_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, ty.world))
+      #(None, None) => {}
+    }
+  }
+}
+
+// A component the entity's definition no longer has goes by the policy it
+// was placed with.
+fn remove_undefined(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &WorldStore, tx: &mut Tx,
+  id: u64, entity: UpdatePolicy, bound: List(BoundComponent), authored: &List(ComponentInit)
+): Unit ! {placing_failed, div, overflow} {
+  match bound {
+    Nil => {}
+    Cons(head, tail) => {
+      if not(has_definition(authored, head.definition.id)) {
+        let value := current_value(&h, &ts, &im, &w, &tx, id, head.world)
+        let policy := effective(entity, head.definition.update)
+        if should_apply(policy, same_value(&value, &head.applied)) {
+          match value {
+            None => {}
+            Some(_) => staged(remove_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, head.world))
+          }
+        }
+      }
+      remove_undefined(&mut h, &mut p, &ts, &im, &w, &mut tx, id, entity, tail, authored)
+    }
+  }
+}
+
+// The components of a definition, in its order: those of a new entity are
+// inserted; those of a placed one follow the policies.
+fn install_components(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &WorldStore, tx: &mut Tx,
+  datas: &List(NData), types: &List(BoundType), id: u64, entity: UpdatePolicy, previous: &List(BoundComponent),
+  authored: List(ComponentInit), fresh: Bool
+): List(BoundComponent) ! {placing_failed, div, overflow, divzero} {
+  match authored {
+    Nil => Nil
+    Cons(head, tail) => {
+      let ty := sure(bound_type(types, &head))
+      let value := current_value(&h, &ts, &im, &w, &tx, id, ty.world)
+      let change := if fresh { ComponentChange { value: Some(head.value), baseline: Some(head.value) } } else {
+        component_change(entity, value, bound_component(previous, ty.world), &head)
+      }
+      write_value(&mut h, &mut p, &ts, &im, &w, &mut tx, datas, id, ty, value, change.value)
+      let rest := install_components(&mut h, &mut p, &ts, &im, &w, &mut tx, datas, types, id, entity, previous, tail, fresh)
+      Cons(BoundComponent { world: ty.world, applied: change.baseline, definition: head }, rest)
+    }
+  }
+}
+
+fn clean_components(h: &Heap, ts: &Types, im: &Numbering, w: &WorldStore, tx: &Tx, id: u64, bound: &List(BoundComponent)): Bool ! {placing_failed, div, overflow} {
+  match bound {
+    Nil => true
+    Cons(head, tail) => same_value(&current_value(&h, &ts, &im, &w, &tx, id, head.world), &head.applied) && clean_components(&h, &ts, &im, &w, &tx, id, tail)
+  }
+}
+
+// An entity whose definition is gone is despawned by the policy it was
+// placed with; one with components of its own, or changed ones, is dirty.
+fn remove_unlisted(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &WorldStore, tx: &mut Tx,
+  previous: List(EntityBinding), authored: &List(AuthoredEntity)
+): Unit ! {placing_failed, div, overflow} {
+  match previous {
+    Nil => {}
+    Cons(old, tail) => {
+      if not(has_entity(authored, old.key)) {
+        match record(&h, &ts, &im, &w, &tx, old.id) {
+          None => {}
+          Some(count) => {
+            let clean := Nat::of_u64(count) == baseline_size(&old.components) && clean_components(&h, &ts, &im, &w, &tx, old.id, &old.components)
+            if should_apply(old.update, clean) {
+              staged(despawn_entity(&mut h, &mut p, &ts, &im, &w, &mut tx, old.id))
+            }
+          }
+        }
+      }
+      remove_unlisted(&mut h, &mut p, &ts, &im, &w, &mut tx, tail, authored)
+    }
+  }
+}
+
+fn spawn(w: &mut WorldStore, tx: &mut Tx): u64 ! {placing_failed, div, overflow} {
+  match spawn_entity(&mut w, &mut tx) { Ok(id) => id, Err(e) => perform placing_failed(concat("world rejected a staged entity change: ", e)) }
+}
+
+// A new entity takes the next ID of the namespace and its components are
+// inserted in the order of its definition.
+fn insert_entity(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &mut WorldStore, tx: &mut Tx,
+  datas: &List(NData), types: &List(BoundType), entity: AuthoredEntity
+): EntityBinding ! {placing_failed, div, overflow, divzero} {
+  let id := spawn(&mut w, &mut tx)
+  let components := install_components(&mut h, &mut p, &ts, &im, &w, &mut tx, datas, types, id, entity.update, &Nil, entity.components, true)
+  EntityBinding { key: entity.id, id: id, components: components, update: entity.update }
+}
+
+// A declared entity is placed once, by its registration ID: later the
+// placed one follows its definition by the update policies. One that is gone
+// from the world comes back only when its policy is `force`.
+fn place_entity(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &mut WorldStore, tx: &mut Tx,
+  datas: &List(NData), types: &List(BoundType), entity: AuthoredEntity, previous: &List(EntityBinding)
+): EntityBinding ! {placing_failed, div, overflow, divzero} {
+  match binding_named(previous, entity.id) {
+    None => insert_entity(&mut h, &mut p, &ts, &im, &mut w, &mut tx, datas, types, entity)
+    Some(old) => match record(&h, &ts, &im, &w, &tx, old.id) {
+      None => match entity.update {
+        Force => insert_entity(&mut h, &mut p, &ts, &im, &mut w, &mut tx, datas, types, entity)
+        _ => EntityBinding { key: old.key, id: old.id, components: old.components, update: entity.update }
+      }
+      Some(_) => {
+        remove_undefined(&mut h, &mut p, &ts, &im, &w, &mut tx, old.id, old.update, old.components, &entity.components)
+        let components := install_components(&mut h, &mut p, &ts, &im, &w, &mut tx, datas, types, old.id, entity.update, &old.components, entity.components, false)
+        EntityBinding { key: old.key, id: old.id, components: components, update: entity.update }
+      }
+    }
+  }
+}
+
+fn place_entities(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, w: &mut WorldStore, tx: &mut Tx,
+  datas: &List(NData), types: &List(BoundType), entities: List(AuthoredEntity), previous: &List(EntityBinding)
+): List(EntityBinding) ! {placing_failed, div, overflow, divzero} {
+  match entities {
+    Nil => Nil
+    Cons(head, tail) => {
+      let placed := place_entity(&mut h, &mut p, &ts, &im, &mut w, &mut tx, datas, types, head, previous)
+      Cons(placed, place_entities(&mut h, &mut p, &ts, &im, &mut w, &mut tx, datas, types, tail, previous))
+    }
+  }
+}
+
+// Nothing is published when nothing was staged.
+fn publish(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, keys: &StateKeys, w: &mut WorldStore, tx: &mut Tx,
+  bindings: List(EntityBinding)
+): Result(Placed, Text) ! {div, overflow} {
+  match publish_placing(&mut h, &mut p, &ts, &im, &keys, &mut w, &mut tx) {
+    Ok(declared) => Ok(Placed { bindings: bindings, events: declared })
+    Err(e) => Err(e)
+  }
+}
+
+// Places the declared entities in the primary namespace of `w`, in one
+// transaction, and publishes it. `previous`: what the generation before
+// placed (nothing for a new world): its entities follow their definitions by
+// the update policies, and those no longer declared go by theirs. The run
+// area is as it was on return.
+pub fn apply_content(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, keys: &StateKeys, w: &mut WorldStore,
+  datas: &List(NData), types: &List(BoundType), entities: List(AuthoredEntity), previous: List(EntityBinding)
+): Result(Placed, Text) ! {div, overflow, divzero} {
+  match validate_values(entities, types) {
+    Err(e) => Err(e)
+    Ok(_) => match open_txn(&w, store_primary(&w)) {
+      None => Err("primary namespace is unavailable")
+      Some(t) => {
+        var tx := t
+        let start := mark(&h)
+        let placed: Result(List(EntityBinding), Text) := handle {
+          remove_unlisted(&mut h, &mut p, &ts, &im, &w, &mut tx, previous, &entities)
+          Ok(place_entities(&mut h, &mut p, &ts, &im, &mut w, &mut tx, datas, types, entities, &previous))
+        } with { placing_failed(m) => Err(m) }
+        let out := match placed {
+          Err(e) => { let freed := abort_txn(&mut h, &mut p, &ts, &im, &mut tx); Err(e) }
+          Ok(bindings) => publish(&mut h, &mut p, &ts, &im, &keys, &mut w, &mut tx, bindings)
+        }
+        rewind(&mut h, start)
+        out
+      }
+    }
+  }
+}

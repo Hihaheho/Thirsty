@@ -1,0 +1,177 @@
+// Fire. The rules, once per tick in the Fire phase (the last one):
+//
+// - Wood burns. Wood the fire MOD has not seen yet (a new board) gets
+//   Flammable and a Health of burn_ticks(): how many ticks it burns.
+// - Sparks: spark_delay() ticks after a board is laid (a run that marked at
+//   least five new wood cells), sparks() random dry wood cells catch fire.
+//   F (cells/view sends an Ignite) lights one more random dry wood cell.
+//   The dice are totes/random's `draw(seed, tick, who, call)`, so a run with
+//   the same RandomSeed burns the same way.
+// - A burning cell next to water (the four orthogonal cells) goes out, and
+//   that drop is gone (steam). The cell stays wood, with the Health it has
+//   left, and can catch fire again.
+// - Otherwise each orthogonal dry wood neighbour catches fire with
+//   spread_percent() percent a tick, and the burning cell loses one Health;
+//   at zero it has burnt away: it is removed, and sand and water above fall
+//   into the gap.
+//
+// The lookups that perform `get` (is_wet, is_dry) are bound by `let` first.
+//
+// Neighbours are looked up in the cell index (world::position `Cells::on`,
+// docs/users-guide/indexes.md). Cells lit in this run are not burning for
+// this run's lookups (a lit neighbour is lit twice at most: the second is
+// ignored), and burn only from the next tick.
+
+import macros::system { system }
+import api::world {
+  Entity, Place, With, Without,
+  query, get, insert, update, remove, despawn, state_get, state_set, world_state_get, world_inbox, place_here,
+  entity_not_found, component_not_found, component_already_exists,
+}
+import random::random { RandomSeed, draw, below }
+import world::position { Position, Cells, CellsRow }
+import health::health { Health }
+import wood::wood { Wood }
+import water::water { Water }
+import fire::fire { Flammable, Burning, Ignite }
+
+// ---- the knobs
+
+fn burn_ticks(): i64 { 12 }
+fn spread_percent(): i64 { 35 }
+fn spark_delay(): i64 { 20 }
+fn sparks(): i64 { 4 }
+// The seed when the world has no RandomSeed (as board/systems).
+fn default_seed(): i64 { 20261122 }
+
+// ---- the state: this system's ticks, and the tick the next sparks are due (-1: none).
+pub(open) struct FireClock { tick: i64, sparks_at: i64 }
+
+pub(open) struct Flames { entity: Entity, position: &Position, health: &Health, _f: With(Burning) }
+pub(open) struct Kindling { entity: Entity, _f: With(Flammable) × Without(Burning) }
+pub(open) struct Unlit { entity: Entity, _f: With(Wood) × Without(Flammable) }
+pub(open) struct Wet { entity: Entity, _f: With(Water) }
+
+// ---- marking new wood: how many were marked
+
+fn mark(xs: List(Unlit)): i64 ! {insert(Flammable), insert(Health), entity_not_found, component_already_exists, overflow} {
+  match xs {
+    Nil => 0
+    Cons(u, rest) => {
+      perform insert(u.entity, Flammable::Dry)
+      perform insert(u.entity, Health { current: burn_ticks(), maximum: burn_ticks() })
+      1 + mark(rest)
+    }
+  }
+}
+
+// ---- lighting
+
+// Lit unless something lit it already in this run.
+fn light(e: Entity): Unit ! {insert(Burning), entity_not_found} {
+  handle { perform insert(e, Burning::Flame) } with { component_already_exists(_) => #() }
+}
+
+fn nth_of(xs: List(Kindling), i: i64): Option(Kindling) ! {overflow} {
+  match xs { Nil => None, Cons(k, rest) => if i <= 0 { Some(k) } else { nth_of(rest, i - 1) } }
+}
+
+fn count(xs: List(Kindling)): i64 ! {overflow} { match xs { Nil => 0, Cons(_, rest) => 1 + count(rest) } }
+
+// `n` random cells of `xs` (`total` of them), drawn as `who` + 0, 1, …
+fn light_some(seed: i64, tick: i64, who: i64, xs: List(Kindling), total: i64, n: i64): Unit ! {insert(Burning), entity_not_found, overflow, div, divzero} {
+  if n > 0 && total > 0 {
+    match nth_of(xs, below(draw(seed, tick, who, 1), total)) { Some(k) => light(k.entity), None => #() }
+    light_some(seed, tick, who + 1, xs, total, n - 1)
+  }
+}
+
+// ---- the neighbours
+
+fn around(p: &Position): List(i64 × i64) ! {overflow} { [#(p.x - 1, p.y), #(p.x + 1, p.y), #(p.x, p.y - 1), #(p.x, p.y + 1)] }
+
+fn joined(a: List(Entity), b: List(Entity)): List(Entity) { match a { Nil => b, Cons(e, rest) => Cons(e, joined(rest, b)) } }
+
+fn on_all(cells: &Cells, here: Place, ps: List(i64 × i64)): List(Entity) ! {get(CellsRow)} {
+  match ps { Nil => Nil, Cons(p, rest) => joined(Cells::on(cells, here, p), on_all(cells, here, rest)) }
+}
+
+fn is_wet(e: Entity): Bool ! {get(Wet)} {
+  handle { let w := perform get(<T: Wet>, e)
+    w.entity.id >= 0 } with { entity_not_found(_) => false, component_not_found(_) => false }
+}
+fn is_dry(e: Entity): Bool ! {get(Kindling)} {
+  handle { let k := perform get(<T: Kindling>, e)
+    k.entity.id >= 0 } with { entity_not_found(_) => false, component_not_found(_) => false }
+}
+
+// The first drop among `es`.
+fn drop_of(es: List(Entity)): Option(Entity) ! {get(Wet)} {
+  match es {
+    Nil => None
+    Cons(e, rest) => {
+      let w := is_wet(e)
+      if w { Some(e) } else { drop_of(rest) }
+    }
+  }
+}
+
+// Each dry neighbour catches with spread_percent() percent.
+fn spread(seed: i64, tick: i64, flame: i64, es: List(Entity)): Unit ! {get(Kindling), insert(Burning), entity_not_found, overflow, div, divzero} {
+  match es {
+    Nil => #()
+    Cons(e, rest) => {
+      let d := is_dry(e)
+      if d && below(draw(seed, tick, e.id + 1, flame + 7), 100) < spread_percent() { light(e) }
+      spread(seed, tick, flame, rest)
+    }
+  }
+}
+
+fn burn_one(seed: i64, tick: i64, f: Flames, cells: &Cells, here: Place): Unit ! {
+  get(CellsRow), get(Kindling), get(Wet), insert(Burning), update(Health), remove(Burning), despawn, entity_not_found, component_not_found, overflow, div, divzero,
+} {
+  let next := on_all(cells, here, around(f.position))
+  match drop_of(next) {
+    Some(drop) => {
+      perform remove(<T: Burning>, f.entity)
+      // A drop next to two flames puts out both and is gone once.
+      handle { perform despawn(drop) } with { entity_not_found(_) => #() }
+    }
+    None => {
+      spread(seed, tick, f.entity.id, next)
+      if f.health.current <= 1 { perform despawn(f.entity) } else {
+        perform update(f.entity, Health { current: f.health.current - 1, maximum: f.health.maximum })
+      }
+    }
+  }
+}
+
+fn burn_all(seed: i64, tick: i64, fs: List(Flames), cells: &Cells, here: Place): Unit ! {
+  get(CellsRow), get(Kindling), get(Wet), insert(Burning), update(Health), remove(Burning), despawn, entity_not_found, component_not_found, overflow, div, divzero,
+} {
+  match fs { Nil => #(), Cons(f, rest) => { burn_one(seed, tick, f, cells, here); burn_all(seed, tick, rest, cells, here) } }
+}
+
+@system!("burn") => fn burn::system
+pub fn burn(): Unit ! {
+  query(Flames), query(Kindling), query(Unlit), ^query(Wet), ^query(CellsRow), get(Kindling), get(Wet), get(CellsRow), world_state_get(Cells), place_here,
+  state_get(FireClock), state_set(FireClock), world_state_get(RandomSeed), world_inbox(Ignite),
+  insert(Flammable), insert(Health), insert(Burning), update(Health), remove(Burning), despawn,
+  entity_not_found, component_not_found, component_already_exists, overflow, div, divzero,
+} {
+  let fc := perform state_get(FireClock { tick: 0, sparks_at: 0 - 1 })
+  let tick := fc.tick + 1
+  let seed := perform world_state_get(RandomSeed { value: default_seed() }).value
+  let marked := mark(perform query(<T: Unlit>).iter())
+  let sparks_at := if marked >= 5 { tick + spark_delay() } else { fc.sparks_at }
+  let dry := perform query(<T: Kindling>)
+  let dry_cells := dry.iter()
+  let total := count(dry_cells)
+  if tick == sparks_at { light_some(seed, tick, 1000, dry_cells, total, sparks()) }
+  let asked := perform world_inbox(<T: Ignite>)
+  light_some(seed, tick, 2000, dry_cells, total, match asked { Nil => 0, _ => 1 })
+  let cells := perform world_state_get(Cells::none())
+  burn_all(seed, tick, perform query(<T: Flames>).iter(), &cells, perform place_here())
+  perform state_set(FireClock { tick: tick, sparks_at: sparks_at })
+}

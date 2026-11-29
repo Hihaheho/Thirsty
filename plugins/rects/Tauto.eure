@@ -1,0 +1,18 @@
+// The standard rendering pipeline plugin `rects` (docs/users-guide/rendering.md):
+// the frames of the render MOD (`build_frame`/`present`), letterboxed instanced
+// rectangles.
+package {
+  name = "rects"
+  version = "0.1.0"
+}
+
+dependencies {
+  frames { path = "../../totes/frames" }
+  repr { path = "../../totes/repr" }
+  pipeline { path = "../../totes/pipeline" }
+  wgpu {
+    git = "https://github.com/tauto-lang/draw.git"
+    ref = "refs/heads/main"
+    dir = "totes/wgpu"
+  }
+}

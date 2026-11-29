@@ -1,0 +1,47 @@
+// The authored grains. Stone is at (1, 0), so sand-on-stone takes a lower diagonal.
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import macros::entity { entity }
+import world::position { Position }
+import sand::sand { Sand }
+
+@entity!("sand::sand-high") => fn sand_high::registration
+pub fn sand_high(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 0, y: 2 }),
+        init(Sand::Grain)
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("sand::sand-on-stone") => fn sand_on_stone::registration
+pub fn sand_on_stone(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 1, y: 1 }),
+        init(Sand::Grain)
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("sand::sand-loose") => fn sand_loose::registration
+pub fn sand_loose(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 3, y: 3 }),
+        init(Sand::Grain)
+      ],
+    },
+    update: KeepDirty,
+  }
+}

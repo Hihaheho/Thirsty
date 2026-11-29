@@ -1,0 +1,220 @@
+// The frame of the pipeline plugin `iso` as the host keeps it
+// (docs/users-guide/rendering.md 「iso」), and everything about it that needs
+// no GPU: the decoder, the projection and the bytes the shader reads.
+//
+// The world: x to the east, y to the north, z up, all integers in the
+// game's own unit (for example hundredths of a cell). A `Box` is the
+// cuboid from (`x`, `y`, `z`) to (`x + w`, `y + d`, `z + h`), `rgba` its
+// colour as 0xRRGGBBAA (drawn opaque). The `Eye` looks at the ground point
+// (`x`, `y`, 0), which lands in the middle of the picture; `zoom` is how
+// many units fit the height of the picture. The direction is fixed, the
+// classic isometric one: the eye is to the south-west and above, looking
+// along (1, 1, -1), so east goes right and up on the screen, north left and
+// up, and the faces seen are the top and the two facing -x and -y.
+import std::base
+import std::list
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle, field, list_items, as_i64 }
+
+pub(open) struct Box { x: i64, y: i64, z: i64, w: i64, d: i64, h: i64, rgba: i64 }
+pub(open) struct Eye { x: i64, y: i64, zoom: i64 }
+// `width` × `height`: the pixel size the frame asks for (offscreen without
+// `--size`). `clear`: the background, 0xRRGGBBAA. The boxes in any order.
+pub(open) struct Scene { eye: Eye, width: i64, height: i64, clear: i64, boxes: List(Box) }
+
+// ---- decoding ---------------------------------------------------------------------------
+
+fn not_a_scene(): Text { "the presented value is not an iso frame (eye, boxes)" }
+fn needs_numbers(): Text { "an iso frame needs eye x, y, zoom and width, height, clear" }
+fn needs_positive(): Text { "an iso frame needs a positive zoom and pixel size" }
+fn needs_box(): Text { "an iso box needs x, y, z, w, d, h, rgba" }
+
+// A value is read where it lies in the engine's heap (totes/repr/src/view.taut).
+// A field is an integer when its type is an integer type and its value fits i64.
+fn int_at(h: &Heap, ts: &Types, x: Handle, name: Text): Result(i64, Text) ! {div, overflow} {
+  match field(&h, &ts, x, name) {
+    Ok(f) => match as_i64(&h, f) { Ok(n) => Ok(n), Err(_) => Err(name) }
+    Err(_) => Err(name)
+  }
+}
+
+fn box_at(h: &Heap, ts: &Types, b: Handle): Result(Box, Text) ! {div, overflow} {
+  match #(int_at(&h, &ts, b, "x"), int_at(&h, &ts, b, "y"), int_at(&h, &ts, b, "z"), int_at(&h, &ts, b, "w"), int_at(&h, &ts, b, "d"), int_at(&h, &ts, b, "h"), int_at(&h, &ts, b, "rgba")) {
+    #(Ok(x), Ok(y), Ok(z), Ok(w), Ok(d), Ok(height), Ok(rgba)) => Ok(Box { x: x, y: y, z: z, w: w, d: d, h: height, rgba: rgba })
+    _ => Err(needs_box())
+  }
+}
+
+fn boxes_at(h: &Heap, ts: &Types, xs: List(Handle)): Result(List(Box), Text) ! {div, overflow} {
+  var rest := xs
+  var seen: List(Box) := Nil
+  var failure: Option(Text) := None
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(b, tail) => match box_at(&h, &ts, b) {
+        Err(m) => { failure := Some(m); more := false }
+        Ok(box) => { seen := Cons(box, seen); rest := tail }
+      }
+    }
+  }
+  match failure { Some(m) => Err(m), None => Ok(List::reverse(seen)) }
+}
+
+// The value content presented (`present_frame`): anything with an `eye`
+// { x, y, zoom }, `width`, `height`, `clear` and a List `boxes` of
+// { x, y, z, w, d, h, rgba }. Other fields are not read, so a frame may
+// carry a 2D picture for `rects` beside these. Nothing of the heap is kept
+// in the result.
+pub fn decode_scene(h: &Heap, ts: &Types, x: Handle): Result(Scene, Text) ! {div, overflow} {
+  let listed := match field(&h, &ts, x, "boxes") {
+    Ok(l) => match list_items(&h, &ts, l) { Ok(items) => Some(items), Err(_) => None }
+    Err(_) => None
+  }
+  match #(field(&h, &ts, x, "eye"), listed) {
+    #(Ok(eye), Some(items)) => match #(int_at(&h, &ts, eye, "x"), int_at(&h, &ts, eye, "y"), int_at(&h, &ts, eye, "zoom"), int_at(&h, &ts, x, "width"), int_at(&h, &ts, x, "height"), int_at(&h, &ts, x, "clear")) {
+      #(Ok(ex), Ok(ey), Ok(zoom), Ok(width), Ok(height), Ok(clear)) => if zoom <= 0 || width <= 0 || height <= 0 {
+        Err(needs_positive())
+      } else {
+        match boxes_at(&h, &ts, items) {
+          Err(m) => Err(m)
+          Ok(boxes) => Ok(Scene { eye: Eye { x: ex, y: ey, zoom: zoom }, width: width, height: height, clear: clear, boxes: boxes })
+        }
+      }
+      _ => Err(needs_numbers())
+    }
+    _ => Err(not_a_scene())
+  }
+}
+
+// ---- projection -------------------------------------------------------------------------
+//
+// Orthographic, along (1, 1, -1). With right = (1, -1, 0)/√2,
+// up = (1, 1, 2)/√6 and forward = (1, 1, -1)/√3, a point p relative to the
+// eye's ground point lands at
+//   clip x = 2 (p·right) / (zoom · width / height)
+//   clip y = 2 (p·up) / zoom
+//   clip z = 1/2 + (p·forward) / (2 · reach)
+// so `zoom` units fill the height whatever the shape of the target, and a
+// unit is as many pixels wide as tall. Everything stays an integer: the
+// three sums below are exact, and each factor is kept times 2^30
+// (`one()`), which the shader divides out.
+//   u = (x - y) - ox           ox = eye.x - eye.y
+//   v = (x + y + 2z) - oy      oy = eye.x + eye.y
+//   n = (x + y - z) - oy
+//   clip = (u · sx, v · sy, 2^29 + n · sz) / 2^30
+pub(open) struct Projection { ox: i64, oy: i64, sx: i64, sy: i64, sz: i64 }
+
+pub fn one(): i64 { 1073741824 }
+
+fn magnitude(v: i64): i64 ! {overflow} { if v < 0 { 0 - v } else { v } }
+fn larger(a: i64, b: i64): i64 { if a < b { b } else { a } }
+
+// The largest distance of a box's bottom or top from the ground plane.
+pub fn tallest(boxes: List(Box)): i64 ! {div, overflow} {
+  var rest := boxes
+  var top: i64 := 0
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(b, tail) => { top := larger(top, larger(magnitude(b.z), magnitude(b.z + b.h))); rest := tail }
+    }
+  }
+  top
+}
+
+// How far along the view a point shown on the screen can be from the eye's
+// ground point, either way: a point within the picture's height has
+// |p·up| ≤ zoom / 2, and p·forward = √2 (p·up) - √3 z, so
+// zoom / √2 + √3 · `height` bounds it for |z| ≤ `height` (rounded up).
+pub fn reach(zoom: i64, height: i64): i64 ! {overflow} {
+  div(zoom * 7072, 10000) + div(height * 17321, 10000) + 2
+}
+
+fn at_most_word(v: i64): i64 { if v > 2147483647 { 2147483647 } else { v } }
+
+// The projection for a `width` × `height` target showing boxes no further
+// than `height_reach` from the ground plane. √2 · 2^30 = 1518500250,
+// (2 / √6) · 2^30 = 876706528, 2^30 / (2 √3) = 309962566. Each factor fits
+// the shader's i32.
+pub fn projection(eye: &Eye, height_reach: i64, width: i64, height: i64): Projection ! {divzero, overflow} {
+  Projection {
+    ox: eye.x - eye.y,
+    oy: eye.x + eye.y,
+    sx: at_most_word(div(1518500250 * height, eye.zoom * width)),
+    sy: at_most_word(div(876706528, eye.zoom)),
+    sz: div(309962566, reach(eye.zoom, height_reach)),
+  }
+}
+
+// Clip coordinates of a world point, times `one()`: x and y from -one()
+// (left, bottom) to one() (right, top), z from 0 (near) to one() (far).
+pub(open) struct Clip { x: i64, y: i64, z: i64 }
+
+pub fn clip(p: &Projection, x: i64, y: i64, z: i64): Clip ! {overflow} {
+  Clip {
+    x: (x - y - p.ox) * p.sx,
+    y: (x + y + 2 * z - p.oy) * p.sy,
+    z: div(one(), 2) + (x + y - z - p.oy) * p.sz,
+  }
+}
+
+// ---- bytes ------------------------------------------------------------------------------
+
+// Two's complement, 32 bits, little-endian (`mod` keeps the sign of `v`).
+fn push_word(bytes: &mut Vec(u8), v: i64): Unit ! {overflow} {
+  let m := mod(v, 4294967296)
+  let u := if m < 0 { m + 4294967296 } else { m }
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(u, 256))))
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(div(u, 256), 256))))
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(div(u, 65536), 256))))
+  Vec::push(&mut bytes, U8::of_u64(U64::of_i64(mod(div(u, 16777216), 256))))
+}
+
+// Bytes per box in the instance buffer: `at` = x, y, z, rgba and
+// `size` = w, d, h, 0, each a 32-bit word (the shader's `B`).
+pub fn instance_bytes(): u64 { 32 }
+
+// The instance data of `boxes`, in order, and how many there are.
+pub fn box_bytes(boxes: List(Box)): Vec(u8) × u64 ! {div, overflow} {
+  var bytes: Vec(u8) := Vec::new()
+  var rest := boxes
+  var n: u64 := 0
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(b, tail) => {
+        push_word(&mut bytes, b.x)
+        push_word(&mut bytes, b.y)
+        push_word(&mut bytes, b.z)
+        push_word(&mut bytes, b.rgba)
+        push_word(&mut bytes, b.w)
+        push_word(&mut bytes, b.d)
+        push_word(&mut bytes, b.h)
+        push_word(&mut bytes, 0)
+        n := n + 1
+        rest := tail
+      }
+    }
+  }
+  #(bytes, n)
+}
+
+// The uniform (the shader's `P`): `origin` = ox, oy, 0, 0 and
+// `scale` = sx, sy, sz, 0.
+pub fn projection_bytes(p: &Projection): Vec(u8) ! {overflow} {
+  var bytes: Vec(u8) := Vec::new()
+  push_word(&mut bytes, p.ox)
+  push_word(&mut bytes, p.oy)
+  push_word(&mut bytes, 0)
+  push_word(&mut bytes, 0)
+  push_word(&mut bytes, p.sx)
+  push_word(&mut bytes, p.sy)
+  push_word(&mut bytes, p.sz)
+  push_word(&mut bytes, 0)
+  bytes
+}

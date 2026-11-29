@@ -1,0 +1,90 @@
+import "../src/system.taut" { system }
+import std::text_ops
+import api::world { NamespaceTarget, Placement }
+
+// Local stand-ins for the api effects; the macro reads only their names.
+pub(open) struct Rows {}
+pub(open) struct Pos {}
+pub(open) struct Ticks {}
+effect query<T: Shared>(): Unit
+effect query_across<T: Shared>(): Unit
+effect update<T: Shared>(): Unit
+effect get<T: Shared>(): Unit
+effect entity_not_found(): Unit
+effect world_state_get<T: Shared>(): Unit
+effect world_state_set<T: Shared>(): Unit
+effect pause(): Unit
+
+@system!("tidy") => fn tidy::system
+fn tidy(): Unit ! {query(Rows), update(Pos), entity_not_found, overflow} { #() }
+
+@system!("clock") => fn clock::system
+fn clock(): Unit ! {^world_state_get(Ticks), world_state_set(Ticks)} { #() }
+
+@system!("nap") => fn nap::system
+fn nap(): Unit ! {^query(Pos), query_across(Rows), pause} { #() }
+
+@system!("watch") => fn watch::system
+fn watch(): Unit ! {query(Rows), world_state_get(Ticks), update(Pos)} { #() }
+
+@system!("odd") => fn odd::system
+fn odd(): Unit ! {^pause, ^world_state_set(Ticks), query(Rows)} { #() }
+
+@system!("peek") => fn peek::system
+fn peek(): Unit ! {get(Pos), ^get(Rows), query(Rows)} { #() }
+
+@system!("idle, always") => fn idle::system
+fn idle(): Unit ! {pause} { #() }
+
+perform test("system! lists the world_state_get entries of its row, with or without ^, and always; queries are no facts", () => {
+  expect(tidy::system().runs == Nil, Text::join(",", tidy::system().runs))
+  expect(clock::system().runs == ["s:Ticks"], Text::join(",", clock::system().runs))
+  expect(nap::system().runs == Nil, Text::join(",", nap::system().runs))
+  expect(watch::system().runs == ["s:Ticks"], Text::join(",", watch::system().runs))
+  expect(odd::system().runs == Nil, Text::join(",", odd::system().runs))
+  expect(idle::system().runs == ["always"], Text::join(",", idle::system().runs))
+  expect(peek::system().runs == Nil, concat("get is no start fact: ", Text::join(",", peek::system().runs)))
+})
+
+@system!("awake, while_paused") => fn awake::system
+fn awake(): Unit ! {query(Rows)} { #() }
+
+@system!("both, while_paused, always") => fn both::system
+fn both(): Unit ! {pause} { #() }
+
+perform test("system! lists while_paused as a fact, alone or with always, in either order", () => {
+  expect(awake::system().runs == ["while_paused"], Text::join(",", awake::system().runs))
+  expect(both::system().runs == ["while_paused", "always"], Text::join(",", both::system().runs))
+})
+
+// Placement: `^primary_only` in the row, or a `Placement` in the attribute.
+effect primary_only(): Unit
+
+@system!("lead") => fn lead::system
+fn lead(): Unit ! {^primary_only, query(Rows)} { #() }
+
+@system!(#("aside", Placement { namespaces: [NamespaceTarget::Named("x")] })) => fn aside::system
+fn aside(): Unit ! {query(Rows)} { #() }
+
+fn only_primary(o: Option(Placement)): Bool { match o { None => false, Some(p) => match p.namespaces { Cons(NamespaceTarget::Primary, Nil) => true, _ => false } } }
+fn only_named(o: Option(Placement), id: Text): Bool { match o { None => false, Some(p) => match p.namespaces { Cons(NamespaceTarget::Named(n), Nil) => n == id, _ => false } } }
+
+perform test("system! places a ^primary_only system in the primary, and an attribute's Placement as written", () => {
+  expect(only_primary(lead::system().placement), "primary only")
+  expect(lead::system().runs == Nil, "primary_only is not a start fact")
+  expect(only_named(aside::system().placement, "x"), "the attribute's placement")
+})
+
+// The three ways of writing a row type: the macro passes each to Tauto as
+// written, in the closure `starts` the registration never calls, and lists
+// no fact for it.
+pub(open) struct Spot { pos: &Pos }
+pub def Spotted(): Type := { pos: &Pos, ticks: &Ticks }
+
+@system!("forms") => fn forms::system
+fn forms(): Unit ! {query(Spot), ^query({ pos: &Pos }), ^query_across(Spotted()), world_state_get(Ticks)} { #() }
+
+perform test("system! takes a struct, a record in place and a def as the row type of a query", () => {
+  expect(forms::system().runs == ["s:Ticks"], Text::join(",", forms::system().runs))
+  expect(forms::system().name == "forms", forms::system().name)
+})

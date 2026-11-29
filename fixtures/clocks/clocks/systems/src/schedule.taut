@@ -1,0 +1,9 @@
+// One phase, Go.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("clocks.systems::primary::Go")],
+    systems: [SystemPlacement { phase: phase("clocks.systems::primary::Go"), body: system("clocks.systems::count") }],
+  }
+}

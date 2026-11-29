@@ -1,0 +1,30 @@
+@0.dump 228
+namespace before::a slot=0 tick=0 primary active
+  before::one id=0
+    before::val v1 {n=1}
+    before::id v1 {n=1}
+  before::two id=1
+    before::val v1 {n=2}
+    before::id v1 {n=2}
+namespace before::b slot=1 tick=0 inactive
+
+@0.schedule 115
+node 14 before.systems::script order=14
+phase 0 before.systems::primary::Go par[14:-/- ]-/-
+members 0: 14
+batch 14
+
+@0.rules 58
+rule before.systems::script query local=1 across=0 cells=
+
+@0.placements 55
+placement before.systems::script world= primary slots=
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

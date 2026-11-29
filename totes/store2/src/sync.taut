@@ -1,0 +1,79 @@
+import std::base
+import "version.taut" { Version, pin }
+import "world.taut" { World, meta, version_of, pool_size, primary_namespace, shares_numbering, replace_version, finish_stamps, next_stamp, Cursor }
+
+// A sync gives every namespace of `target` the source's version by
+// reference: no chunk is copied and none is re-stamped (stamps carry the
+// source world's tag, so they never collide with the target's own).
+pub(open) struct SyncPoint { version: Version, next_id: u64 }
+pub fn sync_point(source: &World): Option(SyncPoint) {
+  let ns := primary_namespace(&source)
+  match #(version_of(&source, ns), meta(&source, ns)) { #(Some(v), Some(m)) => Some(SyncPoint { version: v, next_id: m.next_id }), _ => None }
+}
+pub fn sync_from_point(target: &mut World, source: &World, point: &SyncPoint): Result(Unit, Text) ! {div, overflow} {
+  if not(shares_numbering(&target, &source)) { Err("target world numbers its types or State keys differently from the source") } else {
+    var ns: u64 := 0
+    var result: Result(Unit, Text) := Ok(())
+    while ns < pool_size(&target) && result == Ok(()) { result := replace_version(&mut target, ns, pin(&point.version), point.next_id); ns := ns + 1 }
+    // Later stamps of the target stay above the source's.
+    finish_stamps(&mut target, if U64::shr(next_stamp(&source), 48) == U64::shr(next_stamp(&target), 48) { next_stamp(&source) } else { 0 })
+    result
+  }
+}
+pub fn sync_from_primary(target: &mut World, source: &World): Result(Unit, Text) ! {div, overflow} {
+  match sync_point(&source) { None => Err("missing source primary"), Some(p) => sync_from_point(&mut target, &source, &p) }
+}
+
+// The same in three steps, for a caller that cannot hold both worlds at
+// once: `sync_check` with both, `sync_take` with
+// the source, `sync_give` with the target. What `sync_take` returns holds
+// the source's version by reference; `sync_drop` gives it up.
+pub(open) struct Taken { version: Version, issued: u64, ceiling: u64, stamp: u64 }
+pub fn sync_check(target: &World, source: &World): Result(Unit, Text) ! {div, overflow} {
+  var ns: u64 := 0
+  var exhausted := false
+  while ns < pool_size(&target) && not(exhausted) {
+    exhausted := match meta(&target, ns) { None => true, Some(m) => m.epoch == 18446744073709551615 || m.number == 18446744073709551615 }
+    ns := ns + 1
+  }
+  if exhausted { Err("target namespace version exhausted") } else if not(shares_numbering(&target, &source)) {
+    Err("target world numbers its types or State keys differently from the source")
+  } else { Ok(()) }
+}
+// The source's version at `point` (or its primary now, with `None`). IDs
+// the version has rows for are never issued again in the target.
+pub fn sync_take(source: &World, point: Option(SyncPoint)): Result(Taken, Text) {
+  let ns := primary_namespace(&source)
+  match #(version_of(&source, ns), meta(&source, ns)) {
+    #(Some(v), Some(m)) => match point {
+      None => Ok(Taken { version: v, issued: m.next_id, ceiling: m.next_id, stamp: next_stamp(&source) })
+      Some(p) => Ok(Taken { version: pin(&p.version), issued: p.next_id, ceiling: m.next_id, stamp: next_stamp(&source) })
+    }
+    _ => Err("missing source primary")
+  }
+}
+pub fn sync_drop(taken: Taken): Bool { true }
+pub fn sync_give(target: &mut World, taken: Taken): Result(Unit, Text) ! {div, overflow} {
+  if taken.issued < taken.version.bound || taken.issued > taken.ceiling { Err("sync point does not belong to the source revision") } else {
+    var ns: u64 := 0
+    var result: Result(Unit, Text) := Ok(())
+    while ns < pool_size(&target) && result == Ok(()) { result := replace_version(&mut target, ns, pin(&taken.version), taken.issued); ns := ns + 1 }
+    finish_stamps(&mut target, if U64::shr(taken.stamp, 48) == U64::shr(next_stamp(&target), 48) { taken.stamp } else { 0 })
+    result
+  }
+}
+// Gone with the revision table: a `Cursor` names a number, and store2 keeps
+// no version by number. A sync of an earlier version goes through the
+// `SyncPoint` taken then (it holds that version). Kept for the engine's
+// call: valid only for the source primary's current number.
+pub fn sync_from_cursor(target: &mut World, source: &World, cursor: Cursor): Result(Unit, Text) ! {div, overflow} {
+  match meta(&source, cursor.namespace) {
+    None => Err("unknown source namespace")
+    Some(m) => if m.number != cursor.number { Err("retired revision") } else {
+      match version_of(&source, cursor.namespace) {
+        None => Err("unknown source namespace")
+        Some(v) => sync_from_point(&mut target, &source, &SyncPoint { version: v, next_id: m.next_id })
+      }
+    }
+  }
+}

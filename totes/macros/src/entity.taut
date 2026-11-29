@@ -1,0 +1,75 @@
+import std::builtin::macro
+import std::base
+import std::list
+import api::entity_spec { Declaration, TemplateRef }
+
+// Registration preserves the authored builder. The project loader evaluates
+// the declarations of each selected tote before instantiating any entity.
+fn registration_id(e: SynExpr, model: SynIdent): SynExpr ! {macro_error} {
+  match e {
+    ExText(id, at) => if id == "" {
+      Syn::error(at, "an explicit registration ID cannot be empty")
+    } else { e }
+    ExUnit(_) => Syn::lift_text(model.name, model.span)
+    _ => Syn::error(Syn::call_span(), "use an empty argument or a registration ID in quotes")
+  }
+}
+
+// Each generated function takes the span of the authored one.
+fn at_author(s: SynStmt, at: SynSpan): SynStmt {
+  match s {
+    StFn(g) => StFn(SynFn {
+      name: g.name, generics: g.generics, generic_types: g.generic_types, bounds: g.bounds,
+      params: g.params, r#borrows: g.r#borrows, param_types: g.param_types, result: g.result,
+      effects: g.effects, where_: g.where_, body: g.body, span: at, unused: g.unused,
+      unused_params: g.unused_params, unused_generics: g.unused_generics,
+    })
+    other => other
+  }
+}
+
+fn entity_declaration(f: SynFn, id: SynExpr): List(SynStmt) {
+  let model := f.name
+  let register := Syn::decl_name(model, concat(model.name, "::registration"))
+  let builder := Syn::decl_name(model, model.name)
+  let decl := Syn::global("Declaration")
+  let ctor := Syn::global("DeclaredEntity")
+  List::map((s: SynStmt) => at_author(s, f.span), quote stmts {
+    pub fn $register(): $decl { $ctor($id, $builder()) }
+  })
+}
+
+fn template_declaration(f: SynFn, id: SynExpr): List(SynStmt) {
+  let model := f.name
+  let register := Syn::decl_name(model, concat(model.name, "::registration"))
+  let template := Syn::decl_name(model, concat(model.name, "::template"))
+  let builder := Syn::decl_name(model, model.name)
+  let ref_ty := Syn::global("TemplateRef")
+  let decl := Syn::global("Declaration")
+  let ctor := Syn::global("DeclaredTemplate")
+  let reference := ExRecord(ref_ty, Cons(#(id, "id"), Nil), f.span)
+  List::map((s: SynStmt) => at_author(s, f.span), quote stmts {
+    pub fn $template(): $ref_ty { $reference }
+    pub fn $register(): $decl { $ctor($template(), $builder()) }
+  })
+}
+
+pub macro fn entity(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error} {
+  match s {
+    StFn(f) => match f.params {
+      Nil => entity_declaration(f, registration_id(e, f.name))
+      Cons(_, _) => Syn::error(f.span, "entity! needs a function with no parameters")
+    }
+    _ => Syn::error(Syn::call_span(), "entity! goes on a function")
+  }
+}
+
+pub macro fn entity_template(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error} {
+  match s {
+    StFn(f) => match f.params {
+      Nil => template_declaration(f, registration_id(e, f.name))
+      Cons(_, _) => Syn::error(f.span, "entity_template! needs a function with no parameters")
+    }
+    _ => Syn::error(Syn::call_span(), "entity_template! goes on a function")
+  }
+}

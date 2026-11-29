@@ -1,0 +1,28 @@
+// How boids looks: the whole wrapping 40 × 40-unit world (flock::components
+// `half_world`), each boid a light square one unit wide centred on its
+// position, after main's last phase. Positions are in hundredths of a unit,
+// and so is the camera. Nothing is stored.
+import macros::trigger { trigger }
+import api::world { Placement, query_in_world, named, present_frame }
+import api::worlds { Main, PhaseDone }
+import render_systems::view { Frames, present }
+import render_systems::frame { Camera, Frame, Rect }
+import flock::components { Position, half_world }
+
+// The marker of `PhaseDone(Main, Last)`.
+pub struct Last {}
+
+pub(open) struct Boids { position: &Position }
+
+fn squares(xs: List(Boids)): List(Rect) ! {overflow} {
+  // 0xF0F0F0FF
+  match xs { Nil => Nil, Cons(b, rest) => Cons(Rect { x: b.position.x - 50, y: b.position.y - 50, w: 100, h: 100, rgba: 4042322175, layer: 0 }, squares(rest)) }
+}
+
+@trigger!(#("look", Placement { namespaces: [named(Frames::namespace())] })) => fn look::trigger
+pub fn look(trigger: PhaseDone(Main, Last)): Unit ! {query_in_world(Main, Boids), present_frame(Frame), overflow} {
+  match trigger { PhaseDone {} => #() }
+  // 0x101828FF background, 8 pixels per unit offscreen.
+  let h := half_world()
+  present(Camera { x: 0 - h, y: 0 - h, w: 2 * h, h: 2 * h }, 320, 320, 270018815, squares(perform query_in_world(<W: Main, T: Boids>).iter()))
+}

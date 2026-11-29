@@ -1,0 +1,38 @@
+@0.dump 136
+namespace lanes::a slot=0 tick=0 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+namespace lanes::b slot=1 tick=0 inactive
+
+@0.schedule 277
+node 2 lanes.systems::tally order=2
+node 6 lanes.systems::doze order=6
+node 10 lanes.systems::snooze order=10
+node 14 lanes.systems::control order=14
+phase 0 lanes.systems::primary::Tick par[2:-/- 6:-/- 10:-/- 14:-/- ]-/-
+members 0: 2,6,10,14
+batch 2
+batch 6
+batch 10
+batch 14
+
+@0.rules 226
+rule lanes.systems::tally query local=1 across=0 cells=
+rule lanes.systems::doze query local=1 across=0 cells=
+rule lanes.systems::snooze query local=1 across=0 cells=
+rule lanes.systems::control query local=1 across=0 cells=
+
+@0.placements 212
+placement lanes.systems::tally world=main slots=0,1,
+placement lanes.systems::doze world= primary slots=
+placement lanes.systems::snooze world=main slots=0,1,
+placement lanes.systems::control world=main slots=0,
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

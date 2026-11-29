@@ -1,0 +1,92 @@
+// The frame as the host keeps it (docs/users-guide/rendering.md): decoded
+// from the value content hands over with `present_frame` (the render MOD
+// `Frame`), and laid out in pixels for a target of any size.
+import std::base
+import std::list
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle, field, list_items, as_i64 }
+
+pub(open) struct Rect { x: i64, y: i64, w: i64, h: i64, rgba: i64 }
+pub(open) struct Camera { x: i64, y: i64, w: i64, h: i64 }
+// `rects` in drawing order, game units, y upward.
+pub(open) struct HostFrame { camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect) }
+// One rectangle in pixels of the target: left, top, width, height (y downward).
+pub(open) struct PixelRect { left: i64, top: i64, w: i64, h: i64, rgba: i64 }
+
+// The value is read where it lies in the engine's heap (totes/repr/src/view.taut).
+// A field is an integer when its type is an integer type and its value fits i64.
+fn int_at(h: &Heap, ts: &Types, x: Handle, name: Text): Result(i64, Text) ! {div, overflow} {
+  match field(&h, &ts, x, name) {
+    Ok(f) => match as_i64(&h, f) { Ok(n) => Ok(n), Err(_) => Err(concat("the frame has no integer field ", name)) }
+    Err(_) => Err(concat("the frame has no integer field ", name))
+  }
+}
+
+fn rect_at(h: &Heap, ts: &Types, r: Handle): Result(Rect, Text) ! {div, overflow} {
+  match #(int_at(&h, &ts, r, "x"), int_at(&h, &ts, r, "y"), int_at(&h, &ts, r, "w"), int_at(&h, &ts, r, "h"), int_at(&h, &ts, r, "rgba")) {
+    #(Ok(x), Ok(y), Ok(w), Ok(height), Ok(rgba)) => Ok(Rect { x: x, y: y, w: w, h: height, rgba: rgba })
+    _ => Err("a frame rectangle needs x, y, w, h, rgba")
+  }
+}
+
+// A loop, not a recursion: a frame of many rectangles must not deepen the stack.
+fn rects_at(h: &Heap, ts: &Types, xs: List(Handle)): Result(List(Rect), Text) ! {div, overflow} {
+  var rest := xs
+  var seen: List(Rect) := Nil
+  var failure: Option(Text) := None
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(r, tail) => match rect_at(&h, &ts, r) {
+        Err(m) => { failure := Some(m); more := false }
+        Ok(rect) => { seen := Cons(rect, seen); rest := tail }
+      }
+    }
+  }
+  match failure { Some(m) => Err(m), None => Ok(List::reverse(seen)) }
+}
+
+// The value of a render MOD `Frame`, read where it lies in the heap. Nothing
+// of the heap is kept in the result.
+pub fn decode_frame(h: &Heap, ts: &Types, x: Handle): Result(HostFrame, Text) ! {div, overflow} {
+  let listed := match field(&h, &ts, x, "rects") {
+    Ok(l) => match list_items(&h, &ts, l) { Ok(items) => Some(items), Err(_) => None }
+    Err(_) => None
+  }
+  match #(field(&h, &ts, x, "camera"), listed) {
+    #(Ok(cam), Some(items)) => match #(int_at(&h, &ts, cam, "x"), int_at(&h, &ts, cam, "y"), int_at(&h, &ts, cam, "w"), int_at(&h, &ts, cam, "h"), int_at(&h, &ts, x, "width"), int_at(&h, &ts, x, "height"), int_at(&h, &ts, x, "clear")) {
+      #(Ok(cx), Ok(cy), Ok(cw), Ok(ch), Ok(width), Ok(height), Ok(clear)) => if cw <= 0 || ch <= 0 || width <= 0 || height <= 0 {
+        Err("a frame needs a positive camera and pixel size")
+      } else {
+        match rects_at(&h, &ts, items) {
+          Err(m) => Err(m)
+          Ok(rects) => Ok(HostFrame { camera: Camera { x: cx, y: cy, w: cw, h: ch }, width: width, height: height, clear: clear, rects: rects })
+        }
+      }
+      _ => Err("a frame needs camera x, y, w, h and width, height, clear")
+    }
+    _ => Err("the presented value is not a render Frame (camera, rects)")
+  }
+}
+
+// Game x to pixel column, game y to pixel row (y downward), rounding down.
+fn column(f: &HostFrame, x: i64, pixels: i64): i64 ! {div, overflow, divzero} { div((x - f.camera.x) * pixels, f.camera.w) }
+fn row(f: &HostFrame, y: i64, pixels: i64): i64 ! {div, overflow, divzero} { pixels - div((y - f.camera.y) * pixels, f.camera.h) }
+
+// The rectangles of `f` in pixels of a `width` × `height` target. A rectangle
+// covers the pixels whose top-left corner lies inside it.
+fn pixel_rect(f: &HostFrame, r: Rect, width: i64, height: i64): PixelRect ! {div, overflow, divzero} {
+  let left := column(f, r.x, width)
+  let right := column(f, r.x + r.w, width)
+  let top := row(f, r.y + r.h, height)
+  let bottom := row(f, r.y, height)
+  PixelRect { left: left, top: top, w: right - left, h: bottom - top, rgba: r.rgba }
+}
+fn pixel_rects(f: &HostFrame, xs: List(Rect), width: i64, height: i64): List(PixelRect) ! {div, overflow, divzero} {
+  match xs { Nil => Nil, Cons(r, rest) => Cons(pixel_rect(f, r, width, height), pixel_rects(f, rest, width, height)) }
+}
+pub fn layout(f: &HostFrame, width: i64, height: i64): List(PixelRect) ! {div, overflow, divzero} {
+  pixel_rects(f, f.rects, width, height)
+}

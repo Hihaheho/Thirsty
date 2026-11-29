@@ -1,0 +1,260 @@
+import "../src/fuel.taut" { current }
+
+import "../src/memory.taut" { read_word, write_word }
+import nir::model { NTy, NWidth }
+
+import "../src/pages.taut" { Heap, Owner, heap, owner, allocate }
+import "../src/pool.taut" { store_pool }
+import "../src/types.taut" { find }
+import "../src/view.taut" { Handle, ctor_name, handle_at }
+import "../src/build.taut" { Part, construct }
+import "../src/interpreter.taut" { active_frame, start, drive, resume_value, control_roots, release_machine, Halt }
+
+import "../src/compile.taut" { compile }
+import "../src/run.taut" { evaluate, ResultValue }
+
+// `save` answered with constructor `ctor` of its declared result type returns
+// that constructor.
+fn resume_save(ctor: Text): Bool ! {div, overflow, divzero} {
+  let source := "data shared enum Save clone { Save::Saved, Save::Loaded, }\nop 0 save(Text): Save resume ω\nfn request@0(): Save M = perform save(\"world\") resume ω instance(Text) -> Save legacy: Save"
+  match compile(source) {
+    Err(_) => false
+    Ok(img) => match Vec::get(&img.effects, 0) {
+      None => false
+      Some(site) => match find(&img.types, site.result.ty) {
+        None => false
+        Some(d) => {
+          var h := heap(true)
+          let dst := allocate(&mut h, d.words)
+          match start(&mut h, &img, 0, Nil, 0, dst, 8) {
+            Err(_) => false
+            Ok(initial) => {
+              var machine := initial
+              match drive(&mut h, &img, &mut machine).halt {
+                Performed(id) => id == 0 && match Vec::get(&img.texts, site.name) { Some(n) => n == "save", None => false } &&
+                  match construct(&mut h, &img.types, d.ty, ctor, Nil) {
+                    Err(_) => false
+                    Ok(value) => match resume_value(&mut h, &img, &mut machine, d.ty, value.addr) {
+                      Err(_) => false
+                      Ok(_) => match drive(&mut h, &img, &mut machine).halt {
+                        Value(addr) => ctor_name(&h, &img.types, handle_at(d.ty, addr)) == Ok(ctor)
+                        _ => false
+                      }
+                    }
+                  }
+                _ => false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("save resumes with either constructor of its declared Save result", () => {
+  let ok := handle { resume_save("Saved") && resume_save("Loaded") } with { overflow() => false, divzero() => false }
+  expect(ok, "typed save returns Saved and Loaded")
+})
+
+fn retained_operand(source: Text): Bool ! {div, overflow, divzero} {
+  match compile(source) {
+    Err(_) => false
+    Ok(img) => match Vec::get(&img.bodies, 0) {
+      None => false
+      Some(body) => match body.sites {
+        Cons(_, Cons(wait, Nil)) => match wait.bound {
+          Cons(l, Nil) => {
+            var h := heap(true)
+            let dst := allocate(&mut h, 1)
+            let reply := allocate(&mut h, 1)
+            match start(&mut h, &img, 0, Nil, 0, dst, 8) {
+              Err(_) => false
+              Ok(initial) => {
+                var m := initial
+                match drive(&mut h, &img, &mut m).halt {
+                  Performed(_) => {
+                    let retained := read_word(&h.mem, active_frame(&m) + 3 + l.slot.offset)
+                    let wrote := write_word(&mut h.mem, reply, 5)
+                    retained == Some(37) && wrote && match resume_value(&mut h, &img, &mut m, NInt(NW64), reply) {
+                      Err(_) => false
+                      Ok(_) => match drive(&mut h, &img, &mut m).halt {
+                        Value(addr) => read_word(&h.mem, addr) == Some(42)
+                        _ => false
+                      }
+                    }
+                  }
+                  _ => false
+                }
+              }
+            }
+          }
+          _ => false
+        }
+        _ => false
+      }
+    }
+  }
+}
+
+perform test("the first operand is a live local while the second operand waits", () => {
+  let source := "op 0 wait(): i64 resume ω\nfn probe@0(): i64 M = add<i64>(answer@1() tier S: i64, perform wait() resume ω: i64)\nfn answer@1(): i64 S = 37i64"
+  let explicit := "op 0 wait(): i64 resume ω\nfn probe@0(): i64 M = { let a#0 := answer@1() tier S: i64; let b#1 := perform wait() resume ω: i64; add<i64>(move a#0, move b#1) }\nfn answer@1(): i64 S = 37i64"
+  let ok := handle { retained_operand(source) && retained_operand(explicit) } with { overflow() => false, divzero() => false }
+  expect(ok, "both sites retain 37 and resume to 42")
+})
+
+fn handled(source: Text, expected: ResultValue): Unit ! {div, fail(Text)} {
+  let result := handle { match compile(source) {
+    Ok(img) => evaluate(&img, 0, Nil, 8).value
+    Err(e) => Failed(e)
+  } } with { overflow() => Failed("overflow"), divzero() => Failed("divzero") }
+  match #(result, expected) {
+    #(Returned(a), Returned(b)) => expect(a == b, concat(concat(concat("returned ", a), ", expected "), b))
+    #(Trap(a), Trap(b)) => expect(a == b, a)
+    #(Failed(a), _) => expect(false, a)
+    _ => expect(false, "unexpected halt")
+  }
+}
+
+perform test("a local handler reads writes made since installation", () => {
+  handled("op 0 now(): i64 resume 0\nfn main@0(): i64 S = { var x#0: i64 := 1i64; handle 0 S do { set x#0 := 2i64; perform now() resume 0: i64 } with { abort now() params() answer i64 => copy x#0, }: i64 }", Returned("2"))
+})
+
+perform test("one-shot local resumption returns the handled expression to its arm", () => {
+  handled("op 0 now(): i64 resume 1\nfn main@0(): i64 M = handle 0 M do { let v#0 := perform now() resume 1: i64; add<i64>(v#0, 2i64) } with { suspend now() params() answer i64 k k#1 => { let a#2 := resume k#1(40i64): i64; add<i64>(a#2, 1i64) }, }: i64", Returned("43"))
+})
+
+perform test("the second local resume of an at-most-once operation traps", () => {
+  handled("op 0 now(): i64 resume <=1\nfn main@0(): i64 O = handle 0 O do perform now() resume <=1: i64 with { suspend now() params() answer i64 k k#1 => { let a#2 := resume k#1(40i64): i64; resume k#1(2i64): i64 }, }: i64", Trap("resume"))
+})
+
+perform test("two resumes clone the waiting callee and its caller's live locals", () => {
+  handled("op 0 now(): i64 resume ω\nfn main@0(): i64 M = handle 0 M do { let a#0 := 10i64; let x#1 := child@1() tier M: i64; add<i64>(a#0, x#1) } with { suspend now() params() answer i64 k k#2 => { let first#3 := resume k#2(1i64): i64; let second#4 := resume k#2(2i64): i64; add<i64>(first#3, second#4) }, }: i64\nfn child@1(): i64 M = { var n#0: i64 := 5i64; let v#1 := perform now() resume ω: i64; set n#0 := add<i64>(n#0, v#1); n#0 }", Returned("33"))
+})
+
+// The fuel left at the suspension: 7 back edges and 9999999995 steps.
+perform test("a local handler and the next suspension charge the block entries", () => {
+  let src := "op 0 catch(i64): i64 resume ω\nop 1 peek(i64): i64 resume ω\nfn main@0(): i64 M = { let r#0 := handle 0 M do perform catch(3i64) resume ω: i64 with { suspend catch(x#1: i64) params() answer i64 => add<i64>(x#1, 1i64), }: i64; perform peek(r#0) resume ω: i64 }"
+  let old: Option(i64 × i64) := Some(#(7, 9999999995))
+  let measured := handle {
+    match compile(src) {
+      Ok(img) => {
+        var heap := heap(true)
+        let dst := allocate(&mut heap, 1)
+        match start(&mut heap, &img, 0, Nil, 0, dst, 8) {
+          Ok(state) => {
+            var machine := state
+            match drive(&mut heap, &img, &mut machine).halt {
+              Performed(_) => match current(&heap.mem) { Some(f) => Some(#(I64::of_u64(f.back), I64::of_u64(f.steps))), None => None }
+              _ => None
+            }
+          }
+          _ => None
+        }
+      }
+      _ => None
+    }
+  } with { overflow() => None, divzero() => None }
+  expect(old != None && old == measured, concat(concat(fuel_text(old), " / "), fuel_text(measured)))
+})
+fn fuel_text(fuel: Option(i64 × i64)): Text {
+  match fuel { None => "missing", Some(f) => concat(concat(Text::of_i64(f.fst), ","), Text::of_i64(f.snd)) }
+}
+
+perform test("a nonmatching arm declines to the next arm", () => {
+  handled("op 0 pick(i64): i64 resume ω\nfn main@0(): i64 M = handle 0 M do perform pick(3i64) resume ω: i64 with { suspend pick(2) params(i64) answer i64 => 0i64, suspend pick(x#1: i64) params(i64) answer i64 => x#1, }: i64", Returned("3"))
+})
+
+perform test("an arm performs outside its handler and the return arm maps normal completion", () => {
+  handled("op 0 ask(): i64 resume ω\nfn main@0(): i64 M = handle 0 M do handle 1 M do perform ask() resume ω: i64 with { suspend ask() params() answer i64 => perform ask() resume ω: i64, }: i64 with { suspend ask() params() answer i64 => 4i64, }: i64", Returned("4"))
+  handled("fn main@0(): i64 S = handle 0 S do 4i64 with { return n#0: i64 => add<i64>(n#0, 5i64), }: i64", Returned("9"))
+})
+
+perform test("a direct arm answers the operation inside its body", () => {
+  handled("op 0 ask(): i64 direct\nfn main@0(): i64 S = handle 0 S do { let n#0 := perform ask() direct: i64; add<i64>(n#0, 1i64) } with { direct ask() params() answer i64 => 3i64, }: i64", Returned("4"))
+})
+
+perform test("a return from a handled function removes its handler from the caller", () => {
+  handled("op 0 ask(): i64 resume ω\nfn main@0(): i64 M = handle 0 M do { let prior#0 := inner@1() tier M: i64; perform ask() resume ω: i64 } with { suspend ask() params() answer i64 => 6i64, }: i64\nfn inner@1(): i64 M = handle 1 M do { return 1i64; 0i64 } with { suspend ask() params() answer i64 => 9i64, }: i64", Returned("6"))
+})
+
+// `source` run with 3: it returns 4, or, with `drops`, traps with "drop".
+fn local_wait(source: Text, drops: Bool): Bool ! {div, overflow, divzero} {
+  match compile(source) {
+    Err(_) => false
+    Ok(img) => match evaluate(&img, 0, [PInt(3)], 4).value {
+      Returned("4") => not(drops)
+      Trap("drop") => drops
+      _ => false
+    }
+  }
+}
+
+perform test("a handler catches wait in the same frame", () => {
+  let source := "op 0 wait(i64): i64 resume ω\nfn h@0(n#0: i64): i64 S = handle 0 S do perform wait(n#0) resume ω: i64 with { suspend wait(x#1: i64) params () answer i64 => add<i64>(x#1, 1i64), }: i64"
+  expect(handle { local_wait(source, false) } with { overflow() => false, divzero() => false }, "returns 4")
+})
+
+perform test("a handler catches wait across a callee", () => {
+  let source := "op 0 wait(i64): i64 resume ω\nfn main@0(n#0: i64): i64 S = handle 0 S do inc@1(n#0) tier S: i64 with { suspend wait(x#1: i64) params () answer i64 => add<i64>(x#1, 1i64), }: i64\nfn inc@1(n#0: i64): i64 S = perform wait(n#0) resume ω: i64"
+  expect(handle { local_wait(source, false) } with { overflow() => false, divzero() => false }, "returns 4")
+})
+
+perform test("dropping a required resumption traps", () => {
+  let source := "op 0 once(i64): i64 resume 1\nfn h@0(n#0: i64): i64 S = handle 0 S do perform once(n#0) resume 1: i64 with { suspend once(x#1: i64) params () answer i64 => add<i64>(x#1, 1i64), }: i64"
+  expect(handle { local_wait(source, true) } with { overflow() => false, divzero() => false }, "traps with drop")
+})
+
+perform test("two detached closures resume the same many-shot continuation", () => {
+  handled("op 0 ask(): i64 resume ω\nfn main@0(): i64 A = handle 0 M m kept detached do perform ask() resume ω: i64 with { suspend ask() params() answer i64 k k#1 => { let f#2 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(7i64): i64; let g#3 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(8i64): i64; add<i64>(f#2() tier S: i64, g#3() tier S: i64) }, }: i64", Returned("15"))
+})
+
+perform test("two detached closures share one-shot use", () => {
+  handled("op 0 ask(): i64 resume 1\nfn main@0(): i64 A = handle 0 M m kept detached do perform ask() resume 1: i64 with { suspend ask() params() answer i64 k k#1 => { let f#2 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(7i64): i64; let g#3 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(8i64): i64; add<i64>(f#2() tier S: i64, g#3() tier S: i64) }, }: i64", Trap("resume"))
+})
+
+perform test("an escaped detached closure resumes after the installing function returns", () => {
+  let src := "op 0 ask(): i64 resume ω\nfn main@0(): i64 A = { let f#0 := make@1() tier A: fn() -> i64 shared S; f#0(): i64 }\nfn make@1(): fn() -> i64 shared S A = handle 0 M m kept detached do { let answer#0 := perform ask() resume ω: i64; closure() -> i64 as fn() -> i64 shared S clones(answer#0) => copy answer#0 } with { suspend ask() params() answer fn() -> i64 shared S k k#1 => closure() -> i64 as fn() -> i64 shared S clones(k#1) => { let r#2 := resume k#1(19i64): fn() -> i64 shared S; r#2(): i64 }, }: fn() -> i64 shared S"
+  handled(src, Returned("19"))
+})
+
+perform test("a hand-written NIR signature cannot forge a continuation reference", () => {
+  let source := "fn forged@0(k#0: std $\"$continuation\"(i64, i64)): i64 S = resume k#0(1i64): i64"
+  let err := handle { match compile(source) { Ok(_) => "compiled", Err(e) => e } } with { overflow() => "overflow" }
+  expect(err == "continuation reference is an internal interpreter type", err)
+})
+
+fn on_fiber(h: &Heap, addr: u64): Bool ! {div, overflow} {
+  match owner(&h, addr) { Some(FiberPage(_)) => true, _ => false }
+}
+perform test("detached captured stacks and contexts occupy fiber pages and release together", () => {
+  let src := "op 0 ask(): i64 resume ω\nop 1 pause(): i64 resume ω\nfn main@0(): i64 A = handle 0 M m kept detached do perform ask() resume ω: i64 with { suspend ask() params() answer i64 k k#1 => { let f#2 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(3i64): i64; let u#3 := perform pause() resume ω: i64; f#2(): i64 }, }: i64"
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    match compile(src) {
+      Err(_) => false
+      Ok(img) => {
+        let dst := allocate(&mut h, 1)
+        match start(&mut h, &img, 0, Nil, 0, dst, 4) {
+          Err(_) => false
+          Ok(initial) => {
+            var m := initial
+            let r := drive(&mut h, &img, &mut m)
+            let root := control_roots(&m)
+            match #(r.halt, read_word(&h.mem, root.scope + 5)) {
+              #(Performed(_), Some(ctx)) => {
+                let before := on_fiber(&h, ctx) && match read_word(&h.mem, ctx) { Some(frame) => on_fiber(&h, frame), _ => false }
+                let freed := release_machine(&mut h, &mut p, &img, &mut m)
+                before && freed && owner(&h,ctx) == Some(FreePage)
+              }
+              _ => false
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "context and stack are on fiber pages, poisoned and released on close")
+})

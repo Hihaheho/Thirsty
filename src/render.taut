@@ -1,0 +1,105 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::pages { Heap }
+import repr::pool { Pool }
+import repr::types { Types }
+import repr::view { Handle }
+import repr::transfer { External, Object, copy_out, references, release }
+import "stores/worlds.taut" { StoreAudit, audit_held_box }
+
+// `present_frame(T)` (worlds.md 「描画はコンテンツ」): the hand-over of a
+// world's frame to the host program. The engine keeps the latest value per
+// world until the host takes it (src/run.taut, after each tick); the host's
+// rendering pipeline reads it where it lies with its `decode` (totes/pipeline).
+// A value presented by an execution that fails afterwards is dropped with
+// the rest of what that execution did (src/driver.taut `Guard`).
+//
+// The presented value is made in the run area of the execution that
+// presents it, which is given back when that execution ends. So it is
+// written out into the store area here (repr.md §5 「実行の外へ出る値」: only
+// what lies in the run area is copied, what is already in the store is
+// shared), as one box the engine owns until it is taken or replaced.
+
+// A kept value: the box at `base` holds a value of type `ty`, presented by
+// world `world`.
+pub(open) struct Presented { world: Text, ty: NTy, base: u64 }
+
+fn freed(h: &mut Heap, p: &mut Pool, ts: &Types, f: &Presented): Bool ! {div, overflow} {
+  release(&mut h, &mut p, &ts, Box(f.ty), f.base)
+}
+
+// World `world` presents `x`: `frames` with it added at the end. What the
+// world presented before stays in the list, behind it, until the step that
+// presented has ended (`latest_frames`): the execution that presents may
+// still fail, and then what it presented is dropped and the value before is
+// the world's latest again (`frames_back_to`).
+pub fn present(h: &mut Heap, p: &mut Pool, ts: &Types, frames: List(Presented), world: Text, x: Handle): Result(List(Presented), Text) ! {div, overflow} {
+  var refs := references()
+  match copy_out(&mut h, &mut p, &ts, x.ty, x.addr, &mut refs, false) {
+    Err(m) => Err(concat("present_frame cannot keep the value: ", m))
+    Ok(base) => Ok(List::append(frames, [Presented { world: world, ty: x.ty, base: base }]))
+  }
+}
+
+fn presents_later(rest: &List(Presented), world: Text): Bool {
+  match rest { Nil => false, Cons(f, more) => f.world == world || presents_later(more, world) }
+}
+
+// The latest value of each world as (world ID, value), in the order the
+// worlds last presented; readable until the values are released.
+pub fn frame_values(frames: &List(Presented)): List(Text × Handle) ! {overflow} {
+  match frames {
+    Nil => Nil
+    Cons(f, rest) => if presents_later(rest, f.world) { frame_values(rest) } else { Cons(#(f.world, Handle { ty: f.ty, addr: f.base + 1 }), frame_values(rest)) }
+  }
+}
+
+// `frames` with only the latest value of each world; the others are freed.
+// For the end of a step, when nothing can take a presented value back.
+pub fn latest_frames(h: &mut Heap, p: &mut Pool, ts: &Types, frames: List(Presented)): List(Presented) ! {div, overflow} {
+  match frames {
+    Nil => Nil
+    Cons(f, rest) => if presents_later(&rest, f.world) {
+      let gone := freed(&mut h, &mut p, &ts, &f)
+      latest_frames(&mut h, &mut p, &ts, rest)
+    } else { Cons(f, latest_frames(&mut h, &mut p, &ts, rest)) }
+  }
+}
+
+// The first `count` of `frames`; what was presented after them is freed.
+// For an execution that failed after it presented.
+pub fn frames_back_to(h: &mut Heap, p: &mut Pool, ts: &Types, frames: List(Presented), count: u64): List(Presented) ! {div, overflow} {
+  match frames {
+    Nil => Nil
+    Cons(f, rest) => if count == 0 {
+      let gone := freed(&mut h, &mut p, &ts, &f)
+      frames_back_to(&mut h, &mut p, &ts, rest, 0)
+    } else { Cons(f, frames_back_to(&mut h, &mut p, &ts, rest, count - 1)) }
+  }
+}
+
+// Frees the kept values (every one, also those a later one replaced), once
+// the host has read them. False when one of
+// them could not be freed.
+pub fn release_frames(h: &mut Heap, p: &mut Pool, ts: &Types, frames: List(Presented)): Bool ! {div, overflow} {
+  match frames {
+    Nil => true
+    Cons(f, rest) => {
+      let one := freed(&mut h, &mut p, &ts, &f)
+      release_frames(&mut h, &mut p, &ts, rest) && one
+    }
+  }
+}
+
+// The kept values as owners in store2's audit (totes/store2/src/audit.taut).
+pub fn audit_frames(h: &Heap, ts: &Types, a: &mut StoreAudit, frames: &List(Presented)): Unit ! {div, overflow} {
+  match frames {
+    Nil => {}
+    Cons(f, rest) => {
+      audit_held_box(&h, &ts, &mut a, External { obj: Box(f.ty), addr: f.base })
+      audit_frames(&h, &ts, &mut a, rest)
+    }
+  }
+}

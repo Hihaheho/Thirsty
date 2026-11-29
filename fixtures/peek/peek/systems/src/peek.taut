@@ -1,0 +1,17 @@
+// A system whose row reads with `get` and has no query, no world_state_get
+// and no `always`: the engine cannot tell where it starts, and rejects it at
+// install as a system with no query (namespaces.md 「配置」).
+import macros::system { system }
+import macros::component { component }
+import api::world { Entity, entity_not_found, component_not_found, get, place_here }
+
+@component!("peek::spot") => instance Component
+pub(open) struct Spot { x: i64 }
+
+pub(open) struct SpotRow { entity: Entity, spot: &Spot }
+
+@system!("peek") => fn peek::system
+pub fn peek(): Unit ! {get(SpotRow), place_here} {
+  let here := perform place_here()
+  let x := handle { perform get(<T: SpotRow>, Entity { id: 0, world: here.world, namespace: here.namespace }).spot.x } with { entity_not_found(_) => 0, component_not_found(_) => 0 }
+}

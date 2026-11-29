@@ -1,0 +1,14 @@
+// One phase, Go: maker, counter, napper, clock in that order.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("spawning.systems::primary::Go")],
+    systems: [
+      SystemPlacement { phase: phase("spawning.systems::primary::Go"), body: system("spawning.systems::maker") },
+      SystemPlacement { phase: phase("spawning.systems::primary::Go"), body: system("spawning.systems::counter") },
+      SystemPlacement { phase: phase("spawning.systems::primary::Go"), body: system("spawning.systems::napper") },
+      SystemPlacement { phase: phase("spawning.systems::primary::Go"), body: system("spawning.systems::clock") }
+    ],
+  }
+}

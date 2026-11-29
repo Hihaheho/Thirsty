@@ -1,0 +1,68 @@
+// Each tick, record who is near: within 6 units for alignment and cohesion,
+// and within 1.5 units to keep apart. Distances go the shorter way across
+// the wrapped edge of the world.
+// The query is Position and Velocity. Names of entities are not a match.
+// update replaces Neighborhood. It does not insert a missing one.
+
+import macros::system { system }
+import api::world { Entity, query, update, System }
+import flock::components { Position, Velocity, Neighborhood, wrap }
+
+pub(open) struct Boids {
+  entity: Entity,
+  position: &Position,
+  velocity: &Velocity,
+}
+
+// Squared radii in hundredths of a unit.
+fn seen_radius(): i64 { 360000 }
+fn crowded_radius(): i64 { 22500 }
+
+@system!("sense") => fn sense::system
+pub fn sense(): Unit ! {
+  query(Boids),
+  System,
+  update(Neighborhood),
+  div,
+} {
+  let flock := perform query(<T: Boids>)
+  let empty := Neighborhood {
+    count: 0,
+    sum_x: 0,
+    sum_y: 0,
+    sum_vx: 0,
+    sum_vy: 0,
+    apart_x: 0,
+    apart_y: 0,
+  }
+  each(flock.iter(), (boid: Boids) => {
+    let seen := fold(flock.iter(), empty, (acc: Neighborhood, other: Boids) => {
+      if other.entity.id != boid.entity.id {
+        let dx := wrap(other.position.x - boid.position.x)
+        let dy := wrap(other.position.y - boid.position.y)
+        let d2 := dx * dx + dy * dy
+        if d2 <= seen_radius() {
+          let close := d2 <= crowded_radius()
+          Neighborhood {
+            count: acc.count + 1,
+            sum_x: acc.sum_x + dx,
+            sum_y: acc.sum_y + dy,
+            sum_vx: acc.sum_vx + other.velocity.x,
+            sum_vy: acc.sum_vy + other.velocity.y,
+            apart_x: if close { acc.apart_x - dx } else { acc.apart_x },
+            apart_y: if close { acc.apart_y - dy } else { acc.apart_y },
+          }
+        } else {
+          acc
+        }
+      } else {
+        acc
+      }
+    })
+    perform update(boid.entity, seen)
+  })
+}
+
+pub fn sense_boid(entity: Entity, position: Position, velocity: Velocity): Boids {
+  Boids { entity: entity, position: position, velocity: velocity }
+}

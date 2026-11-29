@@ -1,0 +1,317 @@
+import std::base
+import std::text_ops
+import std::list
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, first_word, words_list }
+import "../src/world.taut" {
+  World, Savepoint, world_with_pool, world_tagged, world_sharing, bind_type, bind_state, catalog, branch, version_of, meta, set_active, set_primary,
+  primary_namespace, savepoint, rollback, release_savepoint, claim_entity, adopt_numbering, load_type_key, load_state_key, stored_key, stored_state,
+  shares_numbering, state_types, next_stamp, cursor_of, Cursor
+}
+import "../src/version.taut" { Version, component_at, location, arch_count, cell_at }
+import "../src/txn.taut" { Transaction, TypedValue, begin, txn_spawn, txn_insert, txn_update, txn_despawn, cell_set, set_tick }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/query.taut" { Clause, Filter }
+import "../src/live.taut" { live_archetypes, active_live_archetypes, any_live_match, any_active_live_match, state_slots, world_state_keys, archetype_matches, filter_components, namespace_tick }
+import "../src/sync.taut" { SyncPoint, Taken, sync_point, sync_from_point, sync_from_primary, sync_from_cursor, sync_check, sync_take, sync_give, sync_drop }
+import "../src/share.taut" { chunk_stamp }
+import "../src/export.taut" { Saved, rev_export, states_in_order }
+import "../src/image.taut" { Binding, Image, bind_image, image_type, kept_type, may_write }
+import "../src/audit.taut" { audit_world }
+
+// What the engine's run rules, syncs, savepoints and image bindings call.
+
+effect failed(e: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {failed} { match r { Err(e) => perform failed(e), Ok(x) => x } }
+fn req<A>(o: Option(A)): A ! {failed} { match o { Some(x) => x, None => perform failed("missing value") } }
+
+fn number_key(): TypeKey { TypeKey { id: "number", version: 1 } }
+fn label_key(): TypeKey { TypeKey { id: "label", version: 1 } }
+// Types: 0 number (one word), 1 label (one word and a box).
+fn bound(w: &mut World): Unit ! {failed, div, overflow} {
+  let a := ok(bind_type(&mut w, number_key(), Layout { words: 1, boxed: false }))
+  let b := ok(bind_type(&mut w, label_key(), Layout { words: 1, boxed: true }))
+}
+fn num(x: u64): TypedValue ! {div} { TypedValue { ty: 0, value: value_of([x], Nil) } }
+fn lab(x: u64): TypedValue ! {div} { TypedValue { ty: 1, value: value_of([0], [x, x]) } }
+struct Tx { tx: Transaction }
+fn opened(w: &World, ns: u64): Tx ! {failed} { Tx { tx: req(begin(&w, ns)) } }
+fn landed(w: &mut World, t: &mut Tx): Bool ! {failed, div, overflow} { match ok(commit(&mut w, &mut t.tx)) { Published(_, _) => true, Conflict => false } }
+fn publish(w: &mut World, t: &mut Tx): Unit ! {failed, div, overflow} { if not(landed(&mut w, &mut t)) { perform failed("conflict") } }
+fn value(w: &World, ns: u64, id: u64): Text ! {failed, div, overflow} {
+  match component_at(&catalog(&w), &req(version_of(&w, ns)), id, 0) { Some(r) => Text::of_u64(first_word(&r.value)), None => "-" }
+}
+fn counter(w: &World, ns: u64): u64 ! {failed} { req(meta(&w, ns)).next_id }
+
+perform test("live archetypes, State slots and the tick are read from the current version", () => {
+  let result := handle {
+    var w := req(world_with_pool(3, 0))
+    bound(&mut w)
+    let world_cell := req(bind_state(&mut w, "", 0))
+    let system_cell := req(bind_state(&mut w, "movement", 1))
+    let empty := live_archetypes(&w, 0) == Ok(Nil) && state_slots(&w, 0) == Ok(Nil) && namespace_tick(&w, 0) == Ok(0)
+    var tx := opened(&w, 0)
+    let first := ok(txn_spawn(&mut w, &mut tx.tx))
+    let second := ok(txn_spawn(&mut w, &mut tx.tx))
+    ok(txn_insert(&catalog(&w), &mut tx.tx, first, num(1)))
+    ok(txn_insert(&catalog(&w), &mut tx.tx, second, num(2)))
+    ok(txn_insert(&catalog(&w), &mut tx.tx, second, lab(2)))
+    set_tick(&mut tx.tx, 5)
+    let c := ok(cell_set(&catalog(&w), &mut tx.tx, world_cell, num(9)))
+    publish(&mut w, &mut tx)
+    let seeded := live_archetypes(&w, 0) == Ok([[0], [0, 1]]) && state_slots(&w, 0) == Ok([world_cell]) &&
+      world_state_keys(&w, 0) == Ok([number_key()]) && namespace_tick(&w, 0) == Ok(5) && live_archetypes(&w, 1) == Ok(Nil)
+    // An archetype that loses its last row leaves; a second namespace joins
+    // the across view only while active.
+    ok(branch(&mut w, 1, 0))
+    var away := opened(&w, 1)
+    let third := ok(txn_spawn(&mut w, &mut away.tx))
+    ok(txn_insert(&catalog(&w), &mut away.tx, third, lab(3)))
+    let d := ok(cell_set(&catalog(&w), &mut away.tx, system_cell, lab(4)))
+    publish(&mut w, &mut away)
+    var next := opened(&w, 0)
+    ok(txn_despawn(&catalog(&w), &mut next.tx, first))
+    publish(&mut w, &mut next)
+    let here := live_archetypes(&w, 0) == Ok([[0, 1]]) && live_archetypes(&w, 1) == Ok([[0], [0, 1], [1]])
+    let idle := active_live_archetypes(&w) == Ok([[0, 1]])
+    let alone := Filter { clauses: [Required(0), Without(1)] }
+    let both := Filter { clauses: [Required(0), Required(1)] }
+    let in_place_idle := any_live_match(&w, 0, &[alone]) == Ok(false) && any_live_match(&w, 1, &[alone]) == Ok(true) &&
+      any_live_match(&w, 0, &[alone, both]) == Ok(true) && any_live_match(&w, 0, &Nil) == Ok(false) &&
+      any_active_live_match(&w, &[alone]) == Ok(false) && any_live_match(&w, 7, &[alone]) == Err("unknown namespace")
+    ok(set_active(&mut w, 1, true))
+    let across := active_live_archetypes(&w) == Ok([[0, 1], [0], [0, 1], [1]])
+    let in_place := in_place_idle && any_active_live_match(&w, &[alone]) == Ok(true) && any_active_live_match(&w, &[both]) == Ok(true)
+    let cells := state_slots(&w, 1) == Ok([world_cell, system_cell]) && world_state_keys(&w, 1) == Ok([number_key()]) &&
+      state_slots(&w, 2) == Ok(Nil) && namespace_tick(&w, 1) == Ok(5) && namespace_tick(&w, 2) == Ok(0)
+    let unknown := live_archetypes(&w, 7) == Err("unknown namespace") && namespace_tick(&w, 7) == Err("unknown namespace") && state_slots(&w, 7) == Err("unknown namespace")
+    let wanted := Filter { clauses: [Required(0), Optional(1), Without(1)] }
+    let filters := archetype_matches([0], &wanted) && not(archetype_matches([0, 1], &wanted)) && not(archetype_matches([1], &wanted)) &&
+      filter_components(&Filter { clauses: [Required(0), Optional(1), With(2), Has(3), Without(4), WithAny([5, 6])] }) == [0, 2, 4, 5, 6]
+    Ok(if not(empty) { "empty world" } else if not(seeded) { "after the first commit" } else if not(here) { "per namespace" } else if not(idle) { "idle namespace counted" } else if not(across) { "active namespaces" } else if not(cells) { "State slots" } else if not(unknown) { "unknown namespace" } else if not(filters) { "filters" } else if not(in_place) { "matches read in place" } else if audit_world(&w) != Nil { "audit" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})
+
+fn seed(w: &mut World, x: u64, rows: u64): Unit ! {failed, div, overflow} {
+  var tx := opened(&w, primary_namespace(&w))
+  var i: u64 := 0
+  while i < rows { let id := ok(txn_spawn(&mut w, &mut tx.tx)); ok(txn_insert(&catalog(&w), &mut tx.tx, id, num(x))); i := i + 1 }
+  set_tick(&mut tx.tx, 7)
+  publish(&mut w, &mut tx)
+}
+perform test("every target namespace syncs to the source primary, IDs continue past a reserved hole, and the namespaces diverge", () => {
+  let result := handle {
+    var source := req(world_tagged(1, 0, 1))
+    bound(&mut source)
+    var target := req(world_sharing(3, 0, &source, 2))
+    seed(&mut source, 5, 10)
+    seed(&mut target, 99, 3)
+    // Reserve outside a committed version, as an aborted spawn would.
+    let gap := ok(claim_entity(&mut source, 0))
+    ok(sync_from_primary(&mut target, &source))
+    let src := req(version_of(&source, 0))
+    let counters := counter(&target, 0) == 11 && counter(&target, 1) == 11 && counter(&target, 2) == 11
+    let imported := gap == 10 && counters && value(&target, 0, 0) == "5" && value(&target, 2, 9) == "5" && req(version_of(&target, 1)).tick == 7 &&
+      chunk_stamp(&req(version_of(&target, 2)), 1, 0, 0) == chunk_stamp(&src, 1, 0, 0) && location(&req(version_of(&target, 0)), 2) == location(&src, 2)
+    var own := opened(&target, 1)
+    ok(txn_update(&catalog(&target), &mut own.tx, 0, num(6)))
+    publish(&mut target, &mut own)
+    let apart := value(&target, 1, 0) == "6" && value(&target, 0, 0) == "5" && value(&target, 2, 0) == "5" && value(&source, 0, 0) == "5"
+    let fresh := ok(claim_entity(&mut target, 2)) == 11
+    // A point taken now and applied after the source moved on gives the
+    // version and counter of the moment it was taken.
+    let point := req(sync_point(&source))
+    seed(&mut source, 8, 2)
+    ok(sync_from_point(&mut target, &source, &point))
+    let late := counter(&target, 0) == 11 && value(&target, 0, 11) == "-" && value(&source, 0, 11) == "8"
+    // A cursor reaches only the current version.
+    let cur := req(cursor_of(&source, 0))
+    let now := sync_from_cursor(&mut target, &source, cur) == Ok(()) && value(&target, 1, 11) == "8"
+    let old := sync_from_cursor(&mut target, &source, Cursor { namespace: 0, number: cur.number - 1 }) == Err("retired revision")
+    Ok(if not(imported) { "imported" } else if not(apart) { "diverged" } else if not(fresh) { "fresh ID" } else if not(late) { "sync point" } else if not(now && old) { "cursor" } else if audit_world(&target) != Nil { "audit" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})
+perform test("a sync in three steps between two worlds of one Vec gives the target the source's primary", () => {
+  let result := handle {
+    var source := req(world_tagged(1, 0, 1))
+    bound(&mut source)
+    var target := req(world_sharing(2, 0, &source, 2))
+    seed(&mut source, 5, 10)
+    seed(&mut target, 99, 3)
+    var worlds: Vec(World) := Vec::new()
+    Vec::push(&mut worlds, source)
+    Vec::push(&mut worlds, target)
+    let checked := match #(Vec::get(&worlds, 1), Vec::get(&worlds, 0)) { #(Some(t), Some(s)) => sync_check(&t, &s), _ => Err("worlds") }
+    let point := match Vec::get(&worlds, 0) { Some(s) => req(sync_point(&s)), None => perform failed("source") }
+    let unused := match Vec::get(&worlds, 0) { Some(s) => ok(sync_take(&s, Some(point))), None => perform failed("source") }
+    let dropped := sync_drop(unused)
+    let taken := match Vec::get(&worlds, 0) { Some(s) => ok(sync_take(&s, Some(point))), None => perform failed("source") }
+    let given := match Vec::get_mut(&mut worlds, 1) { Some(t) => sync_give(&mut t, taken), None => Err("target") }
+    let same := match Vec::get(&worlds, 1) { Some(t) => value(&t, 0, 0) == "5" && value(&t, 1, 9) == "5" && counter(&t, 0) == 10 && counter(&t, 1) == 10, None => false }
+    // A taken point whose counter is below the version's rows is refused.
+    let bad := match Vec::get(&worlds, 0) { Some(s) => ok(sync_take(&s, Some(SyncPoint { version: req(version_of(&s, 0)), next_id: 2 }))), None => perform failed("source") }
+    let refused := match Vec::get_mut(&mut worlds, 1) { Some(t) => sync_give(&mut t, bad) == Err("sync point does not belong to the source revision"), None => false }
+    // A world of another numbering is refused before anything changes.
+    var stranger := req(world_tagged(1, 0, 3))
+    let x := ok(bind_type(&mut stranger, label_key(), Layout { words: 1, boxed: true }))
+    let y := ok(bind_type(&mut stranger, number_key(), Layout { words: 1, boxed: false }))
+    let numbering := match Vec::get(&worlds, 0) { Some(s) => sync_check(&stranger, &s) == Err("target world numbers its types or State keys differently from the source") && sync_from_primary(&mut stranger, &s) == Err("target world numbers its types or State keys differently from the source"), None => false }
+    Ok(if checked != Ok(()) { "check" } else if not(dropped && given == Ok(()) && same) { "given" } else if not(refused) { "bad point" } else if not(numbering) { "numbering" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})
+
+perform test("a savepoint undoes the commits, branches and primary switch of a failed run, in each of several worlds", () => {
+  let result := handle {
+    var w := req(world_with_pool(2, 0))
+    bound(&mut w)
+    var other := req(world_sharing(1, 0, &w, 1))
+    var tx := opened(&w, 0)
+    let first := ok(txn_spawn(&mut w, &mut tx.tx))
+    ok(txn_insert(&catalog(&w), &mut tx.tx, first, num(1)))
+    ok(txn_insert(&catalog(&w), &mut tx.tx, first, lab(1)))
+    publish(&mut w, &mut tx)
+    seed(&mut other, 4, 1)
+    let saved := savepoint(&w)
+    let saved_other := savepoint(&other)
+    var bystander := opened(&w, 0)
+    var one := opened(&w, 0)
+    let second := ok(txn_spawn(&mut w, &mut one.tx))
+    ok(txn_insert(&catalog(&w), &mut one.tx, second, num(2)))
+    ok(txn_update(&catalog(&w), &mut one.tx, first, num(10)))
+    publish(&mut w, &mut one)
+    ok(branch(&mut w, 1, 0))
+    ok(set_active(&mut w, 1, true))
+    ok(set_primary(&mut w, 1))
+    var two := opened(&w, 1)
+    ok(txn_update(&catalog(&w), &mut two.tx, first, lab(9)))
+    publish(&mut w, &mut two)
+    seed(&mut other, 6, 1)
+    let during := Text::join(" ", [value(&w, 0, first), value(&w, 1, first), value(&w, 0, second), Text::of_u64(counter(&w, 0)), value(&other, 0, 1)])
+    let sound_during := audit_world(&w) == Nil
+    ok(rollback(&mut w, &saved))
+    ok(rollback(&mut other, &saved_other))
+    let after := Text::join(" ", [value(&w, 0, first), value(&w, 1, first), value(&w, 0, second), Text::of_u64(counter(&w, 0)), value(&other, 0, 1)])
+    let places := primary_namespace(&w) == 0 && active_live_archetypes(&w) == Ok([[0, 1]])
+    // A transaction begun before the failed run conflicts; a new one reuses the ID.
+    set_tick(&mut bystander.tx, 4)
+    let stale := not(landed(&mut w, &mut bystander))
+    var retry := opened(&w, 0)
+    let again := ok(txn_spawn(&mut w, &mut retry.tx))
+    ok(txn_insert(&catalog(&w), &mut retry.tx, again, num(3)))
+    publish(&mut w, &mut retry)
+    let retried := again == second && value(&w, 0, again) == "3"
+    let released := release_savepoint(saved) && release_savepoint(saved_other)
+    // A savepoint of another pool size is refused.
+    var small := req(world_with_pool(1, 0))
+    let foreign := rollback(&mut small, &savepoint(&w)) == Err("savepoint belongs to a different namespace pool")
+    let text := Text::join(" | ", [during, after])
+    Ok(if text != "10 10 2 2 6 | 1 - - 1 -" { Text::join("", ["got ", text]) } else if not(places) { "places" } else if not(stale) { "stale" } else if not(retried) { "retry" } else if not(released && foreign && sound_during) { "release" } else if audit_world(&w) != Nil || audit_world(&other) != Nil { "audit" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})
+
+perform test("branch shares the version, bumps the target's epoch and keeps its active mark", () => {
+  let result := handle {
+    var w := req(world_with_pool(2, 0))
+    bound(&mut w)
+    seed(&mut w, 1, 3)
+    ok(set_active(&mut w, 1, true))
+    let before := req(meta(&w, 1))
+    ok(branch(&mut w, 1, 0))
+    let m := req(meta(&w, 1))
+    let same_version := m.active && m.epoch == before.epoch + 1 && m.floor == m.number && chunk_stamp(&req(version_of(&w, 1)), 1, 0, 0) == chunk_stamp(&req(version_of(&w, 0)), 1, 0, 0)
+    ok(set_primary(&mut w, 1))
+    let rejected := branch(&mut w, 1, 1) == Err("same namespace")
+    // Worlds that sync number their stamps in their own ranges.
+    let other := req(world_sharing(1, 0, &w, 5))
+    let ranges := U64::shr(next_stamp(&other), 48) == 5 && U64::shr(next_stamp(&w), 48) == 0 && (match world_sharing(1, 0, &w, 0) { None => true, Some(_) => false })
+    Ok(if not(same_version) { "shared" } else if primary_namespace(&w) != 1 || not(rejected) { "primary" } else if not(ranges) { "stamps" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})
+
+perform test("type numbering: stable keys, atomic binding, State slots, loading by key, kept types and adopted numbers", () => {
+  let result := handle {
+    var w := req(world_with_pool(1, 0))
+    let k := TypeKey { id: "example/type", version: 1 }
+    let next := TypeKey { id: "example/type", version: 2 }
+    let text := Layout { words: 1, boxed: true }
+    let flag := Layout { words: 1, boxed: false }
+    let old := ok(bind_image(&mut w, [Binding { key: k, layout: text }], Nil))
+    // A key bound to another layout refuses the whole image and numbers nothing.
+    let refused := match bind_image(&mut w, [Binding { key: next, layout: flag }, Binding { key: k, layout: flag }], Nil) { Err(e) => e == "a type key is bound to two layouts", Ok(_) => false }
+    let none := stored_key(&w, 1) == None
+    let new := ok(bind_image(&mut w, [Binding { key: next, layout: flag }, Binding { key: k, layout: text }], Nil))
+    let stable := image_type(&old, 0) == Some(0) && image_type(&new, 1) == Some(0) && image_type(&new, 0) == Some(1)
+    // State: one slot per (owner, type); WorldState is the empty owner.
+    let a := req(bind_state(&mut w, "a", 0))
+    let b := req(bind_state(&mut w, "b", 0))
+    let ws := req(bind_state(&mut w, "", 0))
+    let slots := a != b && b != ws && a != ws && bind_state(&mut w, "a", 0) == Some(a) && bind_state(&mut w, "", 0) == Some(ws) &&
+      match stored_state(&w, b) { Some(s) => s.fst == "b" && s.snd == k, None => false } && bind_state(&mut w, "a", 9) == None
+    // Loading persisted keys uses the receiving world's numbering.
+    var dst := req(world_with_pool(1, 0))
+    let d := ok(bind_image(&mut dst, [Binding { key: next, layout: flag }, Binding { key: k, layout: text }], Nil))
+    let first := bind_state(&mut dst, "", 0)
+    let loaded := load_type_key(&dst, k) == Some(1) && load_state_key(&mut dst, "b", k) == Some(1) && load_state_key(&mut dst, "b", TypeKey { id: "example/type", version: 3 }) == None
+    // A kept type: numbered and stored, readable, not writable by content.
+    let gone := TypeKey { id: "old/name", version: 1 }
+    let now := TypeKey { id: "new/name", version: 1 }
+    let g := ok(bind_image(&mut w, [Binding { key: gone, layout: text }], Nil))
+    let gn := req(image_type(&g, 0))
+    var tx := opened(&w, 0)
+    let id := ok(txn_spawn(&mut w, &mut tx.tx))
+    ok(txn_insert(&catalog(&w), &mut tx.tx, id, TypedValue { ty: gn, value: value_of([0], [1, 2]) }))
+    publish(&mut w, &mut tx)
+    let m := ok(bind_image(&mut w, [Binding { key: now, layout: text }], [Binding { key: gone, layout: text }]))
+    let kept := kept_type(&m, 0) == Some(gn) && not(may_write(&m, gn)) && may_write(&m, req(image_type(&m, 0))) && may_write(&g, gn)
+    let dumped := match rev_export(&catalog(&w), &req(version_of(&w, 0)), enc) { Ok(xs) => saves_key(xs, gone), Err(_) => false }
+    // A kept type is checked against the layout the world knows.
+    let fresh := TypeKey { id: "fresh", version: 1 }
+    let shape := match bind_image(&mut w, [Binding { key: fresh, layout: flag }], [Binding { key: gone, layout: flag }]) { Err(_) => true, Ok(_) => false }
+    let atomic := load_type_key(&w, fresh) == None
+    // Adopting numbers issued since two worlds agreed; refused once they differ.
+    var twin := req(world_sharing(1, 0, &dst, 1))
+    let late := ok(bind_type(&mut dst, TypeKey { id: "late", version: 1 }, flag))
+    let behind := not(shares_numbering(&twin, &dst))
+    ok(adopt_numbering(&mut twin, &dst))
+    let caught := shares_numbering(&twin, &dst) && load_type_key(&twin, TypeKey { id: "late", version: 1 }) == Some(late)
+    let mine := ok(bind_type(&mut twin, TypeKey { id: "mine", version: 1 }, flag))
+    let theirs := ok(bind_type(&mut dst, TypeKey { id: "theirs", version: 1 }, flag))
+    let split := adopt_numbering(&mut twin, &dst) == Err("target world numbers its types or State keys differently from the source")
+    Ok(if not(refused && none) { "atomic" } else if not(stable) { "stable" } else if not(slots) { "slots" } else if not(loaded) { "loaded" } else if not(kept) { "kept" } else if not(dumped) { "dumped" } else if not(shape && atomic) { "kept shape" } else if not(behind && caught && split) { "adopt" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})
+fn enc(ty: u64, v: &Value): Result(u64, Text) ! {div, overflow} { Ok(first_word(&v)) }
+fn saves_key(xs: List(Saved(u64)), k: TypeKey): Bool { match xs { Nil => false, Cons(s, rest) => (match s { SavedComponent(key, _, _) => key == k, _ => false }) || saves_key(rest, k) } }
+fn cell_word(v: &Version, slot: u64): u64 ! {div, overflow} { match cell_at(&v, slot) { Some(c) => match c.value { Some(x) => first_word(&x), None => 0 }, None => 0 } }
+fn cell_version(v: &Version, slot: u64): u64 { match cell_at(&v, slot) { Some(c) => c.version, None => 0 } }
+perform test("a State value replaced in a later version leaves the earlier version's cell, and cells keep their first-set order", () => {
+  let result := handle {
+    var w := req(world_with_pool(1, 0))
+    bound(&mut w)
+    let s0 := req(bind_state(&mut w, "a", 0))
+    let s1 := req(bind_state(&mut w, "b", 0))
+    let s2 := req(bind_state(&mut w, "c", 0))
+    // Slot 2 first, then slot 0, in one commit.
+    var t := opened(&w, 0)
+    let a := ok(cell_set(&catalog(&w), &mut t.tx, 2, num(7)))
+    let b := ok(cell_set(&catalog(&w), &mut t.tx, 0, num(7)))
+    publish(&mut w, &mut t)
+    let first := req(version_of(&w, 0))
+    let one := states_in_order(&first) == [2, 0]
+    // Setting slot 1 and replacing slot 2 keeps the order.
+    var u := opened(&w, 0)
+    let c := ok(cell_set(&catalog(&w), &mut u.tx, 1, num(9)))
+    let d := ok(cell_set(&catalog(&w), &mut u.tx, 2, num(9)))
+    publish(&mut w, &mut u)
+    let next := req(version_of(&w, 0))
+    let two := states_in_order(&next) == [2, 0, 1] && states_in_order(&first) == [2, 0]
+    let kept := cell_word(&first, 2) == 7 && cell_word(&next, 2) == 9 && cell_version(&first, 2) == 1 && cell_version(&next, 2) == 2
+    Ok(if not(one && two) { "order" } else if not(kept) { "versions" } else { "" })
+  } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+})

@@ -1,0 +1,164 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// One execution of a system for several namespaces (namespaces.md
+// 「namespace 間での実行の共有」). Run from thirsty/ with read access to
+// fixtures/ and permission to invoke the compiler. fixtures/sharing: main
+// has sharing::a (primary) and sharing::b, branched from it and made active
+// here. In each tick, in this order: `count` counts Ticks, `age` grows every
+// Age, `step` moves every mover by its Vel, `whoami` keeps its namespace's
+// slot, `census` counts the movers of both namespaces, `sleepy` waits two
+// ticks, `bomb` overflows at Ticks 6, and `nudge`, in sharing::b only, grows
+// every Vel. fixtures/lanes is cases/namespaces.taut's.
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/stores/worlds.taut" { same_column_of }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/sharing.taut" { ShareRule, Unshared }
+import "../src/placement.taut" { BoundType }
+import "harness.taut" { branched, dump_of, heap_check, started, step, stepped, with_active }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot_of(root: Text, share: Bool): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read(concat(root, "/Thirsty.eure"))))
+    var e := result(started(project, result(compile_content_cached(root, project.packages))))
+    e.share := share
+    e
+  } with { stop(message) => perform scenario_failed(message) }
+}
+// sharing::b as a snapshot of sharing::a, active.
+fn both(share: Bool): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  let e := boot_of("fixtures/sharing", share)
+  result(with_active(result(branched(e, "main", "sharing::b", "sharing::a")), "main", "sharing::b", true))
+}
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn world_type(xs: &List(BoundType), id: Text): u64 ! {scenario_failed} {
+  match xs { Nil => perform scenario_failed(concat("unbound component ", id)), Cons(t, rest) => if t.id == id { t.world } else { world_type(rest, id) } }
+}
+// Whether sharing::a and sharing::b hold component `id` as the same blocks.
+fn shared_column(e: &Engine, id: Text): Bool ! {scenario_failed, div, overflow} {
+  let ty := world_type(&e.generation.types, id)
+  match Vec::get(&e.worlds, 0) { Some(r) => same_column_of(&e.heap, &r.named, 0, 1, ty), None => false }
+}
+fn shares(xs: &List(ShareRule), name: Text): Bool { match xs { Nil => false, Cons(r, rest) => r.name == name || shares(rest, name) } }
+fn why(xs: &List(Unshared), name: Text): Text { match xs { Nil => "", Cons(r, rest) => if r.name == name { r.why } else { why(rest, name) } } }
+
+fn dump(e: &Engine): Text ! {div, overflow} { match dump_of(&e) { Ok(t) => t, Err(m) => concat("the dump failed: ", m) } }
+
+// Steps `on` and `off` together `n` times; the number of steps whose
+// outcome or dump differ.
+fn differing(on: Engine, off: Engine, n: i64): i64 ! {div, overflow, scenario_failed} {
+  if n <= 0 { 0 } else {
+    let a := result(stepped(on))
+    let b := result(stepped(off))
+    (if dump(&a) == dump(&b) { 0 } else { 1 }) + differing(a, b, n - 1)
+  }
+}
+
+fn sharing_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("sharing.taut::two namespaces of the same version run a system once and hold what it wrote as the same blocks", () => {
+  handle {
+    let start := both(true)
+    expect(shared_column(&start, "sharing::pos") && shared_column(&start, "sharing::vel"), "the branch shares every column")
+    let one := steps(start, 1)
+    // count, age, step and bomb ran in sharing::a only; sharing::b took them.
+    expect(one.taken == 4, concat("four executions taken, not ", Text::of_u64(one.taken)))
+    expect(shared_column(&one, "sharing::pos") && shared_column(&one, "sharing::age"), "Pos and Age are still the same blocks")
+    expect(not(shared_column(&one, "sharing::vel")), "nudge made sharing::b's Vel its own")
+    expect(match heap_check(&one) { Ok(_) => true, Err(_) => false }, match heap_check(&one) { Ok(_) => "", Err(m) => m })
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn sharing_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("sharing.taut::a system that reads a column one namespace changed runs in each; one that reads only the same versions still runs once", () => {
+  handle {
+    let one := steps(both(true), 1)
+    let two := steps(one, 1)
+    // count, age and bomb are taken again; step reads Vel, which differs.
+    expect(two.taken == 7, concat("seven executions taken, not ", Text::of_u64(two.taken)))
+    expect(shared_column(&two, "sharing::age"), "Age is still the same blocks")
+    expect(not(shared_column(&two, "sharing::pos")), "step wrote Pos in each namespace")
+    expect(match heap_check(&two) { Ok(_) => true, Err(_) => false }, match heap_check(&two) { Ok(_) => "", Err(m) => m })
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn sharing_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("sharing.taut::a system with query_across, one that reads entity.namespace and one that waits do not share", () => {
+  handle {
+    let e := both(true)
+    let rules := e.sharing.rules
+    let refused := e.sharing.refused
+    expect(shares(&rules, "sharing.systems::count") && shares(&rules, "sharing.systems::step") && shares(&rules, "sharing.systems::nudge"), "count, step and nudge may share")
+    expect(why(&refused, "sharing.systems::census") == "performs query_across", why(&refused, "sharing.systems::census"))
+    expect(why(&refused, "sharing.systems::whoami") == "reads the slot of a namespace", why(&refused, "sharing.systems::whoami"))
+    // The design shares a system that waits up to its wait; this engine does
+    // not share it at all (the continuation would hold sharing::a's entities).
+    expect(why(&refused, "sharing.systems::sleepy") == "performs wait", why(&refused, "sharing.systems::sleepy"))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn sharing_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("sharing.taut::a failing step with sharing ends and rolls back as it does without", () => {
+  handle {
+    var on := steps(both(true), 5)
+    var off := steps(both(false), 5)
+    let before := dump(&on)
+    expect(before == dump(&off), "the same five ticks")
+    // bomb overflows in sharing::a at the sixth tick: the step fails and
+    // what it did in both namespaces is taken back.
+    let a := step(&mut on)
+    let b := step(&mut off)
+    expect(a == b && a != Ok(()), "the same failure")
+    expect(dump(&on) == before && dump(&off) == before, "both engines are as before the step")
+    expect(match on.done { Nil => true, _ => false } && match heap_check(&on) { Ok(_) => true, Err(_) => false }, "nothing kept for sharing, the heap checks")
+    expect(step(&mut on) == step(&mut off), "the next step fails the same way")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn sharing_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("sharing.taut::sharing off gives the same dump at every tick", () => {
+  handle {
+    expect(differing(both(true), both(false), 5) == 0, "fixtures/sharing differs")
+    // fixtures/lanes: lanes::b is branched and made active by content at tick 5.
+    expect(differing(boot_of("fixtures/lanes", true), boot_of("fixtures/lanes", false), 12) == 0, "fixtures/lanes differs")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn sharing_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  sharing_test_1()
+  sharing_test_2()
+  sharing_test_3()
+  sharing_test_4()
+  sharing_test_5()
+}

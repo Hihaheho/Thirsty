@@ -1,0 +1,97 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Same-world triggers (declarations.md 「trigger」). Run from thirsty/ with
+// read access to fixtures/ and permission to invoke the compiler.
+// fixtures/events: every trigger appends its digit to the WorldState Log;
+// fixtures/events/events/systems/src/events.taut says what each tick does.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/events/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/events", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `field` of WorldState `ty` in main's primary; -1 if unset.
+fn state(e: &Engine, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, field)
+    Nil => -1
+  }
+}
+
+fn log(e: &Engine): i64 ! {scenario_failed, div, overflow} { state(e, "Log", "digits") }
+
+fn has_component(cs: List(ObservedComponent), id: Text): Bool {
+  match cs { Nil => false, Cons(c, rest) => c.name == id || has_component(rest, id) }
+}
+
+// Whether some thing has component `id`.
+fn thing_has(e: &Engine, id: Text): Bool ! {scenario_failed, div, overflow} {
+  List::any((x: &ObservedEntity) => has_component(x.components, id), &find(observe_world_of(e, "main"), "main::main").entities)
+}
+
+fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
+
+fn events_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("events.taut::same-world triggers fire at judgement points, consume their material and chain depth first", () => {
+  handle {
+    let t0 := step(boot())
+    // on_a at first's end; on_ab and on_together once, at second's end; the
+    // B third adds does not fire on_ab again.
+    expect(log(&t0) == 123, "tick 0 log")
+    expect(t0.diagnostics == Nil, Text::join(" | ", t0.diagnostics))
+    let t1 := step(t0)
+    // A → B, C; B → D: A, B, D, C.
+    expect(log(&t1) == 1234567, "tick 1 log")
+    expect(thing_has(&t1, "events::q") && thing_has(&t1, "events::r"), "the chain's inserts are in first's commit")
+    let t3 := step(step(t1))
+    expect(log(&t3) == 1234567, "tick 3 log")
+    expect(state(&t3, "Marker", "n") == -1, "a chain over budget drops the firing execution's changes")
+    expect(match t3.diagnostics { Cons(d, Nil) => Text::starts_with(d, "trigger chain of events.systems::first exceeded its budget"), _ => false }, Text::join(" | ", t3.diagnostics))
+    let t4 := step(t3)
+    expect(log(&t4) == 123456798, "tick 4 log")
+    expect(not(thing_has(&t4, "events::a")), "A was removed")
+    let t6 := step(step(t4))
+    // Tick 5 adds A to thing 2 (on_a); tick 6 adds B: the A of tick 5 was
+    // dropped at that tick's end, so on_ab does not fire.
+    expect(log(&t6) == 1234567981, "tick 6 log")
+    expect(t6.diagnostics == Nil, Text::join(" | ", t6.diagnostics))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn events_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  events_test_1()
+}

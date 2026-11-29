@@ -1,0 +1,67 @@
+import std::base
+import "chunk.taut" { Chunk }
+import "nodes.taut" { at, size, no_nodes }
+
+// The pages of one archetype: a two-level table (leaves of `fan()` pages),
+// so a commit copies one leaf of references and the short top level, not a
+// table as long as the archetype (parallel.md §3, step 4).
+// The chunks of a page: one per column, then the ID chunk.
+pub(open) struct Page { cols: &rc Vec(Chunk) }
+pub(open) struct Leaf { pages: &rc Vec(Page) }
+pub(open) struct Pages { count: u64, leaves: &rc Vec(Leaf) }
+
+// 32 = 2^5: the page number splits by shifts.
+pub fn fan(): u64 { 32 }
+pub fn no_pages(): Pages { Pages { count: 0, leaves: no_nodes() } }
+pub fn page_count(ps: &Pages): u64 { ps.count }
+pub fn leaf_count(ps: &Pages): u64 ! {overflow} { size(&ps.leaves) }
+pub fn page_at(ps: &Pages, i: u64): Option(Page) ! {div, overflow} {
+  if i >= ps.count { None } else {
+    match at(&ps.leaves, U64::shr(i, 5)) { None => None, Some(l) => at(&l.pages, U64::and(i, 31)) }
+  }
+}
+pub fn column_at(p: &Page, c: u64): Option(Chunk) { at(&p.cols, c) }
+pub fn column_count(p: &Page): u64 ! {overflow} { size(&p.cols) }
+
+fn change_in(xs: List(u64 × Page), i: u64): Option(Page) {
+  match xs { Nil => None, Cons(x, rest) => if x.fst == i { Some(x.snd) } else if x.fst > i { None } else { change_in(rest, i) } }
+}
+fn drop_before(xs: List(u64 × Page), i: u64): List(u64 × Page) {
+  match xs { Nil => Nil, Cons(x, rest) => if x.fst < i { drop_before(rest, i) } else { xs } }
+}
+// `ps` with the pages of `changes` (ascending page numbers, each once; a
+// number at or past the end appends, and the numbers past the end must
+// follow on) put in. Leaves without a change are shared with `ps`.
+pub fn with_pages(ps: &Pages, changes: List(u64 × Page)): Pages ! {div, overflow} {
+  var count := ps.count
+  var rest := changes
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { if x.fst + 1 > count { count := x.fst + 1 }; rest := tail } } }
+  let leaves_needed := U64::shr(count + 31, 5)
+  var leaves: Vec(Leaf) := Vec::new()
+  var todo := changes
+  var li: u64 := 0
+  while li < leaves_needed {
+    let start := li * fan()
+    todo := drop_before(todo, start)
+    let touched := match todo { Cons(x, _) => x.fst < start + fan(), Nil => false }
+    let old := at(&ps.leaves, li)
+    if not(touched) {
+      match old { Some(l) => Vec::push(&mut leaves, l), None => {} }
+    } else {
+      var pages: Vec(Page) := Vec::new()
+      var k: u64 := 0
+      let end := if count - start < fan() { count - start } else { fan() }
+      while k < end {
+        match change_in(todo, start + k) {
+          Some(p) => Vec::push(&mut pages, p)
+          None => match old { Some(l) => match at(&l.pages, k) { Some(p) => Vec::push(&mut pages, p), None => {} }, None => {} }
+        }
+        k := k + 1
+      }
+      Vec::push(&mut leaves, Leaf { pages: &rc pages })
+    }
+    li := li + 1
+  }
+  Pages { count: count, leaves: &rc leaves }
+}

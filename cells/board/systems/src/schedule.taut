@@ -1,0 +1,16 @@
+// new_board runs in Reset, the first phase, so sand and water never see a
+// half-replaced board: the index takes the whole swap at the end of the run.
+
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: Nil,
+    systems: [
+      SystemPlacement {
+        phase: phase("world.systems::primary::Reset"),
+        body: system("board.systems::new_board"),
+      }
+    ],
+  }
+}

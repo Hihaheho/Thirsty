@@ -1,0 +1,44 @@
+pub struct Bird { id: i64, x: i64, y: i64, vx: i64, vy: i64 }
+pub struct Neighborhood {
+  count: i64,
+  sum_x: i64,
+  sum_y: i64,
+  sum_vx: i64,
+  sum_vy: i64,
+  apart_x: i64,
+  apart_y: i64
+}
+
+fn wrap(v: i64): i64 ! {div, overflow, divzero} { mod(v + 2000, 4000) - 2000 }
+
+pub fn sense(birds: List(Bird), boid: Bird): Neighborhood ! {div, overflow, divzero} {
+  let empty := Neighborhood {
+    count: 0,
+    sum_x: 0,
+    sum_y: 0,
+    sum_vx: 0,
+    sum_vy: 0,
+    apart_x: 0,
+    apart_y: 0
+  }
+  fold(birds, empty, (acc: Neighborhood, other: Bird) => {
+    if other.id == boid.id { acc } else {
+      let dx := wrap(other.x - boid.x)
+      let dy := wrap(other.y - boid.y)
+      let d2 := dx * dx + dy * dy
+      if d2 <= 360000 {
+        Neighborhood {
+          count: acc.count + 1, sum_x: acc.sum_x + dx, sum_y: acc.sum_y + dy,
+          sum_vx: acc.sum_vx + other.vx, sum_vy: acc.sum_vy + other.vy,
+          apart_x: if d2 <= 22500 { acc.apart_x - dx } else { acc.apart_x },
+          apart_y: if d2 <= 22500 { acc.apart_y - dy } else { acc.apart_y }
+        }
+      } else { acc }
+    }
+  })
+}
+pub fn sample(): Neighborhood ! {div, overflow, divzero} {
+  let origin := Bird { id: 0, x: -1995, y: 0, vx: 0, vy: 0 }
+  sense([origin, Bird { id: 1, x: 1990, y: 3, vx: 7, vy: -3 }], origin)
+}
+let neighborhood := sample()

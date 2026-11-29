@@ -1,0 +1,63 @@
+import "../src/pages.taut" { heap, owner, Owner }
+import "../src/pool.taut" { take, give, live, release_pool, store_pool, fiber_pool }
+
+perform test("store size classes and fiber page lifetime", () => {
+  let ok := handle {
+    var h := heap(true)
+    var s := store_pool()
+    var f := fiber_pool(42)
+    let a := take(&mut h, &mut s, 8)
+    let b := take(&mut h, &mut f, 8)
+    let back := give(&mut h, &mut s, a, 8)
+    let again := take(&mut h, &mut s, 8)
+    release_pool(&mut h, &mut f)
+    back && again == a && live(&s) == 1 && match owner(&h, b) { Some(FreePage) => true, _ => false }
+  } with { overflow() => false }
+  expect(ok, "reuse and whole-fiber release")
+})
+
+perform test("giving back a large object releases its whole span", () => {
+  let ok := handle {
+    var h := heap(true)
+    var s := store_pool()
+    let big := take(&mut h, &mut s, 5000)
+    let freed := give(&mut h, &mut s, big, 5000)
+    let vacant := match owner(&h, big + 4096) { Some(FreePage) => true, _ => false }
+    var f := fiber_pool(9)
+    let reused := take(&mut h, &mut f, 5000)
+    release_pool(&mut h, &mut s)
+    let kept := match owner(&h, reused) { Some(FiberPage(9)) => true, _ => false }
+    freed && vacant && reused == big && kept
+  } with { overflow() => false }
+  expect(ok, "another region can take the contiguous span")
+})
+
+perform test("each size has a class of its own, below and above the small sizes, and a size never taken is not given back", () => {
+  let ok := handle {
+    var h := heap(true)
+    var s := store_pool()
+    var good := true
+    var sizes: List(u64) := [1, 3, 255, 256, 257, 4096]
+    while good && sizes != Nil {
+      match sizes {
+        Nil => {}
+        Cons(n, rest) => {
+          sizes := rest
+          let a := take(&mut h, &mut s, n)
+          let b := take(&mut h, &mut s, n)
+          let before := live(&s)
+          // Last given back, first taken again; another size does not take it.
+          let gave := give(&mut h, &mut s, a, n) && give(&mut h, &mut s, b, n)
+          let other := take(&mut h, &mut s, n + 1)
+          let first := take(&mut h, &mut s, n)
+          let second := take(&mut h, &mut s, n)
+          let third := take(&mut h, &mut s, n)
+          good := gave && a != b && first == b && second == a && third != a && third != b && other != a && other != b && live(&s) == before + 2
+        }
+      }
+    }
+    var fresh := store_pool()
+    good && not(give(&mut h, &mut fresh, 8192, 7)) && not(give(&mut h, &mut fresh, 8192, 300))
+  } with { overflow() => false }
+  expect(ok, "a class per size")
+})

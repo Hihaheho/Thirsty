@@ -1,0 +1,11 @@
+// Fixture for cases/placing.taut: `^world(W)` naming a world no tote
+// registers is a registration error.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: ghosts.systems::primary::Go
+
+@ content
+mods = ["ghosts"]

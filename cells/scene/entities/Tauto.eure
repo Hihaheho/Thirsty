@@ -1,0 +1,16 @@
+package {
+  name = "scene-entities"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../totes/api" }
+  world { path = "../../world/components" }
+  stone { path = "../../stone/components" }
+  water { path = "../../water/components" }
+  wood { path = "../../wood/components" }
+  health { path = "../../health/components" }
+  fire { path = "../../fire/components" }
+}

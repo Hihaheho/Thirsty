@@ -1,0 +1,100 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// One entity read with `get` (declarations.md 「一つの entity を引く」). Run
+// from thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler. fixtures/get/get/systems/src/get.taut says what probe reads;
+// fixtures/peek has a system whose row has `get` and no query.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(dir: Text): Result(Engine, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read(concat(dir, "/Thirsty.eure"))))
+    started(project, result(compile_content_cached(dir, project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `field` of the WorldState Seen in main.
+fn seen(e: &Engine, field: Text): i64 ! {scenario_failed, div, overflow} {
+  let ns := find(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == "Seen", &ns.states) {
+    Cons(p, _) => int_field(p.value.fields, field)
+    Nil => perform scenario_failed("probe kept no Seen")
+  }
+}
+
+fn shown(n: i64): Text { Text::of_i64(n) }
+
+fn get_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("get.taut::get returns the row of one entity, None for an absent Option field and the borrow of a present one, and refuses a missing entity or component", () => {
+  handle {
+    let t0 := result(stepped(result(boot("fixtures/get"))))
+    expect(t0.diagnostics == Nil, Text::join(" | ", t0.diagnostics))
+    expect(seen(&t0, "spot") == 1, concat("the row of a: ", shown(seen(&t0, "spot"))))
+    expect(seen(&t0, "absent") == 1, "b has no Name: the Option field is None, not a failure")
+    expect(seen(&t0, "valued") == 1, concat("a's Name through an Option(Name) field: ", shown(seen(&t0, "valued"))))
+    expect(seen(&t0, "present") == 1, concat("a's Name through an Option(&Name) field: ", shown(seen(&t0, "present"))))
+    expect(seen(&t0, "listed") == 99, concat("query rows with Option(&Name): 101 for a, -1 for b and c: ", shown(seen(&t0, "listed"))))
+    expect(seen(&t0, "missing") == -200, concat("b lacks the required Name: component_not_found, got ", shown(seen(&t0, "missing"))))
+    expect(seen(&t0, "gone") == -100, concat("no entity has id 999: entity_not_found, got ", shown(seen(&t0, "gone"))))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn get_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("get.taut::a row with entity: Entity and a filter field, and the run's own earlier update", () => {
+  handle {
+    let t0 := result(stepped(result(boot("fixtures/get"))))
+    expect(seen(&t0, "lit") == 30, concat("c through With(Lit), its entity field is c: ", shown(seen(&t0, "lit"))))
+    expect(seen(&t0, "unlit_a") == -200, concat("a has no Lit: a failed With is component_not_found, got ", shown(seen(&t0, "unlit_a"))))
+    expect(seen(&t0, "unlit_c") == -200, concat("c has Lit: a failed Without is component_not_found, got ", shown(seen(&t0, "unlit_c"))))
+    expect(seen(&t0, "own") == 7, concat("after its update of a, the run reads x 7: ", shown(seen(&t0, "own"))))
+    expect(seen(&t0, "generic") == 11, concat("a generic function reads two row types: ", shown(seen(&t0, "generic"))))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn get_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("get.taut::a system whose row has get and no query is rejected at install as one with no query", () => {
+  handle {
+    let refused := match boot("fixtures/peek") { Ok(_) => "installed", Err(m) => m }
+    expect(refused ==
+      "system peek.systems::peek has no query and no world_state_get in its effect row, so the engine cannot tell where it starts; add the query it works on to the row (^query(Q) if the body does not perform it), or write @system!(\"peek, always\")",
+      refused)
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn get_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  get_test_1()
+  get_test_2()
+  get_test_3()
+}

@@ -1,0 +1,268 @@
+// For the tests of the host (host.taut, parked.taut, raise.taut, save.taut,
+// host_call.taut): a registration driven to its next stop in one call, with
+// the values of the stop read out, so that a test can match on them.
+//
+// The host itself keeps a machine live between its operations (src/host.taut
+// 「Driving」). Here every operation the code performs parks the run as a
+// ticket: `drive_registered` starts a registration, `drive_resume` answers a
+// ticket, `wake_ticket` continues one with the wake value it holds, and each
+// gives the next `Stop`. The run area is the caller's heap; what a call
+// builds in it is given back before it returns.
+import std::base
+import std::list
+import nir::model { NTy, NWidth, NQuant }
+import "../src/pages.taut" { Heap, mark, rewind }
+import "../src/pool.taut" { Pool }
+import "../src/types.taut" { Types }
+import "../src/layout.taut" { type_name }
+import "../src/inspect.taut" { display }
+import "../src/view.taut" { Handle, as_bool, as_i64, as_text, as_type, ctor_name }
+import "../src/build.taut" { Part, bool_value, construct, int_value, text_value, unit_value }
+import "../src/host.taut" {
+  Ask, HostAsk, Host, Run, Step, Ticket, active_generation, close_run, generation_image, park_run, prepare_wake_value, reopen_run,
+  resume_run, run_ask, run_generation, run_raise, run_step, start_entry, ticket_with_wake_value, wake_run,
+}
+import "../src/parked.taut" { Parked, ParkedSet, park_value_in }
+import "../src/save.taut" { Restart, save_world_run }
+
+// A value as a test writes and reads it. `VData(type, constructor, text)`:
+// a constructed value, with its text (inspect.taut `display`); to give one,
+// only the type and a constructor without fields are needed. `VType`: a type
+// reference, by the name of the type.
+pub(open) enum Val { VInt(i64), VBool(Bool), VText(Text), VUnit, VType(Text), VData(Text, Text, Text) }
+
+pub(open) enum Stop {
+  Finished(Val), Waiting(i64, Ticket), NeedHost(Text, List(Val), Ticket), Failed(Text), HostTrap(Text), Exhausted
+}
+
+pub fn shown(v: &Val): Text {
+  match v {
+    VInt(n) => Text::of_i64(n)
+    VBool(b) => if b { "true" } else { "false" }
+    VText(t) => t
+    VUnit => "()"
+    VType(t) => t
+    VData(_, _, text) => text
+  }
+}
+
+fn owner(ty: NTy): Text {
+  match ty { NData(name, _) => name, NOption(_) => "Option", NResult(_, _) => "Result", _ => "" }
+}
+
+// The value at `x`, read where it lies.
+pub fn read_val(h: &Heap, ts: &Types, x: Handle): Result(Val, Text) ! {div, overflow} {
+  match x.ty {
+    NUnit => Ok(VUnit)
+    NInt(_) => match as_i64(&h, x) { Ok(n) => Ok(VInt(n)), Err(e) => Err(e) }
+    NBool => match as_bool(&h, x) { Ok(b) => Ok(VBool(b)), Err(e) => Err(e) }
+    NText => match as_text(&h, x) { Ok(t) => Ok(VText(t)), Err(e) => Err(e) }
+    NStd("$type", Nil) => match as_type(&h, &ts, x) { Ok(t) => Ok(VType(type_name(t))), Err(e) => Err(e) }
+    ty => match #(ctor_name(&h, &ts, x), display(&h.mem, &ts, ty, x.addr)) {
+      #(Ok(ctor), Some(text)) => Ok(VData(owner(ty), ctor, text))
+      #(Err(e), _) => Err(e)
+      #(_, None) => Err("a value that cannot be shown")
+    }
+  }
+}
+fn read_vals(h: &Heap, ts: &Types, xs: List(Handle)): Result(List(Val), Text) ! {div, overflow} {
+  match xs {
+    Nil => Ok(Nil)
+    Cons(x, rest) => match #(read_val(&h, &ts, x), read_vals(&h, &ts, rest)) {
+      #(Ok(v), Ok(more)) => Ok(Cons(v, more))
+      #(Err(e), _) | #(_, Err(e)) => Err(e)
+    }
+  }
+}
+
+// `v` built in the run area: an integer as an i64, a constructed value as
+// the constructor without fields of the type of that name in `ts`.
+pub fn make_val(h: &mut Heap, ts: &Types, v: Val): Result(Handle, Text) ! {div, overflow, divzero} {
+  match v {
+    VInt(n) => Ok(int_value(&mut h, n))
+    VBool(b) => Ok(bool_value(&mut h, b))
+    VText(t) => Ok(text_value(&mut h, t))
+    VUnit => Ok(unit_value())
+    VType(_) => Err("a test does not give a type reference")
+    VData(name, ctor, _) => construct(&mut h, &ts, NData(name, Nil), ctor, Nil)
+  }
+}
+fn make_vals(h: &mut Heap, ts: &Types, vs: List(Val)): Result(List(Handle), Text) ! {div, overflow, divzero} {
+  match vs {
+    Nil => Ok(Nil)
+    Cons(v, rest) => match make_val(&mut h, &ts, v) {
+      Err(e) => Err(e)
+      Ok(x) => match make_vals(&mut h, &ts, rest) { Ok(more) => Ok(Cons(x, more)), Err(e) => Err(e) }
+    }
+  }
+}
+
+fn is_wait(name: Text): Bool { name == "wait" || name == "api::src::world::wait" }
+
+// The run to its next stop. An operation parks it as a ticket; then, or when
+// it has ended, the run is closed.
+fn stopped(h: &mut Heap, store: &mut Pool, host: &mut Host, run: Run): Stop ! {div, overflow, divzero} {
+  var r := run
+  let out := match run_step(&mut h, &host, &mut r) {
+    RunFailed(e) => Failed(e)
+    RunTrapped(e) => HostTrap(e)
+    RunExhausted => Exhausted
+    RunValue(x) => match generation_image(&host, run_generation(&r)) {
+      None => Failed("missing continuation code")
+      Some(img) => match read_val(&h, &img.types, x) { Ok(v) => Finished(v), Err(_) => Failed("return value") }
+    }
+    RunAsked(_) => {
+      // What is asked, read out before the run is parked: the name, the
+      // values (the captures of a host function first), and whether the
+      // operation has no continuation.
+      let asked: Result(Text × List(Val) × Bool, Text) := match #(run_ask(&h, &host, &r), generation_image(&host, run_generation(&r))) {
+        #(Err(e), _) => Err(e)
+        #(_, None) => Err("missing continuation code")
+        #(Ok(ask), Some(img)) => {
+          let given := match ask.function { Some(f) => List::append(f.captures, ask.args), None => ask.args }
+          match read_vals(&h, &img.types, given) {
+            Err(_) => Err("unrepresentable host argument")
+            Ok(args) => Ok(#(ask.name, #(args, ask.quantity == NQZero)))
+          }
+        }
+      }
+      match asked {
+        Err(e) => Failed(e)
+        Ok(a) => {
+          let name := a.fst
+          let args := a.snd.fst
+          let invalid := match args { Cons(VInt(n), Nil) => is_wait(name) && n <= 0, _ => false }
+          if a.snd.snd { Failed("no continuation") } else if invalid { Failed("wait requires a positive duration") } else {
+            match park_run(&mut h, &mut store, &mut host, &r) {
+              Err(e) => Failed(e)
+              Ok(t) => match args {
+                Cons(VInt(n), Nil) => if is_wait(name) { Waiting(n, t) } else { NeedHost(name, args, t) }
+                _ => NeedHost(name, args, t)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if close_run(&mut h, &mut store, &host, &mut r) { out } else { Failed("could not release detached state") }
+}
+
+fn active_types(host: &Host): Option(&Types) {
+  match active_generation(&host) {
+    None => None
+    Some(gen) => match generation_image(&host, gen) { Some(img) => Some(&img.types), None => None }
+  }
+}
+fn ticket_types(host: &Host, t: Ticket): Option(&Types) {
+  match generation_image(&host, t.generation) { Some(img) => Some(&img.types), None => None }
+}
+
+// Registration `name` of the active generation, called with `args`.
+pub fn drive_registered(h: &mut Heap, store: &mut Pool, host: &mut Host, name: Text, args: List(Val), back: i64): Stop ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let made := match active_types(&host) { None => Err("no installed generation"), Some(ts) => make_vals(&mut h, ts, args) }
+  let out := match made {
+    Err(e) => Failed(e)
+    Ok(handles) => match start_entry(&mut h, &host, name, handles, back) {
+      Err(e) => Failed(e)
+      Ok(run) => stopped(&mut h, &mut store, &mut host, run)
+    }
+  }
+  rewind(&mut h, checkpoint)
+  out
+}
+
+// The ticket answered with `value`. A spent one-shot ticket traps with "resume".
+pub fn drive_resume(h: &mut Heap, store: &mut Pool, host: &mut Host, ticket: Ticket, value: Val): Stop ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let made := match ticket_types(&host, ticket) { None => Err("missing continuation code"), Some(ts) => make_val(&mut h, ts, value) }
+  let out := match made {
+    Err(e) => Failed(e)
+    Ok(x) => match resume_run(&mut h, &mut host, ticket, x) {
+      Err(e) => if e == "resume" { HostTrap(e) } else { Failed(e) }
+      Ok(run) => stopped(&mut h, &mut store, &mut host, run)
+    }
+  }
+  rewind(&mut h, checkpoint)
+  out
+}
+
+// The ticket continued with the wake value it holds.
+pub fn wake_ticket(h: &mut Heap, store: &mut Pool, host: &mut Host, t: Ticket): Stop ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let out := match wake_run(&mut h, &mut host, t) {
+    Err(e) => if e == "resume" { HostTrap(e) } else { Failed(e) }
+    Ok(run) => stopped(&mut h, &mut store, &mut host, run)
+  }
+  rewind(&mut h, checkpoint)
+  out
+}
+
+// Gives the ticket the value it wakes with.
+pub fn prepare_wake(h: &mut Heap, host: &mut Host, t: Ticket, value: Val): Result(Unit, Text) ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let made := match ticket_types(&host, t) { None => Err("missing continuation code"), Some(ts) => make_val(&mut h, ts, value) }
+  let out := match made { Err(e) => Err(e), Ok(x) => prepare_wake_value(&mut h, &mut host, t, x) }
+  rewind(&mut h, checkpoint)
+  out
+}
+// The ticket that wakes with `value`: `t` itself, or a copy when `t` has a wake value.
+pub fn ticket_with_wake(h: &mut Heap, store: &mut Pool, host: &mut Host, t: Ticket, value: Val): Result(Ticket, Text) ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let made := match ticket_types(&host, t) { None => Err("missing continuation code"), Some(ts) => make_val(&mut h, ts, value) }
+  let out := match made { Err(e) => Err(e), Ok(x) => ticket_with_wake_value(&mut h, &mut store, &mut host, t, x) }
+  rewind(&mut h, checkpoint)
+  out
+}
+
+// Operation `name` raised with `args` into the ticket, which is spent by it
+// (also when an argument does not fit the types of the ticket's generation).
+// `Finished(VUnit)`: no handler arm took it and the frames were unwound.
+pub fn vm_raise(h: &mut Heap, store: &mut Pool, host: &mut Host, ticket: Ticket, name: Text, args: List(Val), boundary: (Text, Text) -> Bool ! {div, overflow}): Stop ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let out := match reopen_run(&mut h, &mut host, ticket) {
+    Err(e) => Failed(e)
+    Ok(run) => {
+      var r := run
+      let made := match ticket_types(&host, ticket) { None => Err("missing continuation code"), Some(ts) => make_vals(&mut h, ts, args) }
+      match made {
+        Err(e) => { let closed := close_run(&mut h, &mut store, &host, &mut r); Failed(concat("host raise value: ", e)) }
+        Ok(handles) => match run_raise(&mut h, &host, &mut r, name, handles, boundary) {
+          Err(e) => { let closed := close_run(&mut h, &mut store, &host, &mut r); Failed(e) }
+          Ok(false) => { let closed := close_run(&mut h, &mut store, &host, &mut r); Finished(VUnit) }
+          Ok(true) => stopped(&mut h, &mut store, &mut host, r)
+        }
+      }
+    }
+  }
+  rewind(&mut h, checkpoint)
+  out
+}
+
+// Parks `entry` in `set` to wake with `wake`.
+pub fn park_in(h: &mut Heap, store: &mut Pool, host: &mut Host, set: &mut ParkedSet, entry: Parked, wake: Val): Result(Unit, Text) ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let made := match ticket_types(&host, entry.ticket) { None => Err("missing continuation code"), Some(ts) => make_val(&mut h, ts, wake) }
+  let out := match made { Err(e) => Err(e), Ok(x) => park_value_in(&mut h, &mut store, &mut host, &mut set, entry, x) }
+  rewind(&mut h, checkpoint)
+  out
+}
+
+// A system whose continuation could not be read starts again from its
+// registration in the active generation.
+pub fn restart_system(h: &mut Heap, pool: &mut Pool, host: &mut Host, item: Restart, args: List(Val), back: i64): Stop ! {div, overflow, divzero} {
+  drive_registered(&mut h, &mut pool, &mut host, item.system, args, back)
+}
+
+// A save from content (src/save.taut `save_world_run`): the file, and the
+// caller's next stop after its save call was answered with Saved.
+pub fn save_world_call(h: &mut Heap, p: &mut Pool, host: &mut Host, set: &ParkedSet, caller: Parked): Result(Text × Stop, Text) ! {div, overflow, divzero} {
+  let checkpoint := mark(&h)
+  let out := match save_world_run(&mut h, &mut p, &mut host, &set, caller) {
+    Err(e) => Err(e)
+    Ok(done) => Ok(#(done.fst, stopped(&mut h, &mut p, &mut host, done.snd)))
+  }
+  rewind(&mut h, checkpoint)
+  out
+}

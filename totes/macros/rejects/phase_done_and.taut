@@ -1,0 +1,17 @@
+// Must not check: `@trigger!` rejects PhaseDone inside ∧.
+// cases/macros.taut at the thirsty root runs `tauto check` on this file.
+import "../src/world.taut" { world }
+import "../src/trigger.taut" { trigger }
+
+pub(open) struct WorldDeclaration { id: Text, saved: Bool, free: Bool, paused: Bool }
+pub(open) struct PhaseSubscription { world: Text, phase: Text, while_paused: Bool }
+pub(open) struct PhaseDone(W: Shared, P: Shared) {}
+
+@world!("maps::minimap") => fn Minimap::world
+pub struct Minimap {}
+@world!("maps::physics") => fn Physics::world
+pub struct Physics {}
+pub struct Last {}
+
+@trigger!("both") => fn both::trigger
+pub fn both(trigger: PhaseDone(Minimap, Last) ∧ PhaseDone(Physics, Last)): Unit { #() }

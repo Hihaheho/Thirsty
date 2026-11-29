@@ -1,0 +1,670 @@
+@1.trace 5582
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=0
+need world_state_set@Ticks Ticks.Mk#0 count=1
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=0 late=0 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=1 late=0
+resume ()
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=0 tick=-1 order=0
+resume ()
+finished ()
+start follow.systems::follow PhaseDone.Mk#0
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=0 _=List.Nil#0
+need world_state_set@SeenClock SeenClock.Mk#0 tick=1 late=0
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=0
+need world_state_set@Seen Seen.Mk#0 count=1
+resume ()
+need commit
+start follow.systems::early PhaseDone.Mk#0
+need commit
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=0 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=1 late=1
+resume ()
+finished ()
+start follow.systems::nap
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=1
+wait 2
+resume ()
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=0 _=List.Nil#0
+need world_state_set@AfterClock AfterClock.Mk#0 tick=1 late=0
+resume ()
+need world_state_get@After After.Mk#0 count=0 $host.signature#0 result=type data After types=List.Nil#0
+resume After.Mk#0 count=0
+need world_state_set@After After.Mk#0 count=1
+resume ()
+finished ()
+resume ()
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=0 _=List.Nil#0
+need world_state_set@EarlyClock EarlyClock.Mk#0 tick=1 late=0
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=1
+need world_state_set@EarlySeen EarlySeen.Mk#0 count=1
+resume ()
+finished ()
+start follow.systems::look_a
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=1 _=List.Nil#0
+need world_state_set@LookA LookA.Mk#0 tick=1 late=1
+resume ()
+finished ()
+start follow.systems::look_b
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=1 _=List.Nil#0
+need world_state_set@LookB LookB.Mk#0 tick=1 late=1
+resume ()
+finished ()
+start follow.systems::echo
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=1 _=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=1 n=1 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=1 n=2 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::catch_up
+need sync_world@Main $host.signature#0 result=type data WorldSync data Main types=List.Nil#0
+resume WorldSync.Mk#0 world=List.Nil#0
+finished ()
+
+@2.trace 6966
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=1
+need world_state_set@Ticks Ticks.Mk#0 count=2
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=1 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=2 late=1
+resume ()
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Cons#1 _=Echo.Mk#0 tick=1 n=1 _=List.Cons#1 _=Echo.Mk#0 tick=1 n=2 _=List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=2 tick=1 order=12
+resume ()
+finished ()
+start follow.systems::follow PhaseDone.Mk#0
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=1 _=List.Nil#0
+need world_state_set@SeenClock SeenClock.Mk#0 tick=2 late=1
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=1
+need world_state_set@Seen Seen.Mk#0 count=2
+resume ()
+need commit
+start follow.systems::early PhaseDone.Mk#0
+need commit
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=1 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=2 late=2
+resume ()
+finished ()
+resume ()
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=1 _=List.Nil#0
+need world_state_set@AfterClock AfterClock.Mk#0 tick=2 late=1
+resume ()
+need world_state_get@After After.Mk#0 count=0 $host.signature#0 result=type data After types=List.Nil#0
+resume After.Mk#0 count=1
+need world_state_set@After After.Mk#0 count=2
+resume ()
+finished ()
+resume ()
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=1 _=List.Nil#0
+need world_state_set@EarlyClock EarlyClock.Mk#0 tick=2 late=1
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=2
+need world_state_set@EarlySeen EarlySeen.Mk#0 count=2
+resume ()
+finished ()
+start follow.systems::look_a
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=2 _=List.Nil#0
+need world_state_set@LookA LookA.Mk#0 tick=2 late=2
+resume ()
+finished ()
+start follow.systems::look_b
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=2 _=List.Nil#0
+need world_state_set@LookB LookB.Mk#0 tick=2 late=2
+resume ()
+finished ()
+start follow.systems::echo
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=2 _=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=2 n=1 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=2 n=2 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=1
+need world_state_set@Ticks Ticks.Mk#0 count=2
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=1 late=1 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=2 late=1
+resume ()
+finished ()
+start follow.systems::catch_up
+need sync_world@Main $host.signature#0 result=type data WorldSync data Main types=List.Nil#0
+resume WorldSync.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=0 tick=-1 order=0
+resume ()
+finished ()
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=1 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=2 late=2
+resume ()
+finished ()
+
+@3.trace 7396
+resume ()
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=2
+need world_state_set@Naps Naps.Mk#0 started=1 woke=2
+resume ()
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=2
+need world_state_set@Ticks Ticks.Mk#0 count=3
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=2 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=3 late=2
+resume ()
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Cons#1 _=Echo.Mk#0 tick=2 n=1 _=List.Cons#1 _=Echo.Mk#0 tick=2 n=2 _=List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=2 tick=2 order=12
+resume ()
+finished ()
+start follow.systems::follow PhaseDone.Mk#0
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=2 _=List.Nil#0
+need world_state_set@SeenClock SeenClock.Mk#0 tick=3 late=2
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=2
+need world_state_set@Seen Seen.Mk#0 count=3
+resume ()
+need commit
+start follow.systems::early PhaseDone.Mk#0
+need commit
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=2 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=3 late=3
+resume ()
+finished ()
+resume ()
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=2 _=List.Nil#0
+need world_state_set@AfterClock AfterClock.Mk#0 tick=3 late=2
+resume ()
+need world_state_get@After After.Mk#0 count=0 $host.signature#0 result=type data After types=List.Nil#0
+resume After.Mk#0 count=2
+need world_state_set@After After.Mk#0 count=3
+resume ()
+finished ()
+resume ()
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=2 _=List.Nil#0
+need world_state_set@EarlyClock EarlyClock.Mk#0 tick=3 late=2
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=3
+need world_state_set@EarlySeen EarlySeen.Mk#0 count=3
+resume ()
+finished ()
+start follow.systems::look_a
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=3 _=List.Nil#0
+need world_state_set@LookA LookA.Mk#0 tick=3 late=3
+resume ()
+finished ()
+start follow.systems::look_b
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=3 _=List.Nil#0
+need world_state_set@LookB LookB.Mk#0 tick=3 late=3
+resume ()
+finished ()
+start follow.systems::echo
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=3 _=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=3 n=1 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=3 n=2 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+finished ()
+resume ()
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=2
+need world_state_set@Naps Naps.Mk#0 started=1 woke=2
+resume ()
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=2
+need world_state_set@Ticks Ticks.Mk#0 count=3
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=2 late=2 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=3 late=2
+resume ()
+finished ()
+start follow.systems::catch_up
+need sync_world@Main $host.signature#0 result=type data WorldSync data Main types=List.Nil#0
+resume WorldSync.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=0 tick=-1 order=0
+resume ()
+finished ()
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=2 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=3 late=3
+resume ()
+finished ()
+
+@4.trace 7292
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=3
+need world_state_set@Ticks Ticks.Mk#0 count=4
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=3 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=4 late=3
+resume ()
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Cons#1 _=Echo.Mk#0 tick=3 n=1 _=List.Cons#1 _=Echo.Mk#0 tick=3 n=2 _=List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=2 tick=3 order=12
+resume ()
+finished ()
+start follow.systems::follow PhaseDone.Mk#0
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=3 _=List.Nil#0
+need world_state_set@SeenClock SeenClock.Mk#0 tick=4 late=3
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=3
+need world_state_set@Seen Seen.Mk#0 count=4
+resume ()
+need commit
+start follow.systems::early PhaseDone.Mk#0
+need commit
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=3 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=4 late=4
+resume ()
+finished ()
+start follow.systems::nap
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=4
+wait 2
+resume ()
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=3 _=List.Nil#0
+need world_state_set@AfterClock AfterClock.Mk#0 tick=4 late=3
+resume ()
+need world_state_get@After After.Mk#0 count=0 $host.signature#0 result=type data After types=List.Nil#0
+resume After.Mk#0 count=3
+need world_state_set@After After.Mk#0 count=4
+resume ()
+finished ()
+resume ()
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=3 _=List.Nil#0
+need world_state_set@EarlyClock EarlyClock.Mk#0 tick=4 late=3
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=4
+need world_state_set@EarlySeen EarlySeen.Mk#0 count=4
+resume ()
+finished ()
+start follow.systems::look_a
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=4 _=List.Nil#0
+need world_state_set@LookA LookA.Mk#0 tick=4 late=4
+resume ()
+finished ()
+start follow.systems::look_b
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=4 _=List.Nil#0
+need world_state_set@LookB LookB.Mk#0 tick=4 late=4
+resume ()
+finished ()
+start follow.systems::echo
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=4 _=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=4 n=1 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=4 n=2 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=3
+need world_state_set@Ticks Ticks.Mk#0 count=4
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=3 late=3 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=4 late=3
+resume ()
+finished ()
+start follow.systems::catch_up
+need sync_world@Main $host.signature#0 result=type data WorldSync data Main types=List.Nil#0
+resume WorldSync.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=0 tick=-1 order=0
+resume ()
+finished ()
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=3 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=4 late=4
+resume ()
+finished ()
+start follow.systems::nap
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=4
+wait 2
+
+@5.trace 6993
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=4
+need world_state_set@Ticks Ticks.Mk#0 count=5
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=4 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=5 late=4
+resume ()
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Cons#1 _=Echo.Mk#0 tick=4 n=1 _=List.Cons#1 _=Echo.Mk#0 tick=4 n=2 _=List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=2 tick=4 order=12
+resume ()
+finished ()
+start follow.systems::follow PhaseDone.Mk#0
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=4 _=List.Nil#0
+need world_state_set@SeenClock SeenClock.Mk#0 tick=5 late=4
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=4
+need world_state_set@Seen Seen.Mk#0 count=5
+resume ()
+need commit
+start follow.systems::early PhaseDone.Mk#0
+need commit
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=4 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=5 late=5
+resume ()
+finished ()
+resume ()
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=4 _=List.Nil#0
+need world_state_set@AfterClock AfterClock.Mk#0 tick=5 late=4
+resume ()
+need world_state_get@After After.Mk#0 count=0 $host.signature#0 result=type data After types=List.Nil#0
+resume After.Mk#0 count=4
+need world_state_set@After After.Mk#0 count=5
+resume ()
+finished ()
+resume ()
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=4 _=List.Nil#0
+need world_state_set@EarlyClock EarlyClock.Mk#0 tick=5 late=4
+resume ()
+need world_state_get@Seen Seen.Mk#0 count=0 $host.signature#0 result=type data Seen types=List.Nil#0
+resume Seen.Mk#0 count=5
+need world_state_set@EarlySeen EarlySeen.Mk#0 count=5
+resume ()
+finished ()
+start follow.systems::look_a
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=5 _=List.Nil#0
+need world_state_set@LookA LookA.Mk#0 tick=5 late=5
+resume ()
+finished ()
+start follow.systems::look_b
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=5 _=List.Nil#0
+need world_state_set@LookB LookB.Mk#0 tick=5 late=5
+resume ()
+finished ()
+start follow.systems::echo
+need query_in_world@Main,Clocks $host.signature#0 result=type data WorldRows data Main data Clocks types=List.Nil#0
+resume WorldRows.Mk#0 iter=adapter thirsty::world_rows_iter type data Clocks "main" world=List.Nil#0
+need thirsty::world_rows_iter type data Clocks "main"
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=5 _=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=5 n=1 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+need send_to_world@Main,Echo Echo.Mk#0 tick=5 n=2 $host.signature#0 result=type data WorldSend data Main types=List.Nil#0
+resume WorldSend.Mk#0 world=List.Nil#0
+need pause_world
+resume ()
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=4
+need world_state_set@Ticks Ticks.Mk#0 count=5
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=4 late=4 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=5 late=4
+resume ()
+finished ()
+start follow.systems::catch_up
+need sync_world@Main $host.signature#0 result=type data WorldSync data Main types=List.Nil#0
+resume WorldSync.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=0 tick=-1 order=0
+resume ()
+finished ()
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=4 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=5 late=5
+resume ()
+finished ()
+
+@6.trace 3589
+resume ()
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=5
+need world_state_set@Naps Naps.Mk#0 started=4 woke=5
+resume ()
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=5
+need world_state_set@Ticks Ticks.Mk#0 count=6
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=5 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=6 late=5
+resume ()
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Cons#1 _=Echo.Mk#0 tick=5 n=1 _=List.Cons#1 _=Echo.Mk#0 tick=5 n=2 _=List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=2 tick=5 order=12
+resume ()
+finished ()
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=6 late=5 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=6 late=6
+resume ()
+finished ()
+resume ()
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=5
+need world_state_set@Naps Naps.Mk#0 started=4 woke=5
+resume ()
+finished ()
+start follow.systems::count
+need world_state_get@Ticks Ticks.Mk#0 count=0 $host.signature#0 result=type data Ticks types=List.Nil#0
+resume Ticks.Mk#0 count=5
+need world_state_set@Ticks Ticks.Mk#0 count=6
+resume ()
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=5 late=5 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=6 late=5
+resume ()
+finished ()
+start follow.systems::catch_up
+need sync_world@Main $host.signature#0 result=type data WorldSync data Main types=List.Nil#0
+resume WorldSync.Mk#0 world=List.Nil#0
+finished ()
+start follow.systems::hear
+need world_inbox@Echo $host.signature#0 result=type data List data Echo types=List.Nil#0
+resume List.Nil#0
+need world_state_set@Heard Heard.Mk#0 count=0 tick=-1 order=0
+resume ()
+finished ()
+start follow.systems::late
+need query@Clocks $host.signature#0 result=type data Rows data Clocks types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Clocks false
+need thirsty::rows_iter type data Clocks false
+resume List.Cons#1 _=Clocks.Mk#0 entity=Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 clock=Clock.Mk#0 tick=6 late=5 _=List.Nil#0
+need update@Clock Entity.Mk#0 id=0 world="follow::ahead" namespace=WorldNamespace.Mk#0 slot=0 Clock.Mk#0 tick=6 late=6
+resume ()
+finished ()
+

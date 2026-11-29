@@ -1,0 +1,246 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NData, NTy }
+import repr::pages { Heap }
+import repr::memory { read_word }
+import repr::text { get_text }
+import repr::word { word_float, word_int }
+import repr::types { Types, find }
+import repr::descriptor { Descriptor, Field, Variant }
+import repr::inspect { payload, tag }
+import repr::view { Handle, as_type, handle_at, host_closure_parts }
+import repr::host { Ask, HostAsk, generation_image }
+import "engine.taut" { Engine }
+
+// `--trace` (docs/users-guide/running.md): every interaction of the engine
+// with a run of the content, a line each, in the order they happen. The
+// lines of a tick are written to stderr after it (src/run.taut).
+//
+//   start REGISTRATION ARGS      a run starts (a trigger with its event)
+//   need OPERATION ARGS          the run stops at an operation
+//   need FUNCTION CAPTURES ARGS  … or at a call of a host function value
+//   resume VALUE                 the engine answers; also a parked run wakes
+//   raise ERROR ARGS             the engine refuses with an ECS error
+//   wait TICKS                   the run parks at `wait`
+//   finished ()                  the run returns
+//
+// A value is written in one line without brackets: a scalar as it is (a Text
+// quoted), a constructed value as `TYPE.CONSTRUCTOR#POSITION` followed by its
+// fields as ` LABEL=VALUE` (`_` for a field without a label), a host function
+// value as `adapter NAME` and its captures, a type as `type …`, any other
+// function value as `<closure>`. An operation with a data result or with
+// type arguments shows them after its arguments, as the value
+// `$host.signature#0 result=type … types=…`.
+//
+// The lines are kept in the engine (`Engine.trace`, newest first) only while
+// tracing is on. An execution that fails is undone with its lines
+// (src/driver.taut `guard_close`).
+
+pub fn tracing(e: &Engine): Bool { match e.trace { Some(_) => true, None => false } }
+
+pub fn trace_line(e: &mut Engine, line: Text): Unit {
+  match e.trace { Some(lines) => { e.trace := Some(Cons(line, lines)) }, None => {} }
+}
+
+// The lines since the last call, oldest first.
+pub fn take_trace(e: &mut Engine): List(Text) {
+  match e.trace {
+    None => Nil
+    Some(lines) => { e.trace := Some(Nil); List::reverse(lines) }
+  }
+}
+
+// ---- types -------------------------------------------------------------------------------
+
+mutual {
+  fn types_text(xs: List(NTy)): Text ! {div} {
+    match xs { Nil => "", Cons(t, rest) => Text::join("", [" ", type_text(t), types_text(rest)]) }
+  }
+  pub fn type_text(t: NTy): Text ! {div} {
+    match t {
+      NInt(_) => "int"
+      NBool => "bool"
+      NText => "text"
+      NUnit => "unit"
+      NNever => "never"
+      NFloat => "float"
+      NFloat32 => "float32"
+      NBuf => "buf"
+      NShown => "shown"
+      NVec(x) => concat("vec ", type_text(x))
+      NArray(x) => concat("array ", type_text(x))
+      NSlice(x) => concat("slice ", type_text(x))
+      NOption(x) => concat("option ", type_text(x))
+      NInfo(x) => concat("info ", type_text(x))
+      NBudgetAnswer(x) => concat("budget ", type_text(x))
+      NResult(a, b) => Text::join("", ["result ", type_text(a), " ", type_text(b)])
+      NPair(a, b) => Text::join("", ["pair ", type_text(a), " ", type_text(b)])
+      NSharedVar(_, x) => concat("var ", type_text(x))
+      NStd(n, xs) => Text::join("", ["std ", n, types_text(xs)])
+      NUnion(u) => concat("union ", Text::of_nat(u))
+      NFn(xs, r, _, _) => Text::join("", ["fn", types_text(xs), " -> ", type_text(r)])
+      NRef(x) => concat("ref ", type_text(x))
+      NRefMut(x) => concat("refmut ", type_text(x))
+      NData(n, xs) => Text::join("", ["data ", n, types_text(xs)])
+      NParam(n) => concat("param ", n)
+    }
+  }
+}
+
+// ---- values ------------------------------------------------------------------------------
+
+// What is left to write: a text as it is, or the value of type `ty` at `addr`.
+enum Todo { Say(Text), Show(NTy, u64) }
+struct Piece { text: Text, parts: List(Todo) }
+
+fn leaf(text: Text): Piece { Piece { text: text, parts: Nil } }
+
+fn owner(datas: &List(NData), ty: NTy): Text {
+  match ty {
+    NData(name, _) => name
+    NOption(_) => "Option"
+    NResult(_, _) => "Result"
+    _ => "Pair"
+  }
+}
+
+fn field_parts(h: &Heap, fs: List(Field), base: u64): List(Todo) ! {div, overflow} {
+  match fs {
+    Nil => Nil
+    Cons(f, rest) => {
+      let label := Text::join("", [" ", match f.label { Some(l) => l, None => "_" }, "="])
+      let more := field_parts(&h, rest, base)
+      match payload(&h.mem, base + f.offset, f.storage) {
+        Some(p) => Cons(Say(label), Cons(Show(f.ty, p), more))
+        None => Cons(Say(concat(label, "?")), more)
+      }
+    }
+  }
+}
+fn spaced(xs: List(Handle)): List(Todo) {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(Say(" "), Cons(Show(x.ty, x.addr), spaced(rest))) }
+}
+
+fn function_piece(h: &Heap, ts: &Types, ty: NTy, addr: u64): Piece ! {div, overflow} {
+  match host_closure_parts(&h, &ts, handle_at(ty, addr)) {
+    Ok(parts) => Piece { text: concat("adapter ", parts.fst), parts: spaced(parts.snd) }
+    Err(_) => leaf("<closure>")
+  }
+}
+
+fn piece(h: &Heap, ts: &Types, datas: &List(NData), ty: NTy, addr: u64): Piece ! {div, overflow} {
+  let w := read_word(&h.mem, addr)
+  match ty {
+    // A borrow is a word holding the address of what it borrows; it is
+    // written as that value.
+    NRef(t) => match w { Some(p) => Piece { text: "", parts: [Show(t, p)] }, None => leaf("?") }
+    NRefMut(t) => match w { Some(p) => Piece { text: "", parts: [Show(t, p)] }, None => leaf("?") }
+    NUnit => leaf("()")
+    NInt(_) => match w { Some(x) => leaf(Text::of_i64(word_int(x))), None => leaf("?") }
+    NBool => match w { Some(x) => leaf(if x == 0 { "false" } else { "true" }), None => leaf("?") }
+    NFloat => match w { Some(x) => leaf(Text::of_float(word_float(x))), None => leaf("?") }
+    NText => match w {
+      Some(p) => match get_text(&h.mem, p) { Some(s) => leaf(Text::join("", ["\"", s, "\""])), None => leaf("?") }
+      None => leaf("?")
+    }
+    NStd("$type", Nil) => match as_type(&h, &ts, handle_at(ty, addr)) { Ok(t) => leaf(concat("type ", type_text(t))), Err(_) => leaf("type ?") }
+    NStd("$host", Nil) => function_piece(&h, &ts, ty, addr)
+    NFn(_, _, _, _) => function_piece(&h, &ts, ty, addr)
+    _ => match #(find(&ts, ty), tag(&h.mem, ty, addr)) {
+      #(Some(d), Some(n)) => match List::nth(&d.variants, Nat::of_u64(n)) {
+        None => leaf("?")
+        Some(v) => Piece { text: Text::join("", [owner(datas, ty), ".", v.name, "#", Text::of_u64(n)]), parts: field_parts(&h, v.fields, addr) }
+      }
+      _ => leaf("?")
+    }
+  }
+}
+
+// A loop over what is left to write, not a recursion over the value: a list
+// of many rows must not deepen the stack.
+fn written(h: &Heap, ts: &Types, datas: &List(NData), first: List(Todo)): Text ! {div, overflow} {
+  var todo := first
+  var out: List(Text) := Nil
+  var going := true
+  while going {
+    match todo {
+      Nil => { going := false }
+      Cons(t, rest) => match t {
+        Say(s) => { out := Cons(s, out); todo := rest }
+        Show(ty, addr) => {
+          let p := piece(&h, &ts, datas, ty, addr)
+          out := Cons(p.text, out)
+          todo := List::append(p.parts, rest)
+        }
+      }
+    }
+  }
+  Text::join("", List::reverse(out))
+}
+
+fn signature(ask: &Ask): Text ! {div} {
+  let shown := match ask.result { NData(_, _) => true, _ => match ask.type_args { Nil => false, Cons(_, _) => true } }
+  if not(shown) { "" } else {
+    Text::join("", [" $host.signature#0 result=type ", type_text(ask.result), " types=", type_list(ask.type_args)])
+  }
+}
+fn type_list(xs: List(NTy)): Text ! {div} {
+  match xs { Nil => "List.Nil#0", Cons(t, rest) => Text::join("", ["List.Cons#1 _=type ", type_text(t), " _=", type_list(rest)]) }
+}
+
+// ---- lines, with the types of the generation in use ------------------------------------------
+
+// The values `xs`, each after a space.
+pub fn values_text(e: &Engine, xs: List(Handle)): Text ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => ""
+    Some(img) => written(&e.heap, &img.types, &e.generation.datas, spaced(xs))
+  }
+}
+pub fn value_text(e: &Engine, x: Handle): Text ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => "?"
+    Some(img) => written(&e.heap, &img.types, &e.generation.datas, [Show(x.ty, x.addr)])
+  }
+}
+
+// What a stopped run asks, as its `need` line says it after the word: the
+// operation and its arguments, or the host function, its captures and the
+// arguments of the call.
+pub fn ask_text(e: &Engine, ask: &Ask): Text ! {div, overflow} {
+  match ask.function {
+    Some(f) => Text::join("", [f.name, values_text(&e, List::append(f.captures, ask.args))])
+    None => Text::join("", [ask.name, values_text(&e, ask.args), signature(ask)])
+  }
+}
+
+// ---- the value a parked run wakes with -------------------------------------------------------
+
+fn wake_key(world: u64, ns: u64, owner: Text): Text ! {div} { Text::join("", [Text::of_u64(world), " ", Text::of_u64(ns), " ", owner]) }
+
+fn without(xs: List(Text × Text), key: Text): List(Text × Text) {
+  match xs { Nil => Nil, Cons(x, rest) => if x.fst == key { rest } else { Cons(x, without(rest, key)) } }
+}
+fn found(xs: &List(Text × Text), key: Text): Option(Text) {
+  match xs { Nil => None, Cons(x, rest) => if x.fst == key { Some(x.snd) } else { found(rest, key) } }
+}
+
+// Notes that the run of `owner` parked in namespace `ns` of world `world`
+// wakes with the value written `text` (a `save`'s caller: `Saved`, or
+// `Loaded` in what a load read). A run without a note wakes with `()`.
+pub fn note_wake(e: &mut Engine, world: u64, ns: u64, owner: Text, text: Text): Unit ! {div} {
+  if tracing(&e) {
+    let key := wake_key(world, ns, owner)
+    e.wakes := Cons(#(key, text), without(e.wakes, key))
+  }
+}
+// The `resume` line of that run waking; its note is spent.
+pub fn trace_wake(e: &mut Engine, world: u64, ns: u64, owner: Text): Unit ! {div} {
+  if tracing(&e) {
+    let key := wake_key(world, ns, owner)
+    let text := match found(&e.wakes, key) { Some(t) => t, None => "()" }
+    e.wakes := without(e.wakes, key)
+    trace_line(&mut e, concat("resume ", text))
+  }
+}

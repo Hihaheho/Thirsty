@@ -1,0 +1,71 @@
+// One steer, three rules, each a fraction of what it asks for: keep apart
+// (a sixteenth), match the neighbours' mean velocity (a quarter), and move
+// toward their centre (a two-hundredth). Each velocity component is clamped to
+// 0.3 units per tick. Integer arithmetic rounds toward zero.
+// update replaces Velocity. It does not insert a missing one.
+
+import macros::system { system }
+import api::world { Entity, query, update, System }
+import flock::components { Position, Velocity, Neighborhood, toward_zero }
+
+fn top_speed(): i64 { 30 }
+fn cruise(): i64 { 20 }
+
+fn clamp_speed(n: i64): i64 ! {overflow} {
+  if n > top_speed() { top_speed() } else { if n < 0 - top_speed() { 0 - top_speed() } else { n } }
+}
+
+fn size(x: i64, y: i64): i64 ! {overflow} { (if x < 0 { 0 - x } else { x }) + (if y < 0 { 0 - y } else { y }) }
+
+// Halfway from the current speed (|x| + |y|) toward the cruising speed,
+// keeping the direction. A boid at rest stays at rest.
+fn cruising(v: i64, x: i64, y: i64): i64 ! {div, divzero, overflow} {
+  let s := size(x, y)
+  if s == 0 { v } else { v + toward_zero(v * (cruise() - s), 2 * s) }
+}
+
+pub(open) struct Flocks {
+  entity: Entity,
+  position: &Position,
+  velocity: &Velocity,
+  neighborhood: &Neighborhood,
+}
+
+@system!("steer") => fn steer::system
+pub fn steer(): Unit ! {
+  query(Flocks),
+  System,
+  update(Velocity),
+  div,
+} {
+  let flocks := perform query(<T: Flocks>)
+  each(flocks.iter(), (boid: Flocks) => {
+    let seen := boid.neighborhood
+    let sep_x := toward_zero(seen.apart_x, 16)
+    let sep_y := toward_zero(seen.apart_y, 16)
+    let align_x := if seen.count == 0 { 0 } else { toward_zero(toward_zero(seen.sum_vx, seen.count) - boid.velocity.x, 4) }
+    let align_y := if seen.count == 0 { 0 } else { toward_zero(toward_zero(seen.sum_vy, seen.count) - boid.velocity.y, 4) }
+    let cohere_x := if seen.count == 0 { 0 } else { toward_zero(toward_zero(seen.sum_x, seen.count), 200) }
+    let cohere_y := if seen.count == 0 { 0 } else { toward_zero(toward_zero(seen.sum_y, seen.count), 200) }
+    let vx := boid.velocity.x + sep_x + align_x + cohere_x
+    let vy := boid.velocity.y + sep_y + align_y + cohere_y
+    perform update(boid.entity, Velocity {
+      x: clamp_speed(cruising(vx, vx, vy)),
+      y: clamp_speed(cruising(vy, vx, vy)),
+    })
+  })
+}
+
+pub fn steer_boid(
+  entity: Entity,
+  position: Position,
+  velocity: Velocity,
+  neighborhood: Neighborhood
+): Flocks {
+  Flocks {
+    entity: entity,
+    position: position,
+    velocity: velocity,
+    neighborhood: neighborhood,
+  }
+}

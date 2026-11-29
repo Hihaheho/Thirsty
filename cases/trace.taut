@@ -1,0 +1,137 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// `--trace` (src/trace.taut) against the reference files of
+// tests/references/trace/, tick by tick: the lines of every interaction of
+// the engine with the runs of the content in that tick, as the run loop
+// writes them to stderr (src/run.taut).
+//
+// The references hold what the engine on `Cell` values wrote with `--trace`
+// (cases/references.taut), cut into ticks (the lines of a run of n ticks
+// after those of a run of n - 1), keeping only the lines of the forms of
+// src/trace.taut: not the `diagnostic:` lines and other errors that the run
+// loop writes to stderr between them. A part is `@<tick>.trace`. Run from thirsty/, with read access to the games and
+// permission to invoke the compiler.
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/project.taut" { Project, parse_project }
+import "../src/engine.taut" { Engine }
+import "../src/trace.taut" { take_trace }
+import "harness.taut" { heap_check, io, started, step }
+import "references.taut" { Reference, part, read_reference }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+pub(open) struct TraceGame { name: Text, root: Text, ticks: i64 }
+
+// boids (queries and updates); `events` (same-world triggers, and a chain
+// over its budget, whose lines are dropped with it); `follow` (`PhaseDone`
+// triggers, a trigger that fails every tick, `wait`, another world's rows);
+// `potions` (actions); `reloading` (`wait` and its wake); `saving` (`save`
+// and `load`: the caller wakes with `Saved`, and with `Loaded` after the
+// load); `spawning` (spawn, despawn, and an ECS error raised into the run);
+// `before` (triggers whose events borrow the `Before` values).
+pub fn trace_games(): List(TraceGame) {
+  [
+    TraceGame { name: "boids", root: "boids", ticks: 5 },
+    TraceGame { name: "events", root: "fixtures/events", ticks: 6 },
+    TraceGame { name: "follow", root: "fixtures/follow", ticks: 6 },
+    TraceGame { name: "potions", root: "fixtures/potions", ticks: 5 },
+    TraceGame { name: "reloading", root: "fixtures/reloading", ticks: 8 },
+    TraceGame { name: "saving", root: "fixtures/saving", ticks: 6 },
+    TraceGame { name: "spawning", root: "fixtures/spawning", ticks: 5 },
+    TraceGame { name: "before", root: "fixtures/before", ticks: 6 },
+  ]
+}
+
+pub fn trace_reference_path(name: Text): Text { Text::join("", ["tests/references/trace/", name, ".txt"]) }
+
+fn lines_from(a: List(Text), b: List(Text), n: i64): Text ! {div, overflow} {
+  match #(a, b) {
+    #(Cons(x, xs), Cons(y, ys)) => if x == y { lines_from(xs, ys, n + 1) } else { Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine `", y, "`"]) }
+    #(Cons(x, _), Nil) => Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine has no such line"])
+    #(Nil, Cons(y, _)) => Text::join("", ["line ", Text::of_i64(n), ": reference has no such line, engine `", y, "`"])
+    #(Nil, Nil) => "the texts differ only in their line breaks"
+  }
+}
+
+fn compiled(root: Text): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read(concat(root, "/Thirsty.eure"))))
+    #(project, result(compile_content_cached(root, project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+// The lines of one tick as the run loop writes them: each with its line break.
+fn written(lines: List(Text)): Text ! {div} { Text::join("", List::map((l: Text) => concat(l, "\n"), lines)) }
+
+fn compare(g: TraceGame): Text ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  let input := compiled(g.root)
+  let reference := result(read_reference(trace_reference_path(g.name)))
+  var e := result(started(input.fst, input.snd))
+  // As the run loop turns `--trace` on: after the engine is made.
+  e.trace := Some(Nil)
+  var tick := 1
+  var lines: Nat := Zero
+  while tick <= g.ticks {
+    let at := Text::join("", [g.name, " tick ", Text::of_i64(tick), ": "])
+    match step(&mut e) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [at, "the engine stops: ", m])) }
+    let taken := take_trace(&mut e)
+    let got := written(taken)
+    // What the engine process does between two steps (cases/ticks.taut).
+    io(&mut e)
+    let wanted := match part(&reference, tick, "trace") {
+      Some(t) => t
+      None => perform scenario_failed(Text::join("", [at, reference.path, " has no trace of this tick"]))
+    }
+    if got != wanted { perform scenario_failed(Text::join("", [at, "the trace differs at ", lines_from(Text::split_on(wanted, 10), Text::split_on(got, 10), 1)])) }
+    match heap_check(&e) { Ok(_) => #(), Err(m) => perform scenario_failed(concat(at, m)) }
+    lines := lines + List::length(taken)
+    tick := tick + 1
+  }
+  Text::join("", [g.name, ": ", Text::of_i64(g.ticks), " ticks alike, ", Text::of_nat(lines), " lines"])
+}
+
+fn game(g: TraceGame): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test(Text::join("", ["trace.taut::", g.name, " traces ", Text::of_i64(g.ticks), " ticks as its reference says"]), () => {
+  handle {
+    let summary := compare(g)
+    expect(true, summary)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+fn each_game(gs: List(TraceGame)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  match gs { Nil => #(), Cons(g, rest) => { game(g); each_game(rest) } }
+}
+
+fn trace_test_off(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("trace.taut::an engine that does not trace keeps no lines", () => {
+  handle {
+    let input := compiled("boids")
+    var e := result(started(input.fst, input.snd))
+    match step(&mut e) { Ok(_) => #(), Err(m) => perform scenario_failed(m) }
+    expect(e.trace == None, "tracing is off in a new engine")
+    expect(take_trace(&mut e) == Nil, "and a tick leaves no lines")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn trace_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  each_game(trace_games())
+  trace_test_off()
+}

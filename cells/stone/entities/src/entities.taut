@@ -1,0 +1,19 @@
+// Sits, no movement system.
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import macros::entity { entity }
+import world::position { Position }
+import stone::stone { Stone }
+
+@entity!("stone::stone") => fn stone::registration
+pub fn stone(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 1, y: 0 }),
+        init(Stone::Block)
+      ],
+    },
+    update: KeepDirty,
+  }
+}

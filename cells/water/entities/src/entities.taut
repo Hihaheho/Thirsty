@@ -1,0 +1,19 @@
+// The cell below is the lit end of the beam, so this drop steps sideways.
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import macros::entity { entity }
+import world::position { Position }
+import water::water { Water }
+
+@entity!("water::water-drop") => fn water_drop::registration
+pub fn water_drop(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 4, y: 1 }),
+        init(Water::Drop)
+      ],
+    },
+    update: KeepDirty,
+  }
+}

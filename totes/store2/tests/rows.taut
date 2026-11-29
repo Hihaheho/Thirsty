@@ -1,0 +1,480 @@
+import std::base
+import std::text_ops
+import std::list
+import "../src/value.taut" { Value, Layout, TypeKey, Registry, value_of }
+import "../src/world.taut" { World, world_with_pool, world_sharing, world_tag, bind_type, catalog, branch, set_active, version_of }
+import "../src/version.taut" { Version }
+import "../src/txn.taut" { Transaction, TypedValue, begin, abort, txn_spawn, txn_insert, txn_update, txn_remove, txn_despawn, set_tick }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/query.taut" { Hit, txn_query }
+import "../src/rows.taut" {
+  Want, FieldSpec, RowSpec, Plan, Matched, Run, Lookup, prepare, prepare_row, plan_lists, plan_filter, matches, rematch, scan, arch_runs,
+  write_row, row_of, run_id, borrow_word, borrowed_word, borrowed_version, borrowed_blob_len, borrowed_blob_word, Borrowed, borrowed_place,
+  overlay, wrote_entity, wrote_page, scan_with_log, row_with_log, scan_across, row_across
+}
+
+effect failed(e: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {failed} { match r { Err(e) => perform failed(e), Ok(x) => x } }
+fn req<A>(o: Option(A)): A ! {failed} { match o { Some(x) => x, None => perform failed("missing value") } }
+fn n(x: u64): Text { Text::of_u64(x) }
+fn len<A: Shared>(xs: List(A)): u64 ! {overflow} { match xs { Nil => 0, Cons(_, r) => 1 + len(r) } }
+
+// Types: 0 k (one word), 1 flag (one word), 2 pos (two words), 3 name (one word and a box).
+struct Fx { w: World }
+fn fixture(spaces: u64): Fx ! {failed, div, overflow} {
+  var w := req(world_with_pool(spaces, 0))
+  let a := ok(bind_type(&mut w, TypeKey { id: "k", version: 1 }, Layout { words: 1, boxed: false }))
+  let b := ok(bind_type(&mut w, TypeKey { id: "flag", version: 1 }, Layout { words: 1, boxed: false }))
+  let c := ok(bind_type(&mut w, TypeKey { id: "pos", version: 1 }, Layout { words: 2, boxed: false }))
+  let d := ok(bind_type(&mut w, TypeKey { id: "name", version: 1 }, Layout { words: 1, boxed: true }))
+  Fx { w: w }
+}
+fn k(): u64 { 0 }
+fn flag(): u64 { 1 }
+fn pos(): u64 { 2 }
+fn name(): u64 { 3 }
+fn one(ty: u64, x: u64): TypedValue ! {div} { TypedValue { ty: ty, value: value_of([x], Nil) } }
+fn opened(f: &Fx, ns: u64): Transaction ! {failed} { req(begin(&f.w, ns)) }
+fn spawn(f: &mut Fx, tx: &mut Transaction): u64 ! {failed, div, overflow} { ok(txn_spawn(&mut f.w, &mut tx)) }
+fn insert(f: &Fx, tx: &mut Transaction, id: u64, v: TypedValue): Unit ! {failed, div, overflow} { ok(txn_insert(&catalog(&f.w), &mut tx, id, v)) }
+fn update(f: &Fx, tx: &mut Transaction, id: u64, v: TypedValue): Unit ! {failed, div, overflow} { ok(txn_update(&catalog(&f.w), &mut tx, id, v)) }
+fn publish(f: &mut Fx, tx: &mut Transaction): Bool ! {failed, div, overflow} { match ok(commit(&mut f.w, &mut tx)) { Published(_, _) => true, Conflict => false } }
+// e0 { k: 10 }, e1 { k: 11, flag }, e2 { flag }.
+fn seed(f: &mut Fx): Unit ! {failed, div, overflow} {
+  var tx := opened(&f, 0)
+  let a := spawn(&mut f, &mut tx)
+  let b := spawn(&mut f, &mut tx)
+  let c := spawn(&mut f, &mut tx)
+  insert(&f, &mut tx, a, one(k(), 10))
+  insert(&f, &mut tx, b, one(k(), 11))
+  insert(&f, &mut tx, b, one(flag(), 1))
+  insert(&f, &mut tx, c, one(flag(), 1))
+  if not(publish(&mut f, &mut tx)) { perform failed("seed did not publish") }
+}
+// Boid { entity: Entity, x: k }: words [id, namespace, world, x].
+fn boid(): RowSpec { RowSpec { words: 4, fields: [FieldSpec { want: WantEntity, offset: 0 }, FieldSpec { want: WantCopy(k()), offset: 3 }] } }
+fn plan(f: &Fx): Plan ! {failed, div, overflow} { ok(prepare(&catalog(&f.w), boid())) }
+fn word(b: &Vec(u64), i: u64): u64 { match Vec::get(&b, i) { Some(x) => U64::or(x, 0), None => 99999 } }
+// "x@id/namespace/world" of a Boid row.
+fn shown(p: &Plan, r: &Run, slot: u64, world: u64): Text ! {div, overflow} {
+  var buf: Vec(u64) := Vec::new()
+  if write_row(&p, &r, slot, world, &mut buf, 0) { Text::join("", [n(word(&buf, 3)), "@", n(word(&buf, 0)), "/", n(word(&buf, 1)), "/", n(word(&buf, 2))]) } else { "bad" }
+}
+fn looked(p: &Plan, l: Result(Lookup, Text)): Text ! {div, overflow} {
+  match l { Err(e) => e, Ok(Found(r, s)) => shown(&p, &r, s, 0), Ok(NoEntity) => "absent", Ok(MissingComponent) => "missing", Ok(FilterFailed) => "filtered" }
+}
+fn bits(x: u64): List(u64) ! {div, overflow} {
+  var out: List(u64) := Nil
+  var s: u64 := 64
+  while s > 0 { s := s - 1; if U64::and(U64::shr(x, s), 1) == 1 { out := Cons(s, out) } }
+  out
+}
+// Every row of the runs, through `each`.
+fn rows_text(p: &Plan, runs: List(Run), world: u64): Text ! {div, overflow} {
+  var out: List(Text) := Nil
+  var rs := runs
+  var more := true
+  while more { match rs { Nil => { more := false }, Cons(r, tail) => {
+    var ss := bits(r.present)
+    var go := true
+    while go { match ss { Nil => { go := false }, Cons(s, t2) => { out := Cons(shown(&p, &r, s, world), out); ss := t2 } } }
+    rs := tail
+  } } }
+  Text::join(" ", List::reverse(out))
+}
+fn run_ids(runs: List(Run)): List(u64) ! {div, overflow} {
+  var out: List(u64) := Nil
+  var rs := runs
+  var more := true
+  while more { match rs { Nil => { more := false }, Cons(r, tail) => {
+    var ss := bits(r.present)
+    var go := true
+    while go { match ss { Nil => { go := false }, Cons(s, t2) => { out := Cons(run_id(&r, s), out); ss := t2 } } }
+    rs := tail
+  } } }
+  List::reverse(out)
+}
+fn hit_ids(xs: List(Hit)): List(u64) { match xs { Nil => Nil, Cons(h, rest) => Cons(h.entity.id, hit_ids(rest)) } }
+fn scanned(p: &Plan, v: &Version, ns: u64, world: u64): Text ! {failed, div, overflow} { let m := matches(&v, &p); rows_text(&p, ok(scan(&p, &v, ns, &m)), world) }
+fn walked(p: &Plan, tx: &mut Transaction): Text ! {failed, div, overflow} { let m := matches(&tx.base, &p); rows_text(&p, ok(scan_with_log(&p, &mut tx, &m)), 0) }
+fn run_test(name: Text, body: () -> Text ! {failed, div, overflow}): Unit ! {div, fail(Text)} {
+  let result := handle { Ok(body()) } with { failed(e) => Err(e), overflow() => Err("overflow") }
+  match result { Ok(x) => expect(x == "", x), Err(e) => expect(false, e) }
+}
+
+// ---- engine_rows.taut ----
+perform test("a row read builds one row through the transaction and tells a mismatch from an absent entity", () => {
+  run_test("", () => {
+    var f := fixture(2)
+    seed(&mut f)
+    let p := plan(&f)
+    var tx := opened(&f, 0)
+    let first := looked(&p, row_with_log(&p, &mut tx, 0))
+    update(&f, &mut tx, 0, one(k(), 20))
+    let staged := looked(&p, row_with_log(&p, &mut tx, 0))
+    let unmatched := looked(&p, row_with_log(&p, &mut tx, 2))
+    let absent := looked(&p, row_with_log(&p, &mut tx, 99))
+    ok(txn_remove(&catalog(&f.w), &mut tx, 1, k()))
+    let left := looked(&p, row_with_log(&p, &mut tx, 1))
+    ok(txn_despawn(&catalog(&f.w), &mut tx, 0))
+    let despawned := looked(&p, row_with_log(&p, &mut tx, 0))
+    let elsewhere := looked(&p, row_across(&p, &f.w, &mut tx, 1, 0))
+    // Only the plan's filter joins the read set, once.
+    let reads := tx.reads.queries == [[#(k(), true)]] && tx.reads.columns == Nil && tx.reads.absent == Nil
+    let answers := Text::join(" ", [first, staged, unmatched, absent, left, despawned, elsewhere])
+    if answers == "10@0/0/0 20@0/0/0 missing absent missing absent entity namespace is idle" && reads { "" } else { concat("got ", answers) }
+  })
+})
+perform test("prepare_row plans one row as prepare does, without a scan", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := plan(&f)
+    let single := ok(prepare_row(&catalog(&f.w), boid()))
+    let same := plan_lists(&p) && not(plan_lists(&single)) && plan_filter(&p) == plan_filter(&single)
+    var tx := opened(&f, 0)
+    update(&f, &mut tx, 0, one(k(), 20))
+    let m := matches(&tx.base, &single)
+    let refused := match scan_with_log(&single, &mut tx, &m) { Err(e) => e, Ok(_) => "listed" }
+    let refused2 := match scan(&single, &tx.base, 0, &m) { Err(e) => e, Ok(_) => "listed" }
+    let answers := Text::join(" ", [looked(&single, row_with_log(&single, &mut tx, 0)), looked(&single, row_with_log(&single, &mut tx, 1)),
+      looked(&single, row_with_log(&single, &mut tx, 2)), looked(&single, row_with_log(&single, &mut tx, 99)), refused, refused2])
+    if same && answers == "20@0/0/0 11@1/0/0 missing absent the plan of one row cannot scan the plan of one row cannot scan" { "" } else { concat("got ", answers) }
+  })
+})
+perform test("a row read of a mismatching entity conflicts when the entity starts to match", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := plan(&f)
+    var outcomes: List(Bool) := Nil
+    var round: u64 := 0
+    while round < 2 {
+      var reader := opened(&f, 0)
+      let before := looked(&p, row_with_log(&p, &mut reader, 2)) == "missing"
+      var writer := opened(&f, 0)
+      if round == 0 { insert(&f, &mut writer, 2, one(k(), 5)) } else { update(&f, &mut writer, 2, one(k(), 6)) }
+      let wrote := publish(&mut f, &mut writer)
+      set_tick(&mut reader, 3)
+      let landed := publish(&mut f, &mut reader)
+      outcomes := Cons(wrote && (before || round == 1), Cons(landed, outcomes))
+      round := round + 1
+    }
+    if outcomes == [true, true, true, false] { "" } else { "the filter read by a row read is not validated at commit" }
+  })
+})
+perform test("row reads and scans reach every active namespace with the namespace in each Entity", () => {
+  run_test("", () => {
+    var f := fixture(3)
+    seed(&mut f)
+    let p := plan(&f)
+    ok(branch(&mut f.w, 1, 0))
+    ok(set_active(&mut f.w, 1, true))
+    var other := opened(&f, 1)
+    update(&f, &mut other, 0, one(k(), 77))
+    let moved := publish(&mut f, &mut other)
+    var tx := opened(&f, 0)
+    update(&f, &mut tx, 1, one(k(), 12))
+    let theirs := looked(&p, row_across(&p, &f.w, &mut tx, 1, 0))
+    let mine := looked(&p, row_across(&p, &f.w, &mut tx, 0, 1))
+    let unknown := looked(&p, row_across(&p, &f.w, &mut tx, 9, 0))
+    let idle := looked(&p, row_across(&p, &f.w, &mut tx, 2, 0))
+    let both := rows_text(&p, ok(scan_across(&p, &f.w, &mut tx)), 0)
+    let local := walked(&p, &mut tx)
+    var late := opened(&f, 1)
+    update(&f, &mut late, 1, one(k(), 88))
+    let published := publish(&mut f, &mut late)
+    let rebuilt := rows_text(&p, ok(scan_across(&p, &f.w, &mut tx)), 0)
+    let kept := walked(&p, &mut tx)
+    ok(set_active(&mut f.w, 1, false))
+    let narrowed := rows_text(&p, ok(scan_across(&p, &f.w, &mut tx)), 0)
+    let text := Text::join(" | ", [theirs, mine, unknown, idle, both, local, rebuilt, kept, narrowed])
+    if moved && published && text == "77@0/1/0 | 12@1/0/0 | unknown entity namespace | entity namespace is idle | 10@0/0/0 12@1/0/0 77@0/1/0 11@1/1/0 | 10@0/0/0 12@1/0/0 | 10@0/0/0 12@1/0/0 77@0/1/0 88@1/1/0 | 10@0/0/0 12@1/0/0 | 10@0/0/0 12@1/0/0" { "" } else { concat("got ", text) }
+  })
+})
+perform test("rows of a pinned version stay at that version; another world's version is scanned the same way", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := plan(&f)
+    let read := req(version_of(&f.w, 0))
+    let first := scanned(&p, &read, 0, world_tag(&f.w))
+    var tx := opened(&f, 0)
+    update(&f, &mut tx, 0, one(k(), 30))
+    let moved := publish(&mut f, &mut tx)
+    let again := scanned(&p, &read, 0, world_tag(&f.w))
+    let current := scanned(&p, &req(version_of(&f.w, 0)), 0, world_tag(&f.w))
+    let old := looked(&p, row_of(&p, &read, 0, 0))
+    let unmatched := looked(&p, row_of(&p, &read, 0, 2))
+    let absent := looked(&p, row_of(&p, &read, 0, 99))
+    // Another world: same numbering, its own tag in the Entity's world word.
+    var g := Fx { w: req(world_sharing(1, 0, &f.w, 7)) }
+    let empty := scanned(&p, &req(version_of(&g.w, 0)), 0, world_tag(&g.w))
+    var gx := opened(&g, 0)
+    let e := spawn(&mut g, &mut gx)
+    insert(&g, &mut gx, e, one(k(), 5))
+    let landed := publish(&mut g, &mut gx)
+    let theirs := scanned(&p, &req(version_of(&g.w, 0)), 0, world_tag(&g.w))
+    let text := Text::join(" | ", [first, again, current, old, unmatched, absent, empty, theirs])
+    if moved && landed && text == "10@0/0/0 11@1/0/0 | 10@0/0/0 11@1/0/0 | 30@0/0/0 11@1/0/0 | 10@0/0/0 | missing | absent |  | 5@0/0/7" { "" } else { concat("got ", text) }
+  })
+})
+// Seen { entity, x: k, mark: Option(&flag) }: [id, ns, world, x, tag, borrow].
+perform test("a row field Option(&C) holds a borrow of the optional component", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := ok(prepare(&catalog(&f.w), RowSpec { words: 6, fields: [FieldSpec { want: WantEntity, offset: 0 }, FieldSpec { want: WantCopy(k()), offset: 3 }, FieldSpec { want: WantMaybeRef(flag()), offset: 4 }] }))
+    let v := req(version_of(&f.w, 0))
+    let m := matches(&v, &p)
+    var out: List(Text) := Nil
+    var rs := ok(scan(&p, &v, 0, &m))
+    var more := true
+    while more { match rs { Nil => { more := false }, Cons(r, tail) => {
+      var ss := bits(r.present)
+      var go := true
+      while go { match ss { Nil => { go := false }, Cons(s, t2) => {
+        var buf: Vec(u64) := Vec::new()
+        let w := write_row(&p, &r, s, 0, &mut buf, 0)
+        let mark := if word(&buf, 4) == 0 { "none" } else { concat("&", n(borrowed_word(&p, &r, word(&buf, 5), 0))) }
+        out := Cons(Text::join("", [n(word(&buf, 3)), ":", mark]), out)
+        ss := t2
+      } } }
+      rs := tail
+    } } }
+    let text := Text::join(" ", List::reverse(out))
+    if text == "10:none 11:&1" { "" } else { concat("got ", text) }
+  })
+})
+// ---- query_world.taut ----
+perform test("a pinned read of a version keeps its rows after a later commit; a world without the rows has none", () => {
+  run_test("", () => {
+    var f := fixture(2)
+    var tx := opened(&f, 0)
+    let e := spawn(&mut f, &mut tx)
+    insert(&f, &mut tx, e, one(k(), 5))
+    let a := publish(&mut f, &mut tx)
+    let p := ok(prepare(&catalog(&f.w), RowSpec { words: 1, fields: [FieldSpec { want: WantCopy(k()), offset: 0 }] }))
+    let pinned := req(version_of(&f.w, 0))
+    let v1 := one_value(&p, &pinned)
+    var g := Fx { w: req(world_sharing(1, 0, &f.w, 3)) }
+    var gx := opened(&g, 0)
+    let ge := spawn(&mut g, &mut gx)
+    insert(&g, &mut gx, ge, one(flag(), 9))
+    let b := publish(&mut g, &mut gx)
+    let none := scan_count(&p, &req(version_of(&g.w, 0)))
+    var t2 := opened(&f, 0)
+    update(&f, &mut t2, 0, one(k(), 6))
+    let c := publish(&mut f, &mut t2)
+    let fixed := one_value(&p, &pinned)
+    let got := match row_of(&p, &pinned, 0, 0) { Ok(Found(r, s)) => { var buf: Vec(u64) := Vec::new(); if write_row(&p, &r, s, 0, &mut buf, 0) { word(&buf, 0) } else { 0 } }, _ => 0 }
+    let fresh := one_value(&p, &req(version_of(&f.w, 0)))
+    let empty_ns := scan_count(&p, &req(version_of(&f.w, 1)))
+    if a && b && c && v1 == 5 && fixed == 5 && got == 5 && none == 0 && fresh == 6 && empty_ns == 0 { "" } else { "fixed version, other world, other namespace" }
+  })
+})
+fn scan_count(p: &Plan, v: &Version): u64 ! {failed, div, overflow} { let m := matches(&v, &p); len(run_ids(ok(scan(&p, &v, 0, &m)))) }
+fn one_value(p: &Plan, v: &Version): u64 ! {failed, div, overflow} {
+  let m := matches(&v, &p)
+  match ok(scan(&p, &v, 0, &m)) { Cons(r, _) => { var buf: Vec(u64) := Vec::new(); if write_row(&p, &r, 0, 0, &mut buf, 0) { word(&buf, 0) } else { 0 } }, Nil => 0 }
+}
+
+// ---- new ----
+fn arch_of(p: &Plan, v: &Version, id: u64): u64 ! {div, overflow} { match row_of(&p, &v, 0, id) { Ok(Found(r, _)) => r.arch, _ => 999 } }
+perform test("runs of several pages: one run per page, rows in order", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    var tx := opened(&f, 0)
+    var i: u64 := 0
+    while i < 150 { let e := spawn(&mut f, &mut tx); insert(&f, &mut tx, e, one(k(), i * 2)); i := i + 1 }
+    let a := publish(&mut f, &mut tx)
+    let p := plan(&f)
+    let v := req(version_of(&f.w, 0))
+    let m := matches(&v, &p)
+    let runs := ok(scan(&p, &v, 0, &m))
+    var good := len(runs) == 3
+    var expect_id: u64 := 0
+    var rs := runs
+    var more := true
+    while more { match rs { Nil => { more := false }, Cons(r, tail) => {
+      var ss := bits(r.present)
+      var go := true
+      while go { match ss { Nil => { go := false }, Cons(s, t2) => {
+        var buf: Vec(u64) := Vec::new()
+        good := good && write_row(&p, &r, s, 0, &mut buf, 0) && word(&buf, 0) == expect_id && word(&buf, 3) == expect_id * 2
+        expect_id := expect_id + 1
+        ss := t2
+      } } }
+      rs := tail
+    } } }
+    if a && good && expect_id == 150 { "" } else { "pages" }
+  })
+})
+perform test("a plan survives a new archetype: the match set is refreshed, an unchanged table reused", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := plan(&f)
+    let m0 := matches(&req(version_of(&f.w, 0)), &p)
+    var tx := opened(&f, 0)
+    let e := spawn(&mut f, &mut tx)
+    insert(&f, &mut tx, e, one(k(), 40))
+    insert(&f, &mut tx, e, TypedValue { ty: pos(), value: value_of([1, 2], Nil) })
+    let a := publish(&mut f, &mut tx)
+    let v := req(version_of(&f.w, 0))
+    let m1 := rematch(&v, &p, m0)
+    let m2 := rematch(&v, &p, m1)
+    let text := rows_text(&p, ok(scan(&p, &v, 0, &m1)), 0)
+    if a && len(m0.arches) == 2 && m1.arches == List::append(m0.arches, [m1.count - 1]) && m2 == m1 && m1.count == m0.count + 1 && text == "10@0/0/0 11@1/0/0 40@3/0/0" { "" } else { Text::join(" ", ["got", text, n(m1.count), n(len(m0.arches)), n(len(m1.arches)), if m2 == m1 { "same" } else { "diff" }]) }
+  })
+})
+// Opt { x: k, p: Option(pos), name: Option(&name), named: Has(name) }:
+// [x | tag, p0, p1 | tag, borrow | has].
+perform test("optional struct and boxed components, present and absent", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    var tx := opened(&f, 0)
+    insert(&f, &mut tx, 0, TypedValue { ty: pos(), value: value_of([7, 8], Nil) })
+    insert(&f, &mut tx, 0, TypedValue { ty: name(), value: value_of([1], [3, 65, 66, 67]) })
+    let a := publish(&mut f, &mut tx)
+    let p := ok(prepare(&catalog(&f.w), RowSpec { words: 7, fields: [FieldSpec { want: WantCopy(k()), offset: 0 }, FieldSpec { want: WantMaybeCopy(pos()), offset: 1 },
+      FieldSpec { want: WantMaybeRef(name()), offset: 4 }, FieldSpec { want: WantHas(name()), offset: 6 }] }))
+    let v := req(version_of(&f.w, 0))
+    let m := matches(&v, &p)
+    var out: List(Text) := Nil
+    var rs := ok(scan(&p, &v, 0, &m))
+    var more := true
+    while more { match rs { Nil => { more := false }, Cons(r, tail) => {
+      var ss := bits(r.present)
+      var go := true
+      while go { match ss { Nil => { go := false }, Cons(s, t2) => {
+        var buf: Vec(u64) := Vec::new()
+        let w := write_row(&p, &r, s, 0, &mut buf, 0)
+        let b := word(&buf, 5)
+        // name: its row word is the box offset 1 into the blob [3, A, B, C].
+        let named := if word(&buf, 4) == 0 { "-" } else {
+          let off := borrowed_word(&p, &r, b, 0)
+          Text::join(",", [n(borrowed_blob_len(&p, &r, b)), n(borrowed_blob_word(&p, &r, b, off)), n(borrowed_version(&p, &r, b))])
+        }
+        out := Cons(Text::join(":", [n(word(&buf, 0)), n(word(&buf, 1)), n(word(&buf, 2)), n(word(&buf, 3)), named, n(word(&buf, 6))]), out)
+        ss := t2
+      } } }
+      rs := tail
+    } } }
+    let text := Text::join(" ", List::reverse(out))
+    if a && text == "11:0:0:0:-:0 10:1:7:8:4,65,1:1" { "" } else { concat("got ", text) }
+  })
+})
+// borrowed_place resolves a borrow once: its row words and blob are the
+// words borrowed_word / borrowed_blob_word read one at a time.
+fn placed(p: &Plan, r: &Run, w: u64): Text ! {div, overflow} {
+  match borrowed_place(&p, &r, w) {
+    None => "none"
+    Some(b) => {
+      var same := b.blob_len == borrowed_blob_len(&p, &r, w)
+      var i: u64 := 0
+      while i < b.count { if word(&b.words, b.at + i) != borrowed_word(&p, &r, w, i) { same := false }; i := i + 1 }
+      i := 0
+      while i < b.blob_len { if word(&b.blob, b.blob_at + i) != borrowed_blob_word(&p, &r, w, i) { same := false }; i := i + 1 }
+      if not(same) { "differs" } else {
+        Text::join(",", [n(b.count), n(word(&b.words, b.at)), n(b.blob_len), if b.blob_len == 0 { "-" } else { n(word(&b.blob, b.blob_at + 1)) }])
+      }
+    }
+  }
+}
+perform test("borrowed_place resolves a borrow once to the words the per-word accessors read", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    var tx := opened(&f, 0)
+    insert(&f, &mut tx, 0, TypedValue { ty: name(), value: value_of([1], [3, 65, 66, 67]) })
+    let a := publish(&mut f, &mut tx)
+    // R { x: &k, name: Option(&name) }: [borrow | tag, borrow].
+    let p := ok(prepare(&catalog(&f.w), RowSpec { words: 3, fields: [FieldSpec { want: WantRef(k()), offset: 0 }, FieldSpec { want: WantMaybeRef(name()), offset: 1 }] }))
+    let v := req(version_of(&f.w, 0))
+    let m := matches(&v, &p)
+    var out: List(Text) := Nil
+    var rs := ok(scan(&p, &v, 0, &m))
+    var more := true
+    while more { match rs { Nil => { more := false }, Cons(r, tail) => {
+      var ss := bits(r.present)
+      var go := true
+      while go { match ss { Nil => { go := false }, Cons(s, t2) => {
+        var buf: Vec(u64) := Vec::new()
+        let w := write_row(&p, &r, s, 0, &mut buf, 0)
+        let named := if word(&buf, 1) == 0 { concat("absent:", placed(&p, &r, borrow_word(1, s))) } else { placed(&p, &r, word(&buf, 2)) }
+        out := Cons(Text::join("/", [placed(&p, &r, word(&buf, 0)), named, placed(&p, &r, 0)]), out)
+        ss := t2
+      } } }
+      rs := tail
+    } } }
+    let text := Text::join(" ", List::reverse(out))
+    let x := "1,10,0,-/1,1,4,65/none"
+    let y := "1,11,0,-/absent:none/none"
+    if a && (text == concat(concat(x, " "), y) || text == concat(concat(y, " "), x)) { "" } else { concat("got ", text) }
+  })
+})
+perform test("row_of tells a missing entity, a missing component and a failed filter apart", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := ok(prepare_row(&catalog(&f.w), RowSpec { words: 4, fields: [FieldSpec { want: WantEntity, offset: 0 }, FieldSpec { want: WantCopy(k()), offset: 3 }, FieldSpec { want: WantWithout(flag()), offset: 4 }] }))
+    let v := req(version_of(&f.w, 0))
+    let text := Text::join(" ", [looked(&p, row_of(&p, &v, 0, 0)), looked(&p, row_of(&p, &v, 0, 1)), looked(&p, row_of(&p, &v, 0, 2)), looked(&p, row_of(&p, &v, 0, 50))])
+    let refused := match prepare(&catalog(&f.w), RowSpec { words: 2, fields: [FieldSpec { want: WantCopy(9), offset: 0 }] }) { Err(e) => e, Ok(_) => "made" }
+    let outside := match prepare(&catalog(&f.w), RowSpec { words: 2, fields: [FieldSpec { want: WantEntity, offset: 0 }] }) { Err(e) => e, Ok(_) => "made" }
+    if text == "10@0/0/0 filtered missing absent" && refused == "a row field names an unregistered type" && outside == "a row field lies outside the row" { "" } else { concat("got ", text) }
+  })
+})
+perform test("own writes: update, moves into and out of the match set, spawn and despawn show as a query shows them", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    // With(flag) and k: e1 only.
+    let p := ok(prepare(&catalog(&f.w), RowSpec { words: 4, fields: [FieldSpec { want: WantEntity, offset: 0 }, FieldSpec { want: WantCopy(k()), offset: 3 }, FieldSpec { want: WantWith(flag()), offset: 4 }] }))
+    let all := plan(&f)
+    var tx := opened(&f, 0)
+    let s0 := walked(&p, &mut tx)
+    update(&f, &mut tx, 1, one(k(), 21))
+    let s1 := walked(&p, &mut tx)
+    let o1 := overlay(&tx)
+    let marks := wrote_entity(&tx, 1) && not(wrote_entity(&tx, 0)) && wrote_page(&o1, arch_of(&all, &tx.base, 1), 0) && not(wrote_page(&o1, arch_of(&all, &tx.base, 0), 0)) && arch_of(&all, &tx.base, 0) != arch_of(&all, &tx.base, 1)
+    insert(&f, &mut tx, 0, one(flag(), 1))
+    let s2 := walked(&p, &mut tx)
+    ok(txn_remove(&catalog(&f.w), &mut tx, 1, flag()))
+    let s3 := walked(&p, &mut tx)
+    let e := spawn(&mut f, &mut tx)
+    insert(&f, &mut tx, e, one(k(), 30))
+    let s4 := walked(&all, &mut tx)
+    ok(txn_despawn(&catalog(&f.w), &mut tx, 0))
+    let s5 := walked(&all, &mut tx)
+    insert(&f, &mut tx, 2, one(k(), 50))
+    let s6 := walked(&all, &mut tx)
+    // The same ids, in the same order, as the transaction's own query.
+    let m := matches(&tx.base, &all)
+    let ids := run_ids(ok(scan_with_log(&all, &mut tx, &m)))
+    let old := hit_ids(ok(txn_query(&catalog(&f.w), &mut tx, plan_filter(&all))))
+    let mw := matches(&tx.base, &p)
+    let ids_w := run_ids(ok(scan_with_log(&p, &mut tx, &mw)))
+    let old_w := hit_ids(ok(txn_query(&catalog(&f.w), &mut tx, plan_filter(&p))))
+    let text := Text::join(" | ", [s0, s1, s2, s3, s4, s5, s6])
+    let want := "11@1/0/0 | 21@1/0/0 | 21@1/0/0 10@0/0/0 | 10@0/0/0 | 21@1/0/0 30@3/0/0 10@0/0/0 | 21@1/0/0 30@3/0/0 | 21@1/0/0 30@3/0/0 50@2/0/0"
+    if text == want && marks && ids == old && ids_w == old_w { "" } else { Text::join("", ["got ", text, " ids ", n(len(ids)), "/", n(len(old)), if marks { "m" } else { "-" }, if ids == old { "=" } else { "!" }, if ids_w == old_w { "=" } else { "!" }]) }
+  })
+})
+perform test("many logged rows split into runs of 64 and match the transaction's query", () => {
+  run_test("", () => {
+    var f := fixture(1)
+    seed(&mut f)
+    let p := plan(&f)
+    var tx := opened(&f, 0)
+    var i: u64 := 0
+    while i < 100 { let e := spawn(&mut f, &mut tx); insert(&f, &mut tx, e, one(k(), i)); i := i + 1 }
+    let m := matches(&tx.base, &p)
+    let runs := ok(scan_with_log(&p, &mut tx, &m))
+    let ids := run_ids(runs)
+    let old := hit_ids(ok(txn_query(&catalog(&f.w), &mut tx, plan_filter(&p))))
+    if ids == old && len(ids) == 102 && len(runs) == 4 { "" } else { concat("got ", n(len(runs))) }
+  })
+})

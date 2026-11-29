@@ -1,0 +1,52 @@
+// The frame the render MOD hands to the host (docs/users-guide/rendering.md).
+// Everything is an integer in the game's own units, so a frame is the same
+// on every machine; the host turns it into pixels.
+//
+// A `Rect` is one filled rectangle: its lower-left corner (`x`, `y`), its
+// size (`w`, `h`), its colour `rgba` as 0xRRGGBBAA, and its `layer`. The
+// `Camera` is the rectangle of the game's plane the frame shows, y upward.
+// `width` and `height` are the pixel size the frame asks for (the window may
+// differ; offscreen images use it). `clear` is the background, 0xRRGGBBAA.
+// The rectangles are in drawing order: by layer, lower first, and in the
+// order given within a layer; later ones are drawn over earlier ones.
+
+pub(open) struct Rect { x: i64, y: i64, w: i64, h: i64, rgba: i64, layer: i64 }
+pub(open) struct Camera { x: i64, y: i64, w: i64, h: i64 }
+pub(open) struct Frame { camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect) }
+
+// Buckets kept by ascending layer; each bucket holds its rects newest
+// first. Putting one rect in is a walk of the buckets (few layers), so
+// ordering n rects is linear in n, not quadratic.
+pub(open) struct Bucket { layer: i64, items: List(Rect) }
+
+fn put_in(s: Rect, bs: List(Bucket)): List(Bucket) {
+  match bs {
+    Nil => Cons(Bucket { layer: s.layer, items: Cons(s, Nil) }, Nil)
+    Cons(b, rest) => if s.layer == b.layer { Cons(Bucket { layer: b.layer, items: Cons(s, b.items) }, rest) } else if s.layer < b.layer { Cons(Bucket { layer: s.layer, items: Cons(s, Nil) }, Cons(b, rest)) } else { Cons(b, put_in(s, rest)) }
+  }
+}
+
+fn bucketed(xs: List(Rect), acc: List(Bucket)): List(Bucket) {
+  match xs { Nil => acc, Cons(x, rest) => bucketed(rest, put_in(x, acc)) }
+}
+
+// Each bucket's items are newest first: reversing onto the rest restores the
+// given order.
+fn onto(items: List(Rect), tail: List(Rect)): List(Rect) {
+  match items { Nil => tail, Cons(x, rest) => onto(rest, Cons(x, tail)) }
+}
+fn flatten(bs: List(Bucket)): List(Rect) {
+  match bs { Nil => Nil, Cons(b, rest) => onto(b.items, flatten(rest)) }
+}
+
+// Stable: a rect goes after every earlier one of the same layer.
+pub fn by_layer(rects: List(Rect)): List(Rect) { flatten(bucketed(rects, Nil)) }
+
+pub fn build_frame(camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect)): Frame {
+  Frame { camera: camera, width: width, height: height, clear: clear, rects: by_layer(rects) }
+}
+
+// A square of side 1 at a grid cell, for grid games.
+pub fn cell_rect(x: i64, y: i64, rgba: i64, layer: i64): Rect {
+  Rect { x: x, y: y, w: 1, h: 1, rgba: rgba, layer: layer }
+}

@@ -1,0 +1,274 @@
+import std::base
+import std::list
+import std::text_ops
+import "value.taut" { Value, Layout, Registry, layout_of, state_type, type_count, state_count, word_at }
+import "chunk.taut" { Chunk, Segment, tag, stride, has, seg_at, segment_count, segment_cap, box_words, live_box_words }
+import "pages.taut" { Pages, Page, page_at, page_count, leaf_count }
+import "nodes.taut" { at, size }
+import "id_index.taut" { IdIndex, lookup, index_nodes, index_entries }
+import "version.taut" { Version, Arch, Cell, arch_at, arch_count, packed, unpacked, id_layout, ids_of }
+import "conflict.taut" { Changes }
+import "world.taut" { World, catalog, meta, version_of, records_of, pool_size, primary_namespace, record_limit }
+
+// The structural check of store2 (nothing is reference counted, so
+// there is no leak to find): what can break is a version's own agreement.
+// Each problem is one line of text; none means the version is sound.
+
+fn n(x: u64): Text ! {div, overflow} { Text::of_u64(x) }
+fn at_arch(i: u64, what: Text): Text ! {div, overflow} { Text::join("", ["archetype ", n(i), ": ", what]) }
+fn at_page(i: u64, j: u64, what: Text): Text ! {div, overflow} { Text::join("", ["archetype ", n(i), " page ", n(j), ": ", what]) }
+fn popcount(x: u64): u64 ! {div, overflow} { var c: u64 := 0; var s: u64 := 0; while s < 64 { if has(x, s) { c := c + 1 }; s := s + 1 }; c }
+
+// Box words of chunk `c` (layout `l`): every live address in range.
+fn check_boxes(c: &Chunk, l: &Layout, i: u64, j: u64, col: u64, out: &mut List(Text)): Unit ! {div, overflow} {
+  if not(l.boxed) {
+    if segment_count(&c) != 0 { *out := Cons(at_page(i, j, Text::join("", ["plain column ", n(col), " has box segments"])), out) }
+  } else {
+    let k := segment_count(&c)
+    if k > segment_cap() { *out := Cons(at_page(i, j, Text::join("", ["column ", n(col), " has more segments than the cap"])), out) }
+    var bad := false
+    var slot: u64 := 0
+    while slot < 64 {
+      if has(c.present, slot) {
+        let a := word_at(&c.words, slot * stride(&l) + 1 + l.words)
+        if a != 0 {
+          if a < tag() { bad := true } else {
+            let seg := U64::shr(a - tag(), 32)
+            let pos := U64::and(a, 4294967295)
+            match seg_at(c.segments, k, seg) {
+              None => { bad := true }
+              Some(s) => { let len := Vec::len(&s.words); if pos >= len || pos + 1 + word_at(&s.words, pos) > len { bad := true } }
+            }
+          }
+        }
+      }
+      slot := slot + 1
+    }
+    if bad { *out := Cons(at_page(i, j, Text::join("", ["column ", n(col), " addresses a box out of range"])), out) } else {
+      let total := box_words(&c)
+      let live := live_box_words(&c, &l)
+      if live > total || live * 2 < total { *out := Cons(at_page(i, j, Text::join("", ["column ", n(col), " keeps more dead box words than live"])), out) }
+    }
+  }
+}
+fn ascending(xs: List(u64)): Bool { match xs { Nil => true, Cons(a, rest) => match rest { Nil => true, Cons(b, _) => a < b && ascending(rest) } } }
+fn type_words(v: &Vec(u64)): List(u64) ! {div, overflow} { var i := Vec::len(&v); var out: List(u64) := Nil; while i > 0 { i := i - 1; out := Cons(word_at(&v, i), out) }; out }
+
+// One archetype; the number of live rows its ID chunks hold.
+fn check_arch(r: &Registry, v: &Version, i: u64, x: &Arch, out: &mut List(Text)): u64 ! {div, overflow} {
+  let types := type_words(&x.types)
+  let k := Vec::len(&x.types)
+  if not(ascending(types)) { *out := Cons(at_arch(i, "type list not ascending and distinct"), out) }
+  if Vec::len(&x.layouts) != k { *out := Cons(at_arch(i, "layouts do not match the types"), out) }
+  var c: u64 := 0
+  while c < k {
+    let ty := word_at(&x.types, c)
+    match #(layout_of(&r, ty), Vec::get(&x.layouts, c)) {
+      #(Some(want), Some(have)) => if want != have { *out := Cons(at_arch(i, Text::join("", ["column ", n(c), " layout differs from the registry"])), out) }
+      #(None, _) => { *out := Cons(at_arch(i, Text::join("", ["column type ", n(ty), " is not registered"])), out) }
+      _ => {}
+    }
+    c := c + 1
+  }
+  let pages := page_count(&x.pages)
+  if pages != U64::shr(x.rows + 63, 6) { *out := Cons(at_arch(i, "page count does not cover the rows"), out) }
+  var living: u64 := 0
+  var j: u64 := 0
+  while j < pages {
+    match page_at(&x.pages, j) {
+      None => { *out := Cons(at_page(i, j, "missing"), out) }
+      Some(p) => if size(&p.cols) != k + 1 { *out := Cons(at_page(i, j, "wrong number of chunks"), out) } else {
+        match ids_of(&p) {
+          None => {}
+          Some(idc) => {
+            if Vec::len(&idc.words) != 128 { *out := Cons(at_page(i, j, "ID chunk has the wrong size"), out) }
+            if idc.stamp == 0 { *out := Cons(at_page(i, j, "ID chunk has no stamp"), out) }
+            living := living + popcount(idc.present)
+            var s: u64 := 0
+            while s < 64 {
+              if has(idc.present, s) {
+                let row := j * 64 + s
+                let id := word_at(&idc.words, s * 2 + 1)
+                if row >= x.rows { *out := Cons(at_page(i, j, "a row past the high-water mark"), out) }
+                if id >= v.bound { *out := Cons(at_page(i, j, Text::join("", ["entity ", n(id), " at or past the bound"])), out) }
+                match packed(i, row) { Ok(pos) => if lookup(&v.ids, id) != pos { *out := Cons(at_page(i, j, Text::join("", ["entity ", n(id), " is not indexed at its row"])), out) }, Err(_) => {} }
+              }
+              s := s + 1
+            }
+            var col: u64 := 0
+            while col < k {
+              match #(at(&p.cols, col), Vec::get(&x.layouts, col)) {
+                #(Some(ch), Some(l)) => {
+                  if ch.present != idc.present { *out := Cons(at_page(i, j, Text::join("", ["column ", n(col), " present bits differ from the ID chunk"])), out) }
+                  if Vec::len(&ch.words) != 64 * stride(&l) { *out := Cons(at_page(i, j, Text::join("", ["column ", n(col), " has the wrong size"])), out) }
+                  if ch.stamp == 0 { *out := Cons(at_page(i, j, Text::join("", ["column ", n(col), " has no stamp"])), out) }
+                  check_boxes(&ch, &l, i, j, col, &mut out)
+                }
+                _ => {}
+              }
+              col := col + 1
+            }
+          }
+        }
+      }
+    }
+    j := j + 1
+  }
+  if living != x.living { *out := Cons(at_arch(i, "living count differs from the rows"), out) }
+  living
+}
+// The ID chunk entry at a packed position.
+fn id_at(v: &Version, pos: u64): Option(u64) ! {div, overflow} {
+  match unpacked(pos) {
+    None => None
+    Some(p) => match arch_at(&v, p.arch) {
+      None => None
+      Some(x) => match page_at(&x.pages, U64::shr(p.row, 6)) {
+        None => None
+        Some(pg) => match ids_of(&pg) { Some(idc) => if has(idc.present, U64::and(p.row, 63)) { Some(word_at(&idc.words, U64::and(p.row, 63) * 2 + 1)) } else { None }, None => None }
+      }
+    }
+  }
+}
+// Every position the ID index holds points at a row of that entity.
+fn check_index(v: &Version, out: &mut List(Text)): u64 ! {div, overflow} {
+  var count: u64 := 0
+  var rest := index_entries(&v.ids)
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(e, tail) => {
+        count := count + 1
+        if id_at(&v, e.snd) != Some(e.fst) { *out := Cons(Text::join("", ["ID index: entity ", n(e.fst), " points at another row"]), out) }
+        rest := tail
+      }
+    }
+  }
+  count
+}
+fn check_cells(r: &Registry, v: &Version, out: &mut List(Text)): Unit ! {div, overflow} {
+  var orders: List(u64) := Nil
+  var i: u64 := 0
+  while i < size(&v.states) {
+    match at(&v.states, i) {
+      None => {}
+      Some(c) => {
+        let what := Text::join("", ["State cell ", n(i), ": "])
+        match c.value {
+          None => if c.order != 0 { *out := Cons(Text::join("", [what, "ordered but empty"]), out) }
+          Some(val) => {
+            if c.order == 0 { *out := Cons(Text::join("", [what, "set but not ordered"]), out) } else {
+              if member(orders, c.order) { *out := Cons(Text::join("", [what, "shares its set order"]), out) }
+              orders := Cons(c.order, orders)
+            }
+            if i >= state_count(&r) { *out := Cons(Text::join("", [what, "slot not registered"]), out) } else {
+              match state_type(&r, i) {
+                None => {}
+                Some(ty) => match layout_of(&r, ty) {
+                  None => { *out := Cons(Text::join("", [what, "type not registered"]), out) }
+                  Some(l) => if Vec::len(&val.words) != l.words || (not(l.boxed) && Vec::len(&val.blob) != 0) { *out := Cons(Text::join("", [what, "value does not fit its layout"]), out) }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    i := i + 1
+  }
+}
+// The problems of version `v` read with registry `r`, in no particular order.
+pub fn audit_version(r: &Registry, v: &Version): List(Text) ! {div, overflow} {
+  var out: List(Text) := Nil
+  var living: u64 := 0
+  var i: u64 := 0
+  while i < arch_count(&v) { match arch_at(&v, i) { Some(x) => { living := living + check_arch(&r, &v, i, &x, &mut out) }, None => {} }; i := i + 1 }
+  let indexed := check_index(&v, &mut out)
+  if indexed != living { out := Cons(Text::join("", ["ID index holds ", n(indexed), " positions for ", n(living), " rows"]), out) }
+  check_cells(&r, &v, &mut out)
+  out
+}
+fn descending(xs: List(Changes)): Bool { match xs { Nil => true, Cons(a, rest) => match rest { Nil => true, Cons(b, _) => a.revision > b.revision && descending(rest) } } }
+fn prefixed(ns: u64, xs: List(Text)): List(Text) ! {div, overflow} { match xs { Nil => Nil, Cons(x, rest) => Cons(Text::join("", ["namespace ", n(ns), ": ", x]), prefixed(ns, rest)) } }
+// Every namespace of `w`: its version, its counters and its record list.
+pub fn audit_world(w: &World): List(Text) ! {div, overflow} {
+  var out: List(Text) := Nil
+  if primary_namespace(&w) >= pool_size(&w) { out := Cons("primary namespace out of the pool", out) }
+  var ns: u64 := 0
+  while ns < pool_size(&w) {
+    match #(meta(&w, ns), version_of(&w, ns)) {
+      #(Some(m), Some(v)) => {
+        var mine := audit_version(&catalog(&w), &v)
+        if m.next_id < v.bound { mine := Cons("next ID below a live entity", mine) }
+        let records := records_of(&w, ns)
+        let count := U64::of_nat(List::length(records))
+        if count > 2 * record_limit() { mine := Cons("commit records over their limit", mine) }
+        if count != m.kept { mine := Cons("commit record count differs from the kept count", mine) }
+        if not(descending(records)) { mine := Cons("commit records not newest first", mine) }
+        match records { Cons(c, _) => if c.revision > m.number { mine := Cons("a commit record newer than the namespace", mine) }, Nil => {} }
+        if m.floor > m.number { mine := Cons("validation floor above the namespace's number", mine) }
+        out := List::append(prefixed(ns, mine), out)
+      }
+      _ => { out := Cons(Text::join("", ["namespace ", n(ns), ": missing"]), out) }
+    }
+    ns := ns + 1
+  }
+  out
+}
+
+// The words a version reaches, by kind (for memory reports). Chunks a
+// version shares with another are counted in each.
+pub(open) struct Words { rows: u64, boxes_live: u64, boxes_dead: u64, tables: u64, index: u64, states: u64 }
+pub fn total_words(x: &Words): u64 ! {overflow} { x.rows + x.boxes_live + x.boxes_dead + x.tables + x.index + x.states }
+pub fn reachable_words(v: &Version): Words ! {div, overflow} {
+  var rows: u64 := 0
+  var live: u64 := 0
+  var dead: u64 := 0
+  var tables: u64 := size(&v.arches)
+  var i: u64 := 0
+  while i < arch_count(&v) {
+    match arch_at(&v, i) {
+      None => {}
+      Some(x) => {
+        let k := Vec::len(&x.types)
+        // The archetype record, its type and layout vectors, the page table.
+        tables := tables + 5 + k + 2 * k + leaf_count(&x.pages) + page_count(&x.pages) * (k + 1)
+        var j: u64 := 0
+        while j < page_count(&x.pages) {
+          match page_at(&x.pages, j) {
+            None => {}
+            Some(p) => {
+              var c: u64 := 0
+              while c <= k {
+                match at(&p.cols, c) {
+                  None => {}
+                  Some(ch) => {
+                    rows := rows + Vec::len(&ch.words)
+                    let l := match Vec::get(&x.layouts, c) { Some(l) => l, None => id_layout() }
+                    let all := box_words(&ch)
+                    let lw := live_box_words(&ch, &l)
+                    live := live + lw
+                    dead := dead + all - lw
+                  }
+                }
+                c := c + 1
+              }
+            }
+          }
+          j := j + 1
+        }
+      }
+    }
+    i := i + 1
+  }
+  let nodes := index_nodes(&v.ids)
+  var states: u64 := 0
+  i := 0
+  while i < size(&v.states) {
+    match at(&v.states, i) { Some(c) => { states := states + 3 + match c.value { Some(val) => Vec::len(&val.words) + Vec::len(&val.blob), None => 0 } }, None => {} }
+    i := i + 1
+  }
+  Words { rows: rows, boxes_live: live, boxes_dead: dead, tables: tables, index: 64 * (1 + nodes.fst + nodes.snd), states: states }
+}
+fn member(xs: List(u64), x: u64): Bool { match xs { Nil => false, Cons(y, rest) => y == x || member(rest, x) } }

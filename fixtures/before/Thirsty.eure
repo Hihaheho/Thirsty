@@ -1,0 +1,13 @@
+// Fixture for cases/before.taut: the value before in Updated and Removed,
+// a trigger over two events with Or, and declared entities firing Added
+// (declarations.md 「前の値」「Or」「宣言した entity の出来事」). main has
+// before::a (primary) and before::b (inactive at the start).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: before.systems::primary::Go
+
+@ content
+mods = ["before"]

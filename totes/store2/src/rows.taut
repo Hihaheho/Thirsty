@@ -1,0 +1,583 @@
+import std::base
+import std::list
+import std::map
+import "value.taut" { Value, Layout, Registry, layout_of, word_at }
+import "chunk.taut" { Chunk, Row, stride, has, bit, tag, seg_at, segment_count, empty_chunk, fresh_open, open_chunk, open_put, open_clear, freeze, chunk_row }
+import "pages.taut" { Page, page_at, page_count }
+import "nodes.taut" { at, size, array_rev, node_of }
+import "version.taut" { Version, Arch, Component, location, unpacked, arch_at, arch_count, type_column, type_list, ids_of, id_layout }
+import "query.taut" { Clause, Filter, contains, Movement, Group, movement, take_group, note_query }
+import "txn.taut" { Transaction, cmp, shape, component }
+import "world.taut" { World, meta, version_of, pool_size }
+
+// The typed-row read path (README.md): what the engine calls for `query`
+// and `get`. A row type reaches the store as a `RowSpec` (the engine reads
+// it off the row's descriptor): where each field's words go in the row, and
+// what the field is.
+pub(open) enum Want {
+  // `Entity`: 3 words, [id, namespace, world].
+  WantEntity,
+  // `&C`: 1 word, a borrow word (see `borrow_word`).
+  WantRef(u64),
+  // `Option(&C)`: 2 words, [0 | 1, borrow word].
+  WantMaybeRef(u64),
+  // `C` by value: the row words of C, then (boxed layouts) a borrow word
+  // through which the boxes of the value are reached.
+  WantCopy(u64),
+  // `Option(C)`: [0 | 1, then as `WantCopy`].
+  WantMaybeCopy(u64),
+  // `With(C)` / `Without(C)`: no words, a filter only.
+  WantWith(u64), WantWithout(u64),
+  // `Has(C)`: 1 word, 1 when the entity has C.
+  WantHas(u64)
+}
+pub(open) struct FieldSpec { want: Want, offset: u64 }
+pub(open) struct RowSpec { words: u64, fields: List(FieldSpec) }
+
+// A field of the plan: `k` numbers a plan column (`Plan.types`).
+pub(open) enum Kind { KEntity, KRef(u64), KMaybeRef(u64), KCopy(u64), KMaybeCopy(u64), KHas(u64), KFilter }
+pub(open) struct Slot { kind: Kind, offset: u64 }
+// `types`: the component types the row reads, in the order fields first name
+// them (the plan columns); `required`: whether a matching archetype must
+// have the column (otherwise the field is optional or a presence test).
+// `single`: made by `prepare_row`, for `get`; it cannot scan.
+pub(open) struct Plan { words: u64, single: Bool, types: &rc Vec(u64), required: &rc Vec(Bool), layouts: &rc Vec(Layout), slots: List(Slot), filter: Filter }
+
+fn add_col(cols: List(u64 × Bool), t: u64, req: Bool): List(u64 × Bool) {
+  match cols { Nil => [#(t, req)], Cons(c, rest) => if c.fst == t { Cons(#(t, c.snd || req), rest) } else { Cons(c, add_col(rest, t, req)) } }
+}
+fn index_of(cols: List(u64 × Bool), t: u64, i: u64): Option(u64) ! {overflow} {
+  match cols { Nil => None, Cons(c, rest) => if c.fst == t { Some(i) } else { index_of(rest, t, i + 1) } }
+}
+fn want_col(w: &Want): Option(u64 × Bool) {
+  match w {
+    WantRef(t) | WantCopy(t) => Some(#(t, true))
+    WantMaybeRef(t) | WantMaybeCopy(t) | WantHas(t) => Some(#(t, false))
+    _ => None
+  }
+}
+fn width(r: &Registry, w: &Want): Option(u64) ! {overflow} {
+  let copied := (t: u64) => match layout_of(&r, t) { Some(l) => Some(l.words + if l.boxed { 1 } else { 0 }), None => None }
+  match w {
+    WantEntity => Some(3)
+    WantRef(t) | WantHas(t) => match layout_of(&r, t) { Some(_) => Some(1), None => None }
+    WantMaybeRef(t) => match layout_of(&r, t) { Some(_) => Some(2), None => None }
+    WantCopy(t) => copied(t)
+    WantMaybeCopy(t) => match copied(t) { Some(n) => Some(n + 1), None => None }
+    WantWith(t) | WantWithout(t) => match layout_of(&r, t) { Some(_) => Some(0), None => None }
+  }
+}
+fn plan_of(r: &Registry, spec: RowSpec, single: Bool): Result(Plan, Text) ! {div, overflow} {
+  var cols: List(u64 × Bool) := Nil
+  var bad: Option(Text) := None
+  var rest := spec.fields
+  var more := true
+  while more { match rest {
+    Nil => { more := false }
+    Cons(f, tail) => {
+      match width(&r, &f.want) {
+        None => { bad := Some("a row field names an unregistered type") }
+        Some(n) => if f.offset + n > spec.words { bad := Some("a row field lies outside the row") }
+      }
+      match want_col(&f.want) { Some(c) => { cols := add_col(cols, c.fst, c.snd) }, None => {} }
+      rest := tail
+    }
+  } }
+  match bad {
+    Some(e) => Err(e)
+    None => {
+      var slots: List(Slot) := Nil
+      var marks: List(Clause) := Nil
+      rest := spec.fields
+      more := true
+      while more { match rest {
+        Nil => { more := false }
+        Cons(f, tail) => {
+          let k := match want_col(&f.want) { Some(c) => match index_of(cols, c.fst, 0) { Some(i) => i, None => 0 }, None => 0 }
+          let kind := match f.want {
+            WantEntity => KEntity, WantRef(_) => KRef(k), WantMaybeRef(_) => KMaybeRef(k), WantCopy(_) => KCopy(k)
+            WantMaybeCopy(_) => KMaybeCopy(k), WantHas(_) => KHas(k)
+            WantWith(t) => { marks := Cons(With(t), marks); KFilter }
+            WantWithout(t) => { marks := Cons(Without(t), marks); KFilter }
+          }
+          slots := Cons(Slot { kind: kind, offset: f.offset }, slots)
+          rest := tail
+        }
+      } }
+      var types: List(u64) := Nil
+      var reqs: List(Bool) := Nil
+      var layouts: List(Layout) := Nil
+      var clauses: List(Clause) := Nil
+      var cs := cols
+      more := true
+      while more { match cs {
+        Nil => { more := false }
+        Cons(c, tail) => {
+          types := Cons(c.fst, types)
+          reqs := Cons(c.snd, reqs)
+          layouts := Cons(match layout_of(&r, c.fst) { Some(l) => l, None => id_layout() }, layouts)
+          clauses := Cons(if c.snd { Required(c.fst) } else { Optional(c.fst) }, clauses)
+          cs := tail
+        }
+      } }
+      Ok(Plan { words: spec.words, single: single, types: array_rev(types), required: array_rev(reqs), layouts: array_rev(layouts),
+        slots: List::reverse(slots), filter: Filter { clauses: List::append(List::reverse(clauses), List::reverse(marks)) } })
+    }
+  }
+}
+// The plan of a query row (`query` lists).
+pub fn prepare(r: &Registry, spec: RowSpec): Result(Plan, Text) ! {div, overflow} { plan_of(&r, spec, false) }
+// The plan of one row, for `get`: the same fields and filter, and no scan.
+pub fn prepare_row(r: &Registry, spec: RowSpec): Result(Plan, Text) ! {div, overflow} { plan_of(&r, spec, true) }
+pub fn plan_lists(p: &Plan): Bool { not(p.single) }
+pub fn plan_filter(p: &Plan): Filter { p.filter }
+pub fn plan_columns(p: &Plan): u64 ! {overflow} { size(&p.types) }
+fn type_at(p: &Plan, k: u64): u64 { match at(&p.types, k) { Some(t) => t, None => 0 } }
+fn required_at(p: &Plan, k: u64): Bool { match at(&p.required, k) { Some(b) => b, None => false } }
+fn layout_at(p: &Plan, k: u64): Layout { match at(&p.layouts, k) { Some(l) => l, None => id_layout() } }
+
+fn fits(types: List(u64), cs: List(Clause)): Bool {
+  match cs { Nil => true, Cons(c, rest) => {
+    let ok := match c { Required(t) | With(t) => contains(types, t), Without(t) => not(contains(types, t)), _ => true }
+    ok && fits(types, rest)
+  } }
+}
+fn has_required(types: List(u64), cs: List(Clause)): Bool {
+  match cs { Nil => true, Cons(c, rest) => match c { Required(t) => contains(types, t) && has_required(types, rest), _ => has_required(types, rest) } }
+}
+
+// The archetypes of a version a plan matches, ascending. `count` and
+// `last` (the column types of archetype `count - 1`) say which table it was
+// computed on: archetypes are only appended within a namespace's lineage,
+// so `rematch` keeps the answer when the count and the last archetype are
+// the same, tests only the new archetypes when the table grew, and
+// recomputes otherwise (another lineage: a sync, a restore, another world).
+pub(open) struct Matched { count: u64, last: List(u64), arches: List(u64) }
+fn last_types(v: &Version, n: u64): List(u64) ! {div, overflow} {
+  if n == 0 { Nil } else { match arch_at(&v, n - 1) { Some(x) => type_list(&x.types), None => Nil } }
+}
+fn matching_from(v: &Version, p: &Plan, start: u64): List(u64) ! {div, overflow} {
+  var a := arch_count(&v)
+  var out: List(u64) := Nil
+  while a > start { a := a - 1; match arch_at(&v, a) { Some(x) => if fits(type_list(&x.types), p.filter.clauses) { out := Cons(a, out) }, None => {} } }
+  out
+}
+pub fn matches(v: &Version, p: &Plan): Matched ! {div, overflow} {
+  let n := arch_count(&v)
+  Matched { count: n, last: last_types(&v, n), arches: matching_from(&v, &p, 0) }
+}
+pub fn rematch(v: &Version, p: &Plan, prev: Matched): Matched ! {div, overflow} {
+  let n := arch_count(&v)
+  if n < prev.count || prev.count == 0 || last_types(&v, prev.count) != prev.last { matches(&v, &p) } else if n == prev.count { prev } else {
+    Matched { count: n, last: last_types(&v, n), arches: List::append(prev.arches, matching_from(&v, &p, prev.count)) }
+  }
+}
+
+// One page of one archetype, for one plan: the chunk of every plan column
+// (in plan order; `here` false when the archetype has not that optional
+// column), the ID chunk and the rows to read (`present`). `arch` and `page`
+// are the run's place in its version (`log_place()` for a run built from a
+// transaction's log). `namespace` fills the Entity fields of its rows.
+pub(open) struct Col { here: Bool, chunk: Chunk }
+pub(open) struct Run { namespace: u64, arch: u64, page: u64, present: u64, ids: Chunk, cols: &rc Vec(Col) }
+pub fn log_place(): u64 { 18446744073709551615 }
+fn absent_col(): Col ! {div, overflow} { Col { here: false, chunk: empty_chunk(0, 0) } }
+pub fn run_col(r: &Run, k: u64): Option(Col) { at(&r.cols, k) }
+pub fn run_id(r: &Run, slot: u64): u64 ! {div, overflow} { word_at(&r.ids.words, slot * 2 + 1) }
+pub fn run_rows(r: &Run): u64 { r.present }
+
+// Where each plan column is in archetype `x` (None: absent), or None when a
+// required one is missing.
+fn columns_in(p: &Plan, x: &Arch): Option(List(Option(u64))) ! {div, overflow} {
+  var k := size(&p.types)
+  var out: List(Option(u64)) := Nil
+  var ok := true
+  while k > 0 {
+    k := k - 1
+    let c := type_column(&x.types, type_at(&p, k))
+    if c == None && required_at(&p, k) { ok := false }
+    out := Cons(c, out)
+  }
+  if ok { Some(out) } else { None }
+}
+fn page_cols(pg: &Page, cols: List(Option(u64))): List(Col) ! {div, overflow} {
+  match cols {
+    Nil => Nil
+    Cons(c, rest) => Cons(match c { Some(i) => match at(&pg.cols, i) { Some(ch) => Col { here: true, chunk: ch }, None => absent_col() }, None => absent_col() }, page_cols(&pg, rest))
+  }
+}
+fn page_run(ns: u64, arch: u64, page: u64, pg: &Page, cols: List(Option(u64))): Option(Run) ! {div, overflow} {
+  match ids_of(&pg) {
+    None => None
+    Some(idc) => Some(Run { namespace: ns, arch: arch, page: page, present: idc.present, ids: idc, cols: node_of(page_cols(&pg, cols)) })
+  }
+}
+// The runs of archetype `arch` of `v`, page order. Costs one small struct
+// and one page-table walk per page; no row is read.
+pub fn arch_runs(p: &Plan, v: &Version, ns: u64, arch: u64): Result(List(Run), Text) ! {div, overflow} {
+  match arch_at(&v, arch) {
+    None => Err("unknown archetype")
+    Some(x) => match columns_in(&p, &x) {
+      None => Err("the archetype lacks a required column")
+      Some(cols) => {
+        var n := page_count(&x.pages)
+        var out: List(Run) := Nil
+        while n > 0 { n := n - 1; match page_at(&x.pages, n) { Some(pg) => match page_run(ns, arch, n, &pg, cols) { Some(r) => { out := Cons(r, out) }, None => {} }, None => {} } }
+        Ok(out)
+      }
+    }
+  }
+}
+// Every run of the plan in `v` (namespace `ns`): by archetype, then page.
+// Any version works: another namespace's, another world's (pass its `ns`).
+pub fn scan(p: &Plan, v: &Version, ns: u64, m: &Matched): Result(List(Run), Text) ! {div, overflow} {
+  if p.single { Err("the plan of one row cannot scan") } else {
+    var rest := m.arches
+    var out: List(Run) := Nil
+    var err: Option(Text) := None
+    var more := true
+    while more && err == None { match rest {
+      Nil => { more := false }
+      Cons(a, tail) => { match arch_runs(&p, &v, ns, a) { Ok(rs) => { out := List::append(List::reverse(rs), out) }, Err(e) => { err := Some(e) } }; rest := tail }
+    } }
+    match err { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+  }
+}
+
+// A borrow of the component of plan column `k` at row `slot` of a run: the
+// top bit, `k` shifted by 8, and the slot. Never 0. Valid while the run (and
+// so its chunks) is held; resolve it with the `borrowed_*` functions.
+pub fn borrow_word(k: u64, slot: u64): u64 ! {overflow} { tag() + U64::shl(k, 8) + slot }
+pub fn borrow_column(w: u64): u64 ! {overflow} { U64::shr(w - tag(), 8) }
+pub fn borrow_slot(w: u64): u64 ! {overflow} { U64::and(w, 63) }
+fn borrow_base(p: &Plan, r: &Run, w: u64): Option(Chunk × Layout) ! {div, overflow} {
+  if U64::and(w, tag()) == 0 { None } else {
+    let k := borrow_column(w)
+    match run_col(&r, k) { Some(c) => if c.here && has(c.chunk.present, borrow_slot(w)) { Some(#(c.chunk, layout_at(&p, k))) } else { None }, None => None }
+  }
+}
+// Word `i` of the borrowed component's row words.
+pub fn borrowed_word(p: &Plan, r: &Run, w: u64, i: u64): u64 ! {div, overflow} {
+  match borrow_base(&p, &r, w) { Some(b) => word_at(&b.fst.words, borrow_slot(w) * stride(&b.snd) + 1 + i), None => 0 }
+}
+pub fn borrowed_version(p: &Plan, r: &Run, w: u64): u64 ! {div, overflow} {
+  match borrow_base(&p, &r, w) { Some(b) => word_at(&b.fst.words, borrow_slot(w) * stride(&b.snd)), None => 0 }
+}
+// The blob of the borrowed component: its length, and word `i`. A box word
+// inside the component's row words (or inside its blob) is an offset into
+// this blob. 0 / 0 for a component without boxes.
+pub fn borrowed_blob_len(p: &Plan, r: &Run, w: u64): u64 ! {div, overflow} {
+  match borrow_base(&p, &r, w) {
+    None => 0
+    Some(b) => if not(b.snd.boxed) { 0 } else {
+      let a := word_at(&b.fst.words, borrow_slot(w) * stride(&b.snd) + 1 + b.snd.words)
+      if a == 0 { 0 } else { match seg_at(b.fst.segments, segment_count(&b.fst), U64::shr(a - tag(), 32)) { Some(s) => word_at(&s.words, U64::and(a, 4294967295)), None => 0 } }
+    }
+  }
+}
+pub fn borrowed_blob_word(p: &Plan, r: &Run, w: u64, i: u64): u64 ! {div, overflow} {
+  match borrow_base(&p, &r, w) {
+    None => 0
+    Some(b) => if not(b.snd.boxed) { 0 } else {
+      let a := word_at(&b.fst.words, borrow_slot(w) * stride(&b.snd) + 1 + b.snd.words)
+      if a == 0 { 0 } else { match seg_at(b.fst.segments, segment_count(&b.fst), U64::shr(a - tag(), 32)) { Some(s) => word_at(&s.words, U64::and(a, 4294967295) + 1 + i), None => 0 } }
+    }
+  }
+}
+// The borrowed component resolved once, for callers that copy all of it:
+// its row words are `words[at .. at + count]`, its blob `blob[blob_at ..
+// blob_at + blob_len]` (both vectors shared with the chunk, never written).
+// A component without boxes has `blob_len` 0 (and `blob` is `words`).
+// Copy them with one loop each instead of one `borrowed_word` /
+// `borrowed_blob_word` call (column → chunk → segment) per word.
+pub(open) struct Borrowed { words: &rc Vec(u64), at: u64, count: u64, blob: &rc Vec(u64), blob_at: u64, blob_len: u64 }
+pub fn borrowed_place(p: &Plan, r: &Run, w: u64): Option(Borrowed) ! {div, overflow} {
+  match borrow_base(&p, &r, w) {
+    None => None
+    Some(b) => {
+      let c := b.fst
+      let l := b.snd
+      let base := borrow_slot(w) * stride(&l)
+      let a := if l.boxed { word_at(&c.words, base + 1 + l.words) } else { 0 }
+      let seg := if a == 0 { None } else { seg_at(c.segments, segment_count(&c), U64::shr(a - tag(), 32)) }
+      match seg {
+        None => Some(Borrowed { words: c.words, at: base + 1, count: l.words, blob: c.words, blob_at: 0, blob_len: 0 })
+        Some(s) => {
+          let pos := U64::and(a, 4294967295)
+          Some(Borrowed { words: c.words, at: base + 1, count: l.words, blob: s.words, blob_at: pos + 1, blob_len: word_at(&s.words, pos) })
+        }
+      }
+    }
+  }
+}
+// The borrowed component as a store value (a copy), for callers that want one.
+pub fn borrowed_value(p: &Plan, r: &Run, w: u64): Option(Row) ! {div, overflow} {
+  match borrow_base(&p, &r, w) { Some(b) => chunk_row(&b.fst, &b.snd, borrow_slot(w)), None => None }
+}
+
+// A function, not a closure over `r`.
+fn col_of(r: &Run, k: u64): Col ! {div, overflow} { match run_col(&r, k) { Some(c) => c, None => absent_col() } }
+fn put(v: &mut Vec(u64), i: u64, x: u64): Unit { match Vec::get_mut(&mut v, i) { Some(w) => { *w := x }, None => {} } }
+fn copy_words(buf: &mut Vec(u64), at0: u64, c: &Chunk, l: &Layout, slot: u64): Unit ! {div, overflow} {
+  let base := slot * stride(&l) + 1
+  var i: u64 := 0
+  while i < l.words { put(&mut buf, at0 + i, word_at(&c.words, base + i)); i := i + 1 }
+}
+// Row `slot` of run `r` into `buf` at `base`, in the plan's row layout
+// (`buf` grows to `base + words` with zeros if shorter; words of the row
+// that no field covers are left as they are). False when `slot` is not a
+// row of the run. `world` fills the world word of Entity fields.
+pub fn write_row(p: &Plan, r: &Run, slot: u64, world: u64, buf: &mut Vec(u64), base: u64): Bool ! {div, overflow} {
+  if slot >= 64 || not(has(r.present, slot)) { false } else {
+    while Vec::len(&buf) < base + p.words { Vec::push(&mut buf, 0) }
+    var rest := p.slots
+    var ok := true
+    var more := true
+    while more { match rest {
+      Nil => { more := false }
+      Cons(s, tail) => {
+        let o := base + s.offset
+        match s.kind {
+          KEntity => { put(&mut buf, o, run_id(&r, slot)); put(&mut buf, o + 1, r.namespace); put(&mut buf, o + 2, world) }
+          KRef(k) => { if not(col_of(&r, k).here) { ok := false }; put(&mut buf, o, borrow_word(k, slot)) }
+          KMaybeRef(k) => if col_of(&r, k).here { put(&mut buf, o, 1); put(&mut buf, o + 1, borrow_word(k, slot)) } else { put(&mut buf, o, 0); put(&mut buf, o + 1, 0) }
+          KCopy(k) => {
+            let c := col_of(&r, k)
+            let l := layout_at(&p, k)
+            if not(c.here) { ok := false } else { copy_words(&mut buf, o, &c.chunk, &l, slot); if l.boxed { put(&mut buf, o + l.words, borrow_word(k, slot)) } }
+          }
+          KMaybeCopy(k) => {
+            let c := col_of(&r, k)
+            let l := layout_at(&p, k)
+            if c.here { put(&mut buf, o, 1); copy_words(&mut buf, o + 1, &c.chunk, &l, slot); if l.boxed { put(&mut buf, o + 1 + l.words, borrow_word(k, slot)) } } else {
+              var i: u64 := 0
+              while i < 1 + l.words + if l.boxed { 1 } else { 0 } { put(&mut buf, o + i, 0); i := i + 1 }
+            }
+          }
+          KHas(k) => put(&mut buf, o, if col_of(&r, k).here { 1 } else { 0 })
+          KFilter => {}
+        }
+        rest := tail
+      }
+    } }
+    ok
+  }
+}
+
+// `get`: where the row of entity `id` is in `v`, or why it is not a row.
+pub(open) enum Lookup { Found(Run, u64), NoEntity, MissingComponent, FilterFailed }
+pub fn row_of(p: &Plan, v: &Version, ns: u64, id: u64): Result(Lookup, Text) ! {div, overflow} {
+  match unpacked(location(&v, id)) {
+    None => Ok(NoEntity)
+    Some(pos) => match arch_at(&v, pos.arch) {
+      None => Err("invalid entity position")
+      Some(x) => {
+        let keys := type_list(&x.types)
+        if not(has_required(keys, p.filter.clauses)) { Ok(MissingComponent) } else if not(fits(keys, p.filter.clauses)) { Ok(FilterFailed) } else {
+          match columns_in(&p, &x) {
+            None => Ok(MissingComponent)
+            Some(cols) => match page_at(&x.pages, U64::shr(pos.row, 6)) {
+              None => Err("invalid entity position")
+              Some(pg) => match page_run(ns, pos.arch, U64::shr(pos.row, 6), &pg, cols) {
+                None => Err("invalid entity position")
+                Some(run) => if has(run.present, U64::and(pos.row, 63)) { Ok(Found(run, U64::and(pos.row, 63))) } else { Ok(NoEntity) }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- A transaction's own writes over its pinned version ----
+// The log keeps whole new records per entity (`tx.entities`) and the
+// archetype moves (`tx.membership`). `overlay` reads them once: the pages
+// of the pinned version the log touched (by the base position of every
+// written entity) and the moves, in the order a query shows them.
+pub(open) struct Overlay { moves: Movement, touched: Ordmap(u64, Unit) }
+fn page_key(arch: u64, page: u64): u64 ! {overflow} { U64::shl(arch, 32) + page }
+pub fn overlay(tx: &Transaction): Overlay ! {div, overflow} {
+  var touched: Ordmap(u64, Unit) := Ordmap::empty()
+  var rest := Ordmap::entries(tx.entities)
+  var more := true
+  while more { match rest {
+    Nil => { more := false }
+    Cons(e, tail) => { match unpacked(location(&tx.base, e.fst)) { Some(pos) => { touched := Ordmap::insert(touched, page_key(pos.arch, U64::shr(pos.row, 6)), (), cmp) }, None => {} }; rest := tail }
+  } }
+  Overlay { moves: movement(tx.membership), touched: touched }
+}
+pub fn wrote_entity(tx: &Transaction, id: u64): Bool { Ordmap::contains(tx.entities, id, cmp) }
+pub fn wrote_page(o: &Overlay, arch: u64, page: u64): Bool ! {overflow} { Ordmap::get(o.touched, page_key(arch, page), cmp) != None }
+
+fn id_value(id: u64): Value ! {div} { var ws: Vec(u64) := Vec::new(); Vec::push(&mut ws, id); Value { words: &rc ws, blob: &rc Vec::new() } }
+fn low_bits(n: u64): u64 ! {overflow} { if n >= 64 { 18446744073709551615 } else { U64::shl(1, n) - 1 } }
+// A run of at most 64 logged records of one shape `keys`.
+fn log_run(p: &Plan, ns: u64, keys: List(u64), recs: List(u64 × List(Component))): Run ! {div, overflow} {
+  let il := id_layout()
+  var io := fresh_open(stride(&il))
+  var n: u64 := 0
+  var rest := recs
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { let w := open_put(&mut io, &il, n, 0, &id_value(x.fst)); n := n + 1; rest := tail } } }
+  let ids := freeze(io, &empty_chunk(0, stride(&il)), &il, 0)
+  var cols: List(Col) := Nil
+  var k := size(&p.types)
+  while k > 0 {
+    k := k - 1
+    let t := type_at(&p, k)
+    if not(contains(keys, t)) { cols := Cons(absent_col(), cols) } else {
+      let l := layout_at(&p, k)
+      var o := fresh_open(stride(&l))
+      var slot: u64 := 0
+      var rs := recs
+      var go := true
+      while go { match rs { Nil => { go := false }, Cons(x, tail) => { match component(x.snd, t) { Some(row) => { let w := open_put(&mut o, &l, slot, row.version, &row.value) }, None => {} }; slot := slot + 1; rs := tail } } }
+      cols := Cons(Col { here: true, chunk: freeze(o, &empty_chunk(0, stride(&l)), &l, 0) }, cols)
+    }
+  }
+  Run { namespace: ns, arch: log_place(), page: log_place(), present: low_bits(n), ids: ids, cols: node_of(cols) }
+}
+// The runs of the logged records of `ids` (all of shape `keys`), 64 a run.
+fn log_runs(p: &Plan, tx: &Transaction, keys: List(u64), ids: List(u64)): List(Run) ! {div, overflow} {
+  var out: List(Run) := Nil
+  var batch: List(u64 × List(Component)) := Nil
+  var n: u64 := 0
+  var rest := ids
+  var more := true
+  while more { match rest {
+    Nil => { more := false }
+    Cons(id, tail) => {
+      match Ordmap::get(tx.entities, id, cmp) {
+        Some(Some(xs)) => if fits(shape(xs), p.filter.clauses) { batch := Cons(#(id, xs), batch); n := n + 1 }
+        _ => {}
+      }
+      if n == 64 { out := Cons(log_run(&p, tx.namespace, keys, List::reverse(batch)), out); batch := Nil; n := 0 }
+      rest := tail
+    }
+  } }
+  if n > 0 { out := Cons(log_run(&p, tx.namespace, keys, List::reverse(batch)), out) }
+  List::reverse(out)
+}
+// A run of the pinned version with the log applied: rows of entities the
+// transaction despawned or moved out of this archetype leave `present`
+// (a moved entity shows in the run of its new shape); updated rows are
+// rewritten into copies of the plan's chunks of this page.
+pub fn patched_run(p: &Plan, tx: &Transaction, o: &Overlay, r: Run): Run ! {div, overflow} {
+  var present := r.present
+  var updates: List(u64 × List(Component)) := Nil
+  var slot: u64 := 0
+  while slot < 64 {
+    if has(r.present, slot) {
+      let id := run_id(&r, slot)
+      match Ordmap::get(tx.entities, id, cmp) {
+        None => {}
+        Some(None) => { present := U64::and(present, U64::xor(18446744073709551615, bit(slot))) }
+        Some(Some(xs)) => if Ordmap::get(o.moves.seen, id, cmp) != None { present := U64::and(present, U64::xor(18446744073709551615, bit(slot))) } else { updates := Cons(#(slot, xs), updates) }
+      }
+    }
+    slot := slot + 1
+  }
+  if (match updates { Nil => true, _ => false }) { Run { namespace: r.namespace, arch: r.arch, page: r.page, present: present, ids: r.ids, cols: r.cols } } else {
+    var cols: List(Col) := Nil
+    var k := size(&r.cols)
+    while k > 0 {
+      k := k - 1
+      match run_col(&r, k) {
+        None => { cols := Cons(absent_col(), cols) }
+        Some(c) => if not(c.here) { cols := Cons(c, cols) } else {
+          let l := layout_at(&p, k)
+          let t := type_at(&p, k)
+          var op := open_chunk(&c.chunk)
+          var us := updates
+          var go := true
+          while go { match us { Nil => { go := false }, Cons(u, tail) => { match component(u.snd, t) { Some(row) => { let w := open_put(&mut op, &l, u.fst, row.version, &row.value) }, None => {} }; us := tail } } }
+          cols := Cons(Col { here: true, chunk: freeze(op, &c.chunk, &l, 0) }, cols)
+        }
+      }
+    }
+    Run { namespace: r.namespace, arch: r.arch, page: r.page, present: present, ids: r.ids, cols: node_of(cols) }
+  }
+}
+// What the transaction sees: the runs of `scan` over `tx.base` (`m`
+// matched on it), touched pages patched, and after the runs of each
+// archetype the entities the transaction moved into its shape (in the
+// order of their last move); entities moved into a shape the pinned
+// version has no archetype for come last, in first-move order of the
+// shapes.
+// The plan's filter joins the transaction's read set.
+pub fn scan_with_log(p: &Plan, tx: &mut Transaction, m: &Matched): Result(List(Run), Text) ! {div, overflow} {
+  if p.single { Err("the plan of one row cannot scan") } else {
+    note_query(&mut tx, &p.filter)
+    let o := overlay(&tx)
+    var groups := o.moves.groups
+    var rest := m.arches
+    var out: List(Run) := Nil
+    var err: Option(Text) := None
+    var more := true
+    while more && err == None { match rest {
+      Nil => { more := false }
+      Cons(a, tail) => {
+        match arch_runs(&p, &tx.base, tx.namespace, a) {
+          Err(e) => { err := Some(e) }
+          Ok(rs) => {
+            var xs := rs
+            var go := true
+            while go { match xs { Nil => { go := false }, Cons(r, more_rs) => { out := Cons(if wrote_page(&o, a, r.page) { patched_run(&p, &tx, &o, r) } else { r }, out); xs := more_rs } } }
+            let keys := match arch_at(&tx.base, a) { Some(x) => type_list(&x.types), None => Nil }
+            let g := take_group(groups, keys)
+            groups := g.snd
+            out := List::append(List::reverse(log_runs(&p, &tx, keys, g.fst)), out)
+          }
+        }
+        rest := tail
+      }
+    } }
+    var gs := groups
+    more := true
+    while more { match gs { Nil => { more := false }, Cons(g, tail) => { if fits(g.types, p.filter.clauses) { out := List::append(List::reverse(log_runs(&p, &tx, g.types, g.ids)), out) }; gs := tail } } }
+    match err { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+  }
+}
+// `get` through the transaction: a written entity's row comes from its
+// logged record (a one-row run), any other from `row_of` on `tx.base`.
+pub fn row_with_log(p: &Plan, tx: &mut Transaction, id: u64): Result(Lookup, Text) ! {div, overflow} {
+  note_query(&mut tx, &p.filter)
+  match Ordmap::get(tx.entities, id, cmp) {
+    Some(None) => Ok(NoEntity)
+    Some(Some(xs)) => {
+      let keys := shape(xs)
+      if not(has_required(keys, p.filter.clauses)) { Ok(MissingComponent) } else if not(fits(keys, p.filter.clauses)) { Ok(FilterFailed) } else {
+        Ok(Found(log_run(&p, tx.namespace, keys, [#(id, xs)]), 0))
+      }
+    }
+    None => row_of(&p, &tx.base, tx.namespace, id)
+  }
+}
+// The transaction's namespace through its log, every other active
+// namespace at its current version, namespaces ascending.
+pub fn scan_across(p: &Plan, w: &World, tx: &mut Transaction): Result(List(Run), Text) ! {div, overflow} {
+  var ns: u64 := pool_size(&w)
+  var out: List(Run) := Nil
+  var err: Option(Text) := None
+  while ns > 0 && err == None {
+    ns := ns - 1
+    match #(meta(&w, ns), version_of(&w, ns)) {
+      #(Some(mt), Some(v)) => if mt.active {
+        let got := if ns == tx.namespace { let m := matches(&tx.base, &p); scan_with_log(&p, &mut tx, &m) } else { let m := matches(&v, &p); scan(&p, &v, ns, &m) }
+        match got { Ok(rs) => { out := List::append(rs, out) }, Err(e) => { err := Some(e) } }
+      }
+      _ => { err := Some("unknown namespace") }
+    }
+  }
+  note_query(&mut tx, &p.filter)
+  match err { Some(e) => Err(e), None => Ok(out) }
+}
+pub fn row_across(p: &Plan, w: &World, tx: &mut Transaction, ns: u64, id: u64): Result(Lookup, Text) ! {div, overflow} {
+  if ns == tx.namespace { row_with_log(&p, &mut tx, id) } else {
+    match #(meta(&w, ns), version_of(&w, ns)) {
+      #(Some(mt), Some(v)) => if not(mt.active) { Err("entity namespace is idle") } else { note_query(&mut tx, &p.filter); row_of(&p, &v, ns, id) }
+      _ => Err("unknown entity namespace")
+    }
+  }
+}

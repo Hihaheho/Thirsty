@@ -1,0 +1,36 @@
+@0.dump 158
+namespace main::main slot=0 tick=0 primary active
+  spawning::seed id=0
+    spawning::seed v1 {n=0}
+namespace spawning::ahead_ns slot=0 tick=0 primary active
+
+@0.schedule 296
+node 6 spawning.systems::maker order=6
+node 10 spawning.systems::counter order=10
+node 14 spawning.systems::clock order=14
+node 46 spawning.systems::napper order=46
+phase 0 spawning.systems::primary::Go par[6:-/- 10:-/- 46:-/- 14:-/- ]-/-
+members 0: 6,10,46,14
+batch 6
+batch 10
+batch 14
+batch 46
+
+@0.rules 239
+rule spawning.systems::maker query local=2 across=0 cells=
+rule spawning.systems::counter query local=1 across=0 cells=
+rule spawning.systems::clock query local=1 across=0 cells=
+rule spawning.systems::napper query local=1 across=0 cells=
+
+@0.placements 69
+placement spawning.systems::ahead_kid world=spawning::ahead slots=0,
+
+@0.triggers 44
+trigger spawning.systems::ahead_kid main Go
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

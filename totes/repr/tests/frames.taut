@@ -1,0 +1,49 @@
+import "../src/pages.taut" { heap, mark, rewind }
+import "../src/frames.taut" { frames, push_frame, pop_frame }
+perform test("50000 calls reuse one callee frame", () => {
+  let ok := handle {
+    var h := heap(false)
+    let start := mark(&h)
+    var f := frames()
+    let parent := push_frame(&mut h, &mut f, 16, 0, 0, 0)
+    var i: u64 := 0
+    while i < 50000 {
+      let child := push_frame(&mut h, &mut f, 24, parent, 12, 3)
+      pop_frame(&mut h, &mut f, 24, child)
+      i := i + 1
+    }
+    let steady := h.used == 1 && h.peak == 1 && h.cursor == 4096 + 19 + 27
+    rewind(&mut h, start)
+    steady && h.used == 0
+  } with { overflow() => false }
+  expect(ok, "one run page, two frame allocations")
+})
+
+perform test("frames of every size are reused last in, first out, small and large alike", () => {
+  let ok := handle {
+    var h := heap(false)
+    var f := frames()
+    var good := true
+    var sizes: List(u64) := [4, 255, 256, 1000]
+    while good && sizes != Nil {
+      match sizes {
+        Nil => {}
+        Cons(n, rest) => {
+          sizes := rest
+          let a := push_frame(&mut h, &mut f, n, 0, 0, 0)
+          let b := push_frame(&mut h, &mut f, n, a, 0, 0)
+          pop_frame(&mut h, &mut f, n, a)
+          pop_frame(&mut h, &mut f, n, b)
+          // The last one given back comes first; a frame of another size is not taken.
+          let other := push_frame(&mut h, &mut f, n + 1, 0, 0, 0)
+          let first := push_frame(&mut h, &mut f, n, 0, 0, 0)
+          let second := push_frame(&mut h, &mut f, n, 0, 0, 0)
+          let third := push_frame(&mut h, &mut f, n, 0, 0, 0)
+          good := a != b && first == b && second == a && third != a && third != b && other != a && other != b
+        }
+      }
+    }
+    good
+  } with { overflow() => false }
+  expect(ok, "each size has a list of its own")
+})

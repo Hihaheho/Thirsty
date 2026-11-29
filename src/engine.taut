@@ -1,0 +1,1192 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NData, NPackage, NTy }
+import nir::read { nir_read }
+import nir::syntax
+import api::entity_spec { ComponentType }
+import api::worlds { PhaseSubscription, WorldRead }
+import scheduler::declaration { ScheduleDeclaration, bind_schedule }
+import scheduler::schedule { Access, Lattice, Mode, Node, PlanInput, PlanResult, plan, system_node }
+import repr::pages { Heap, heap, mark, rewind }
+import repr::pool { Pool, store_pool }
+import repr::types { HostFunction, Types, at, find, lookup }
+import repr::isa { Image, Operation, image_name }
+import repr::view { Handle }
+import repr::host {
+  Entry, Host, Run, Step, Ticket, close_run, generation_image, host_with_functions, install_generation, live_links, live_tickets,
+  run_step, start_entry, host_generations, host_retain, activate_generation, install_generation_keeping,
+}
+import "stores/worlds.taut" {
+  Change, Numbering, Pin, StateKeys, WorldStore, StoreAudit, TypeBinding, TypeName, audit_finish, audit_held_box, audit_start, audit_store, bind_stored_types,
+  bind_stored_types_keeping, issue_state_slot, new_store, new_store_like, set_namespace_active, state_keys_of, store_primary, type_number,
+}
+import "stores/write.taut" { Declared, Fact, Kept, audit_declared, audit_kept, join_declared, nothing_kept, release_declared_facts }
+import "compiler.taut" { Compiled, CompiledEntry, EntryKind }
+import "content.taut" { Availability, ReadDef, TriggerDef }
+import "entities.taut" { LocatedDeclaration, resolve_entities }
+import "project.taut" { Project, with_packages }
+import "registration.taut" { LocatedRegistration, Registered, WorldPool, main_of, main_world_id, register_worlds }
+import "schema.taut" { ComponentSchema, check_schemas }
+import "stored.taut" { data_named }
+import "readers.taut" {
+  Target, install_error, checked, items_of, part_of, texts_of,
+  component_types, decode_declarations, phase_subscription, placement_targets, registrations_of, schedule_declaration, world_reads,
+}
+import "program.taut" {
+  Program, RunRule, check_phases, check_reads, check_worlds, paused_systems, placement_of, registered_project,
+  run_index, run_rules, start_names, tote_loaded_names, tote_names, trigger_defs, validate_action_names, validate_availability,
+}
+import "placement.taut" { BoundType, EntityBinding, apply_content }
+import repr::parked { Parked, ParkedSet, entries, parked_empty }
+import repr::descriptor { Descriptor, Field }
+import "plans.taut" { PlanCache, plans_empty }
+import "profile.taut" { Prof, prof_new }
+import "model.taut" { EntityAt, HeldReads, Letter, Listener, NsMaterial, Pending, Request, RowPlan, SiteOp, Version }
+import repr::transfer { External, Object }
+import "facts.taut" { listeners_of }
+import "render.taut" { Presented, audit_frames }
+import "sharing.taut" { Sharing, registration_ops, sharing_of }
+import "starts.taut" { start_rows }
+
+// The engine (docs/design/repr.md §7, docs/design/store.md):
+// one heap, the host that runs the generations in it, and the worlds stored
+// in it. It is not copied: every operation takes it by `&mut`.
+//
+// This file installs a generation: it evaluates the registration and
+// declaration entries under ISA 3, decodes them (readers.taut, program.taut),
+// binds the stored types to the worlds and places the declared entities
+// (placement.taut). Stepping the worlds is src/play.taut and src/driver.taut.
+
+// A registered world with what the engine keeps of it besides its store:
+// whether it is paused (its time does not advance) and free-running, the
+// continuations parked in it, the material of its same-world triggers per
+// namespace, and the facts of explicit commits held for the next judgement
+// point in it.
+pub(open) struct Realm {
+  id: Text, named: WorldStore, paused: Bool, free: Bool,
+  parked: ParkedSet, material: List(NsMaterial), held: List(Fact)
+}
+
+// The value type of a State or WorldState operation of a generation: `name`
+// is its public ID, the type as the operation's name writes it.
+pub(open) struct StateType { name: Text, ty: NTy, descriptor: u64, world: u64 }
+
+// The descriptors of the types the engine itself builds and reads, looked up
+// once per generation: `Entity`, and `Place` (the result of `place_here`).
+pub(open) struct Known { entity: Option(u64), place: Option(u64) }
+
+// What the engine keeps per installed generation. `map` joins the descriptor
+// numbers of its image with the worlds' type numbers; `bindings` is what was
+// bound, in order (every world binds the same list in the same order).
+// `carried`: the stored types of the generations before that this one's
+// content does not register, bound to the descriptors its image keeps for
+// them (the worlds may still hold their values; content cannot write them).
+pub(open) struct Generation {
+  id: u64, map: Numbering, datas: List(NData), bindings: List(TypeBinding), carried: List(TypeBinding),
+  types: List(BoundType), states: List(StateType), known: Known
+}
+
+// A generation other than the one in use that a parked continuation still
+// runs in: the one in use before a reload, or the code a load read. While
+// such a continuation is answered it is put in use (`enter_generation`).
+pub(open) struct Other {
+  id: u64, datas: List(NData), bindings: List(TypeBinding), carried: List(TypeBinding), types: List(BoundType), states: List(StateType), known: Known,
+  program: Program, plans: List(RowPlan), entity: Option(EntityAt)
+}
+
+pub(open) struct Engine {
+  heap: Heap, pool: Pool, host: Host,
+  // The registered worlds, `main` first and the others in registration
+  // order; `at` is the one in focus, the world being stepped (or the home of
+  // the trigger that runs). The world type number of each State slot is the
+  // same in every world.
+  worlds: Vec(Realm), at: u64, keys: StateKeys,
+  generation: Generation, program: Program, others: List(Other),
+  bindings: List(EntityBinding),
+  // What placing the declarations published in main's primary, not yet
+  // delivered to the triggers; released with `release_declared`.
+  declared: Declared,
+  // The totes whose `ToteLoaded` is not delivered yet, in package order.
+  loaded: List(Text),
+  diagnostics: List(Text),
+  // ---- stepping (src/play.taut, src/driver.taut) ----
+  // The same-world triggers.
+  listeners: List(Listener),
+  // The operation of each effect site of the generation in use, once it was
+  // reached, and the plan of each query row by its descriptor number.
+  sites: Vec(Option(SiteOp)), plans: List(RowPlan), entity: Option(EntityAt),
+  // (owner, world type number, State slot), as issued.
+  slots: List(Text × u64 × u64),
+  // The boxes of the values before that the triggers' material and the held
+  // facts of the worlds refer to (freed when a step ends with none left).
+  kept: Kept,
+  // The versions the run in focus reads with `query_in_world`, those parked
+  // `PhaseDone` triggers keep, and what content asked for, as (the world the
+  // request is for, the request), in request order.
+  reads: List(Version), kept_reads: List(HeldReads), requests: List(Text × Request),
+  // What tools show of this step: what `query_across` and `world_inbox`
+  // read, newest first, each as its text. `observing`: whether that text is
+  // built at all (on in a new engine; a run that shows no dump turns it off
+  // with `set_observing`, and then `observations` stays empty).
+  observations: List(Text), observing: Bool,
+  // The tickets from before this step that it woke (through a copy) or
+  // dropped: set aside until the step ends, so that a failing step can put
+  // them back. `step_mark`: the ticket mark when the step began.
+  spent: List(Ticket), step_mark: u64,
+  // The letters this step took out of `requests` (read and past): freed when it ends.
+  gone: List(Letter),
+  planned: PlanCache, prof: Prof,
+  // What the worlds handed to the host with `present_frame` and the host has
+  // not taken yet: the latest value per world (src/render.taut).
+  frames: List(Presented),
+  // `--trace` (src/trace.taut): the lines since they were last taken, newest
+  // first; None when tracing is off. `wakes`: what a parked run wakes with
+  // when that is not `()`, by its world, namespace and owner, for its line.
+  trace: Option(List(Text)), wakes: List(Text × Text),
+  // Counts since the engine was made: interpreter instructions, runs
+  // started or resumed, host operations answered, published commits.
+  ops: u64, runs: u64, asks: u64, commits: u64,
+  // ---- one execution for several namespaces (src/sharing.taut, src/play.taut) ----
+  // `sharing`: which systems may share, from the generation in use. `share`:
+  // whether the engine shares at all (`--no-share` turns it off). `done`: the
+  // executions that ran in this step of the world in focus, for the later
+  // namespaces to take. `judged`: the facts of the last judgement point.
+  // `taken`: executions a namespace took from another namespace's instead of
+  // running; `candidates`: system executions that would have run in a world
+  // with several active namespaces (both since the engine was made).
+  // `share_now`: whether the world in focus is stepped with sharing (more than
+  // one active namespace, sharing on, not tracing).
+  sharing: Sharing, share: Bool, share_now: Bool, done: List(Done), judged: List(Fact), taken: u64, candidates: u64
+}
+
+// An execution of system `name` that namespace `ns` ran in this step of its
+// world, which a later namespace may take (src/play.taut): the revisions
+// before and after it (each held by one reference here), the entity
+// counter before and after, the facts of its judgement point and the change
+// its commit recorded.
+pub(open) struct Done {
+  name: Text, ns: u64, before: Pin, after: Pin, next_before: u64, next_after: u64, facts: List(Fact), info: Change
+}
+
+// ---- evaluating an entry ------------------------------------------------------
+
+fn budget(): i64 { 10000000000 }
+
+// The name the host knows a declaration entry by. Systems and triggers keep
+// their registration names.
+fn entry_key(index: i64): Text ! {div} { concat("thirsty::entry#", Text::of_i64(index)) }
+
+fn evaluated(k: &EntryKind): Bool {
+  match k { SystemEntry => false, TriggerEntry => false, ActionEntry => false, StartEntry => false, _ => true }
+}
+
+fn host_entries(entries: List(CompiledEntry), index: i64): List(Entry) ! {div, overflow} {
+  match entries {
+    Nil => Nil
+    Cons(e, rest) => {
+      let tail := host_entries(rest, index + 1)
+      if evaluated(&e.kind) { Cons(Entry { registration: entry_key(index), function: e.id }, tail) } else { tail }
+    }
+  }
+}
+
+fn run_entries(entries: List(CompiledEntry), system: Bool): List(Entry) {
+  match entries {
+    Nil => Nil
+    Cons(e, rest) => {
+      let tail := run_entries(rest, system)
+      let one := Entry { registration: e.name, function: e.id }
+      match e.kind {
+        SystemEntry => if system { Cons(one, tail) } else { tail }
+        TriggerEntry => if system { tail } else { Cons(one, tail) }
+        _ => tail
+      }
+    }
+  }
+}
+
+// What an entry gives, by its kind.
+enum Decoded {
+  Worlds(List(LocatedRegistration)), Subscription(Option(PhaseSubscription)), Schedule(ScheduleDeclaration),
+  Entities(List(LocatedDeclaration)), Components(List(ComponentType)), Placed(Option(List(Target))),
+  Reads(List(WorldRead)), Runs(List(Text)), Nothing
+}
+
+// The values of an entry by its `item`: the list it returns, or its one value.
+fn entry_items(h: &Heap, ts: &Types, e: &CompiledEntry, v: Handle): List(Handle) ! {install_error, div, overflow} {
+  if e.item == "" { items_of(&h, &ts, v) } else { [v] }
+}
+fn part_items(h: &Heap, ts: &Types, e: &CompiledEntry, v: Handle): List(Handle) ! {install_error, div, overflow} {
+  match part_of(&h, &ts, v, e.part) { Some(p) => items_of(&h, &ts, p), None => Nil }
+}
+
+fn decode(h: &Heap, ts: &Types, e: &CompiledEntry, v: Handle): Decoded ! {install_error, div, overflow} {
+  match e.kind {
+    WorldsEntry => Worlds(registrations_of(&h, &ts, e.name, e.item, v))
+    SubscriptionEntry => match part_of(&h, &ts, v, e.part) { None => Subscription(None), Some(p) => Subscription(Some(phase_subscription(&h, &ts, p))) }
+    ScheduleEntry => Schedule(schedule_declaration(&h, &ts, v))
+    EntitiesEntry => Entities(checked(decode_declarations(&h, &ts, e.name, entry_items(&h, &ts, e, v))))
+    ComponentsEntry => Components(component_types(&h, &ts, entry_items(&h, &ts, e, v)))
+    PlacementEntry => match part_of(&h, &ts, v, e.part) { None => Placed(None), Some(p) => Placed(Some(placement_targets(&h, &ts, p))) }
+    ReadsEntry => Reads(world_reads(&h, &ts, part_items(&h, &ts, e, v)))
+    RunsEntry => match part_of(&h, &ts, v, e.part) { None => Runs(Nil), Some(p) => Runs(texts_of(&h, &ts, p)) }
+    _ => Nothing
+  }
+}
+
+fn stepped(h: &Heap, ts: &Types, e: &CompiledEntry, step: Step): Result(Decoded, Text) ! {div, overflow} {
+  match step {
+    RunValue(v) => handle { Ok(decode(&h, &ts, e, v)) } with { install_error(m) => Err(m) }
+    RunFailed(m) => Err(Text::join("", [e.name, ": ", m]))
+    RunTrapped(m) => Err(Text::join("", [e.name, ": ", m]))
+    RunExhausted => Err(concat("declaration ran out of fuel: ", e.name))
+    RunAsked(_) => Err(concat("declaration did not return a pure value: ", e.name))
+  }
+}
+
+// Runs entry `index` to its value and decodes it. The run area is taken and
+// given back here: the value is read before the run is closed, and what is
+// returned owns nothing of the heap.
+fn evaluate(h: &mut Heap, pool: &mut Pool, host: &Host, ts: &Types, e: &CompiledEntry, index: i64): Decoded ! {install_error, div, overflow, divzero} {
+  let start := mark(&h)
+  let decoded := match start_entry(&mut h, &host, entry_key(index), Nil, budget()) {
+    Err(m) => Err(Text::join("", [e.name, ": ", m]))
+    Ok(r) => {
+      var run := r
+      let step := run_step(&mut h, &host, &mut run)
+      let out := stepped(&h, &ts, e, step)
+      if close_run(&mut h, &mut pool, &host, &mut run) { out } else { Err(concat("the run of a declaration did not close: ", e.name)) }
+    }
+  }
+  rewind(&mut h, start)
+  checked(decoded)
+}
+
+// ---- collecting the content ---------------------------------------------------
+
+fn world_registrations(
+  h: &mut Heap, pool: &mut Pool, host: &Host, ts: &Types, entries: List(CompiledEntry), index: i64
+): List(LocatedRegistration) ! {install_error, div, overflow, divzero} {
+  match entries {
+    Nil => Nil
+    Cons(e, rest) => match e.kind {
+      WorldsEntry => {
+        let here := match evaluate(&mut h, &mut pool, &host, &ts, &e, index) { Worlds(xs) => xs, _ => Nil }
+        List::append(here, world_registrations(&mut h, &mut pool, &host, &ts, rest, index + 1))
+      }
+      _ => world_registrations(&mut h, &mut pool, &host, &ts, rest, index + 1)
+    }
+  }
+}
+
+struct Content {
+  nodes: List(Node), schedules: List(ScheduleDeclaration),
+  declarations: List(LocatedDeclaration), components: List(ComponentType), placements: List(Availability),
+  subscriptions: List(Text × PhaseSubscription), reads: List(ReadDef), facts: List(Text × List(Text))
+}
+
+fn read_defs(name: Text, xs: List(WorldRead)): List(ReadDef) {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(ReadDef { name: name, read: x }, read_defs(name, rest)) }
+}
+
+fn with_decoded(c: Content, r: &Registered, e: &CompiledEntry, d: Decoded): Content ! {install_error, div} {
+  match d {
+    Subscription(Some(sub)) => Content { nodes: c.nodes, schedules: c.schedules, declarations: c.declarations, components: c.components,
+      placements: c.placements, subscriptions: Cons(#(e.name, sub), c.subscriptions), reads: c.reads, facts: c.facts }
+    Schedule(s) => Content { nodes: c.nodes, schedules: Cons(s, c.schedules), declarations: c.declarations, components: c.components,
+      placements: c.placements, subscriptions: c.subscriptions, reads: c.reads, facts: c.facts }
+    Entities(xs) => Content { nodes: c.nodes, schedules: c.schedules, declarations: List::append(xs, c.declarations), components: c.components,
+      placements: c.placements, subscriptions: c.subscriptions, reads: c.reads, facts: c.facts }
+    Components(xs) => Content { nodes: c.nodes, schedules: c.schedules, declarations: c.declarations, components: List::append(xs, c.components),
+      placements: c.placements, subscriptions: c.subscriptions, reads: c.reads, facts: c.facts }
+    Placed(Some(targets)) => Content { nodes: c.nodes, schedules: c.schedules, declarations: c.declarations, components: c.components,
+      placements: Cons(placement_of(e.name, r, targets), c.placements), subscriptions: c.subscriptions, reads: c.reads, facts: c.facts }
+    Reads(xs) => Content { nodes: c.nodes, schedules: c.schedules, declarations: c.declarations, components: c.components,
+      placements: c.placements, subscriptions: c.subscriptions, reads: List::append(read_defs(e.name, xs), c.reads), facts: c.facts }
+    Runs(xs) => Content { nodes: c.nodes, schedules: c.schedules, declarations: c.declarations, components: c.components,
+      placements: c.placements, subscriptions: c.subscriptions, reads: c.reads, facts: Cons(#(e.name, xs), c.facts) }
+    _ => c
+  }
+}
+
+// Every list is in entry order. A system's schedule node has the position of
+// its entry as its ID and order.
+fn collect(
+  h: &mut Heap, pool: &mut Pool, host: &Host, ts: &Types, r: &Registered, entries: List(CompiledEntry), index: i64
+): Content ! {install_error, div, overflow, divzero} {
+  match entries {
+    Nil => Content { nodes: Nil, schedules: Nil, declarations: Nil, components: Nil, placements: Nil, subscriptions: Nil, reads: Nil, facts: Nil }
+    Cons(e, rest) => {
+      let c := collect(&mut h, &mut pool, &host, &ts, r, rest, index + 1)
+      match e.kind {
+        WorldsEntry => c
+        SystemEntry => {
+          let access := Access { components: Nil, rows: Nil, named: Nil, world: [LatWrite] }
+          Content { nodes: Cons(system_node(index, index, e.name, access), c.nodes), schedules: c.schedules, declarations: c.declarations,
+            components: c.components, placements: c.placements, subscriptions: c.subscriptions, reads: c.reads, facts: c.facts }
+        }
+        k => if evaluated(&k) { with_decoded(c, r, &e, evaluate(&mut h, &mut pool, &host, &ts, &e, index)) } else { c }
+      }
+    }
+  }
+}
+
+// ---- binding the stored types ---------------------------------------------------
+
+fn bound_named(xs: &List(BoundType), id: Text): Bool { match xs { Nil => false, Cons(x, rest) => x.id == id || bound_named(rest, id) } }
+
+// The component types in registration order, each with the descriptor of its
+// compiled type in this image. `world` is filled in once they are bound.
+fn component_bindings(ts: &Types, datas: &List(NData), components: List(ComponentType), seen: List(BoundType)): List(BoundType) ! {install_error, div, overflow} {
+  match components {
+    Nil => List::reverse(seen)
+    Cons(c, rest) => {
+      if bound_named(&seen, c.id) { perform install_error(Text::join("", ["duplicate registered component ", c.id])) }
+      let ty := match data_named(datas, c.type_name) {
+        Some(d) => NTy::NData(d.name, Nil)
+        None => perform install_error(concat("unknown compiled data type: ", c.type_name))
+      }
+      match lookup(&ts, ty) {
+        None => perform install_error(Text::join("", ["the generation has no layout for component ", c.id, " (", c.type_name, ")"]))
+        Some(descriptor) => component_bindings(&ts, datas, rest, Cons(BoundType { id: c.id, type_name: c.type_name, ty: ty, descriptor: descriptor, world: 0 }, seen))
+      }
+    }
+  }
+}
+
+fn find_byte(t: Text, byte: u64, i: u64): Option(u64) ! {div} {
+  if i >= Text::len(t) { None } else {
+    match Text::byte(t, i) {
+      Some(b) => if U64::of_u8(b) == byte { Some(i) } else { find_byte(t, byte, handle { i + 1 } with { overflow() => i }) }
+      None => None
+    }
+  }
+}
+fn leaf(name: Text): Text ! {div} { match List::last(Text::split_on(name, 58)) { Some(s) => s, None => name } }
+
+// The host functions the rows of a query close over (`rows_iter` and its
+// `query_in_world` form): what the engine answers when content iterates
+// rows. A continuation holding one can be saved.
+fn row_functions(): List(HostFunction) {
+  let row := NStd("$type", Nil)
+  [
+    HostFunction { name: "thirsty::rows_iter", captures: [row, NBool], saveable: true },
+    HostFunction { name: "thirsty::world_rows_iter", captures: [row, NText], saveable: true }
+  ]
+}
+
+// An operation name as the compiler writes it: `state_set@Counter` is the
+// operation `state_set` at the type `Counter`; a name can carry its module
+// path (`api::src::world::spawn`).
+pub(open) struct OpName { op: Text, at: Text }
+pub fn op_name(name: Text): OpName ! {div} {
+  match find_byte(name, 64, 0) {
+    None => OpName { op: leaf(name), at: "" }
+    Some(i) => OpName { op: leaf(Text::slice_or_empty(name, 0, i)), at: Text::slice_or_empty(name, handle { i + 1 } with { overflow() => i }, Text::len(name)) }
+  }
+}
+fn is_state_op(op: Text): Bool { op == "state_get" || op == "state_set" || op == "world_state_get" || op == "world_state_set" }
+
+fn state_named(xs: &List(StateType), descriptor: u64): Bool { match xs { Nil => false, Cons(x, rest) => x.descriptor == descriptor || state_named(rest, descriptor) } }
+fn component_with(xs: &List(BoundType), descriptor: u64): Bool { match xs { Nil => false, Cons(x, rest) => x.descriptor == descriptor || component_with(rest, descriptor) } }
+
+fn state_of(ts: &Types, o: &Operation, at: Text): StateType ! {install_error, div, overflow} {
+  match o.args {
+    Cons(ty, Nil) => match lookup(&ts, ty) {
+      Some(descriptor) => StateType { name: at, ty: ty, descriptor: descriptor, world: 0 }
+      None => perform install_error(concat("the generation has no layout for the State type ", at))
+    }
+    _ => perform install_error(concat("a State operation does not take one value: ", at))
+  }
+}
+
+// The value types of the State and WorldState operations the image declares,
+// in declaration order, each once. A type that is also a component keeps the
+// component's binding and is not listed.
+fn state_types_of(img: &Image, types: &List(BoundType)): List(StateType) ! {install_error, div, overflow} {
+  var i: u64 := 0
+  var found: List(StateType) := Nil
+  while i < Vec::len(&img.declarations) {
+    match Vec::get(&img.declarations, i) {
+      None => {}
+      Some(o) => {
+        let name := op_name(image_name(&img, o.name))
+        if is_state_op(name.op) {
+          let s := state_of(&img.types, o, name.at)
+          if not(state_named(&found, s.descriptor)) && not(component_with(types, s.descriptor)) { found := Cons(s, found) }
+        }
+      }
+    }
+    i := i + 1
+  }
+  List::reverse(found)
+}
+
+fn known_types(img: &Image): Known ! {div, overflow} {
+  var i: u64 := 0
+  var place: Option(u64) := None
+  while i < Vec::len(&img.declarations) {
+    match Vec::get(&img.declarations, i) {
+      None => {}
+      Some(o) => if op_name(image_name(&img, o.name)).op == "place_here" { place := lookup(&img.types, o.result) }
+    }
+    i := i + 1
+  }
+  Known { entity: lookup(&img.types, NTy::NData("Entity", Nil)), place: place }
+}
+
+fn type_bindings(xs: &List(BoundType)): List(TypeBinding) {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(TypeBinding { key: TypeName { id: x.id, version: Succ(Zero) }, descriptor: x.descriptor }, type_bindings(rest)) }
+}
+fn state_bindings(xs: &List(StateType)): List(TypeBinding) {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(TypeBinding { key: TypeName { id: x.name, version: Succ(Zero) }, descriptor: x.descriptor }, state_bindings(rest)) }
+}
+
+fn numbered_types(im: &Numbering, xs: List(BoundType)): List(BoundType) ! {install_error, div} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => match type_number(&im, x.descriptor) {
+      Some(n) => Cons(BoundType { id: x.id, type_name: x.type_name, ty: x.ty, descriptor: x.descriptor, world: n }, numbered_types(&im, rest))
+      None => perform install_error(concat("a component type was not bound: ", x.id))
+    }
+  }
+}
+fn numbered_states(im: &Numbering, xs: List(StateType)): List(StateType) ! {install_error, div} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => match type_number(&im, x.descriptor) {
+      Some(n) => Cons(StateType { name: x.name, ty: x.ty, descriptor: x.descriptor, world: n }, numbered_states(&im, rest))
+      None => perform install_error(concat("a State type was not bound: ", x.name))
+    }
+  }
+}
+
+// ---- the worlds -------------------------------------------------------------------
+
+fn activated(w: &mut WorldStore, slots: List(Nat)): Unit ! {install_error} {
+  match slots {
+    Nil => {}
+    Cons(s, rest) => { checked(set_namespace_active(&mut w, U64::of_nat(s), true)); activated(&mut w, rest) }
+  }
+}
+
+fn pool_world(h: &mut Heap, pool: &mut Pool, w: &WorldPool): WorldStore ! {install_error, div, overflow} {
+  match new_store(&mut h, &mut pool, w.id, U64::of_nat(List::length(w.names)), U64::of_nat(w.primary)) {
+    None => perform install_error(concat("primary namespace outside the pool of world ", w.id))
+    Some(made) => {
+      var world := made
+      activated(&mut world, w.active)
+      world
+    }
+  }
+}
+
+fn realm_of(w: &WorldPool, world: WorldStore): Realm {
+  Realm { id: w.id, named: world, paused: w.paused, free: w.free, parked: parked_empty(), material: Nil, held: Nil }
+}
+
+// `main` and after it the other worlds, each with the same types bound in
+// the same order as `main` (a sync needs the two worlds to number their
+// types alike).
+fn other_worlds(h: &mut Heap, pool: &mut Pool, ts: &Types, bindings: List(TypeBinding), pools: List(WorldPool), main: Realm): Vec(Realm) ! {install_error, div, overflow} {
+  var out: Vec(Realm) := Vec::new()
+  Vec::push(&mut out, main)
+  var rest := pools
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(w, tail) => {
+        rest := tail
+        if w.id != main_world_id() {
+          var world := pool_world(&mut h, &mut pool, &w)
+          let ^map := checked(bind_stored_types(&mut world, &ts, bindings))
+          Vec::push(&mut out, realm_of(&w, world))
+        }
+      }
+    }
+  }
+  out
+}
+
+// ---- install ------------------------------------------------------------------------
+
+fn compiled_package(source: Text): NPackage ! {install_error, div} {
+  match nir::parse(source) {
+    Err(d) => perform install_error(d.message)
+    Ok(tree) => match nir_read(tree) { Ok(pkg) => pkg, Err(reason) => perform install_error(reason) }
+  }
+}
+
+struct Installed {
+  worlds: Vec(Realm), keys: StateKeys, generation: Generation, program: Program,
+  bindings: List(EntityBinding), declared: Declared, listeners: List(Listener), entity: Option(EntityAt), sharing: Sharing
+}
+
+fn labelled(fs: List(Field), label: Text): Option(Field) {
+  match fs { Nil => None, Cons(f, rest) => if f.label == Some(label) { Some(f) } else { labelled(rest, label) } }
+}
+fn is_direct(f: &Field): Bool { match f.storage { NDirect => true, _ => false } }
+fn one_variant(d: Descriptor): List(Field) { match d.variants { Cons(v, Nil) => v.fields, _ => Nil } }
+
+// Where the words of an `Entity` are (api `Entity { id, world, namespace:
+// WorldNamespace { slot } }`); nothing when the content has no such type or
+// keeps a part of it behind a box.
+fn entity_at(ts: &Types): Option(EntityAt) ! {div, overflow} {
+  let ty := NTy::NData("Entity", Nil)
+  match find(&ts, ty) {
+    None => None
+    Some(d) => {
+      let fs := one_variant(d)
+      match labelled(fs, "id") {
+        None => None
+        Some(id) => match labelled(fs, "world") {
+          None => None
+          Some(world) => match labelled(fs, "namespace") {
+            None => None
+            Some(space) => match find(&ts, space.ty) {
+              None => None
+              Some(sd) => match labelled(one_variant(sd), "slot") {
+                None => None
+                Some(slot) => if is_direct(&id) && is_direct(&world) && is_direct(&space) && is_direct(&slot) {
+                  Some(EntityAt { ty: ty, space: space.ty, words: d.words, id: id.offset, world: world.offset, slot: space.offset + slot.offset })
+                } else { None }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// What the content of a generation gives before it is bound to worlds: its
+// registrations, checked, and its stored types with the descriptors of its
+// image (`world` is filled in once they are bound).
+struct Prepared {
+  registered: Registered, project: Project, content: Content, systems: List(Entry), trigger_entries: List(Entry),
+  triggers: List(TriggerDef), schemas: List(ComponentSchema), schedule: PlanInput, datas: List(NData),
+  types: List(BoundType), states: List(StateType), package: NPackage
+}
+
+// `prior`: the component schemas of the generation this one replaces.
+fn prepare(
+  h: &mut Heap, pool: &mut Pool, host: &Host, img: &Image, authored: Project, compiled: Compiled, prior: List(ComponentSchema)
+): Prepared ! {install_error, div, overflow, divzero} {
+  let ts := &img.types
+  let registered := checked(register_worlds(world_registrations(&mut h, &mut pool, &host, ts, compiled.entries, 0)))
+  let p := registered_project(with_packages(authored, compiled.packages), &registered)
+  let c := collect(&mut h, &mut pool, &host, ts, &registered, compiled.entries, 0)
+  let systems := run_entries(compiled.entries, true)
+  let trigger_entries := run_entries(compiled.entries, false)
+  validate_action_names(compiled.actions, &systems)
+  validate_availability(&systems, &trigger_entries, &compiled.actions, c.placements)
+  let triggers := trigger_defs(trigger_entries, &c.subscriptions, &systems, &registered, &compiled.events)
+  check_reads(&c.reads, &List::append(systems, trigger_entries), &registered)
+  check_worlds(&registered, &triggers, &c.reads, &c.placements)
+  let schemas := checked(check_schemas(compiled.nir, c.components, prior))
+  let schedule := checked(bind_schedule(c.schedules, c.nodes, p.default_phase, Mode::Scheduled))
+  check_phases(&triggers, &schedule.phases)
+  match plan(schedule, 0) {
+    PlanError(_) => perform install_error("invalid standing schedule")
+    Plan(_) => #()
+  }
+  let package := compiled_package(compiled.nir)
+  let datas := package.datas
+  let unbound := component_bindings(ts, &datas, c.components, Nil)
+  let unbound_states := state_types_of(&img, &unbound)
+  Prepared {
+    registered: registered, project: p, content: c, systems: systems, trigger_entries: trigger_entries, triggers: triggers,
+    schemas: schemas, schedule: schedule, datas: datas, types: unbound, states: unbound_states, package: package
+  }
+}
+
+// The program of a prepared generation; `types` are its component types as bound.
+// `ts` and `map`: the generation's types and their binding, for the plans
+// of the systems' queries (src/starts.taut).
+fn program_of(pre: &Prepared, compiled: Compiled, types: &List(BoundType), ts: &Types, map: &Numbering): Program ! {install_error, div, overflow} {
+  let c := pre.content
+  let starts := start_rows(&ts, &map, &pre.package, registration_ops(&pre.package, &compiled.entries))
+  let rules := run_rules(&starts, pre.systems, &c.facts, &c.reads)
+  Program {
+    project: pre.project, schedule: pre.schedule, placements: c.placements, components: c.components, schemas: pre.schemas,
+    actions: compiled.actions, registered: pre.registered, systems: pre.systems, trigger_entries: pre.trigger_entries, triggers: pre.triggers,
+    events: compiled.events, independent: start_names(compiled.entries), reads: c.reads, rules: rules, run_index: run_index(rules),
+    loaded: tote_loaded_names(&pre.trigger_entries, &compiled.events),
+    while_paused: List::append(paused_systems(&c.facts), List::map((t: TriggerDef) => t.name, List::filter((t: &TriggerDef) => t.subscription.while_paused, &pre.triggers)))
+  }
+}
+
+fn install_image(
+  h: &mut Heap, pool: &mut Pool, host: &Host, img: &Image, gen: u64, authored: Project, compiled: Compiled
+): Installed ! {install_error, div, overflow, divzero} {
+  let ts := &img.types
+  let pre := prepare(&mut h, &mut pool, &host, &img, authored, compiled, Nil)
+  let bindings := List::append(type_bindings(&pre.types), state_bindings(&pre.states))
+  var world := pool_world(&mut h, &mut pool, &main_of(&pre.registered))
+  let map := checked(bind_stored_types(&mut world, ts, bindings))
+  let keys := state_keys_of(&world)
+  let types := numbered_types(&map, pre.types)
+  let states := numbered_states(&map, pre.states)
+  let placed := checked(apply_content(&mut h, &mut pool, ts, &map, &keys, &mut world, &pre.datas, &types, checked(resolve_entities(pre.content.declarations)), Nil))
+  let program := program_of(&pre, compiled, &types, ts, &map)
+  let listeners := checked(listeners_of(ts, &types, program.trigger_entries, &program.events, &program.independent))
+  let worlds := other_worlds(&mut h, &mut pool, ts, bindings, pre.registered.worlds, realm_of(&main_of(&pre.registered), world))
+  Installed {
+    worlds: worlds, keys: keys,
+    generation: Generation { id: gen, map: map, datas: pre.datas, bindings: bindings, carried: Nil, types: types, states: states, known: known_types(&img) },
+    program: program, bindings: placed.bindings, declared: placed.events, listeners: listeners, entity: entity_at(ts),
+    sharing: sharing_of(&pre.package, &program.systems, &types, &program.actions)
+  }
+}
+
+fn install(authored: Project, compiled: Compiled, poison: Bool): Engine ! {install_error, div, overflow, divzero} {
+  var h := heap(poison)
+  var pool := store_pool()
+  var host := host_with_functions(row_functions())
+  let entries := List::append(List::append(run_entries(compiled.entries, true), run_entries(compiled.entries, false)), host_entries(compiled.entries, 0))
+  let gen := checked(install_generation(&mut host, compiled.nir, entries))
+  let loaded := tote_names(compiled.packages)
+  let made := match generation_image(&host, gen) {
+    None => perform install_error("the installed generation has no image")
+    Some(img) => install_image(&mut h, &mut pool, &host, &img, gen, authored, compiled)
+  }
+  Engine {
+    heap: h, pool: pool, host: host, worlds: made.worlds, at: 0, keys: made.keys,
+    generation: made.generation, program: made.program, others: Nil, bindings: made.bindings, declared: made.declared,
+    loaded: loaded, diagnostics: Nil,
+    listeners: made.listeners, sites: Vec::new(), plans: Nil, entity: made.entity, slots: Nil,
+    kept: nothing_kept(), reads: Nil, kept_reads: Nil, requests: Nil, observations: Nil, observing: true, spent: Nil, step_mark: 0, gone: Nil,
+    planned: plans_empty(), prof: prof_new(false),
+    frames: Nil,
+    trace: None, wakes: Nil,
+    ops: 0, runs: 0, asks: 0, commits: 0,
+    sharing: made.sharing, share: true, share_now: false, done: Nil, judged: Nil, taken: 0, candidates: 0
+  }
+}
+
+// A new engine running `c` as its first generation: the worlds and namespaces
+// it registers, with the declared entities placed in main's primary.
+// `poison`: the heap fills what it frees with a marker, for the tests.
+pub fn new_engine_on(p: Project, c: Compiled, poison: Bool): Result(Engine, Text) ! {div, overflow, divzero} {
+  handle { Ok(install(p, c, poison)) } with { install_error(m) => Err(m) }
+}
+pub fn new_engine(p: Project, c: Compiled): Result(Engine, Text) ! {div, overflow, divzero} { new_engine_on(p, c, false) }
+// Whether the engine builds the text of what `query_across` and `world_inbox`
+// read (src/across.taut `observe`). Only a dump reads that text.
+pub fn set_observing(e: &mut Engine, on: Bool): Unit {
+  e.observing := on
+  if not(on) { e.observations := Nil }
+}
+
+// ---- what the other files of src/ read ------------------------------------------------
+
+// The image of the generation in use, with its descriptors in `types`.
+pub fn image(e: &Engine): Option(&Image) { generation_image(&e.host, e.generation.id) }
+
+// The world type number of a registered component, by its public ID.
+pub fn component_number(e: &Engine, id: Text): Option(u64) { number_in(&e.generation.types, id) }
+fn number_in(xs: &List(BoundType), id: Text): Option(u64) {
+  match xs { Nil => None, Cons(x, rest) => if x.id == id { Some(x.world) } else { number_in(rest, id) } }
+}
+
+// The world type number of the type with descriptor `descriptor` in the
+// generation in use: a component or a State value type.
+pub fn world_type(e: &Engine, descriptor: u64): Option(u64) { type_number(&e.generation.map, descriptor) }
+
+// The State slot of `owner` (a registration name; "" for WorldState) for the
+// value type numbered `world_type`. A slot is issued on first use, in every
+// world alike, and `keys` then follows.
+pub fn issued(xs: &List(Text × u64 × u64), owner: Text, world_type: u64): Option(u64) {
+  match xs { Nil => None, Cons(x, rest) => if x.snd.fst == world_type && x.fst == owner { Some(x.snd.snd) } else { issued(rest, owner, world_type) } }
+}
+pub fn state_slot(e: &mut Engine, owner: Text, world_type: u64): Result(u64, Text) ! {div, overflow} {
+  match issued(&e.slots, owner, world_type) {
+    Some(slot) => Ok(slot)
+    None => match new_state_slot(&mut e, owner, world_type) {
+      Err(m) => Err(m)
+      Ok(slot) => { e.slots := Cons(#(owner, #(world_type, slot)), e.slots); Ok(slot) }
+    }
+  }
+}
+fn new_state_slot(e: &mut Engine, owner: Text, world_type: u64): Result(u64, Text) ! {div, overflow} {
+  var i: u64 := 0
+  var slot: Option(u64) := None
+  var result: Result(Unit, Text) := Ok(())
+  while i < Vec::len(&e.worlds) && result == Ok(()) {
+    match Vec::get_mut(&mut e.worlds, i) {
+      None => {}
+      Some(r) => match issue_state_slot(&mut r.named, owner, world_type) {
+        None => { result := Err("a State slot was asked for a type the world does not number") }
+        Some(n) => match slot {
+          None => { slot := Some(n) }
+          Some(first) => if n != first { result := Err(concat("a world numbers its State slots differently: ", r.id)) }
+        }
+      }
+    }
+    i := i + 1
+  }
+  match #(result, slot) {
+    #(Err(m), _) => Err(m)
+    #(_, None) => Err("the engine has no world")
+    #(Ok(_), Some(n)) => {
+      match Vec::get(&e.worlds, 0) { Some(r) => { e.keys := state_keys_of(&r.named) }, None => {} }
+      Ok(n)
+    }
+  }
+}
+
+// ---- the worlds ------------------------------------------------------------------------
+
+pub fn world_index(e: &Engine, id: Text): Option(u64) ! {div, overflow} {
+  var i: u64 := 0
+  var found: Option(u64) := None
+  while i < Vec::len(&e.worlds) && found == None {
+    match Vec::get(&e.worlds, i) { Some(r) => { if r.id == id { found := Some(i) } }, None => {} }
+    i := i + 1
+  }
+  found
+}
+// The store of world `i`, and of the world in focus.
+pub fn world_at(e: &Engine, i: u64): Option(&WorldStore) {
+  match Vec::get(&e.worlds, i) { Some(r) => Some(&r.named), None => None }
+}
+pub fn here_world(e: &Engine): Option(&WorldStore) { world_at(e, e.at) }
+pub fn here_id(e: &Engine): Text { match Vec::get(&e.worlds, e.at) { Some(r) => r.id, None => "" } }
+// The primary namespace of the world in focus.
+pub fn here_primary(e: &Engine): u64 { match here_world(e) { Some(w) => store_primary(&w), None => 0 } }
+pub fn is_paused(e: &Engine, id: Text): Bool ! {div, overflow} {
+  match world_index(e, id) { None => false, Some(i) => match Vec::get(&e.worlds, i) { Some(r) => r.paused, None => false } }
+}
+
+// Frees what `declared` holds, once the triggers of the declared entities
+// have run (or will not).
+pub fn release_declared(e: &mut Engine): Bool ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => false
+    Some(img) => release_declared_facts(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &mut e.declared)
+  }
+}
+
+fn audit_links(h: &Heap, ts: &Types, a: &mut StoreAudit, links: List(External)): Unit ! {div, overflow} {
+  match links { Nil => {}, Cons(l, rest) => { audit_held_box(&h, &ts, &mut a, l); audit_links(&h, &ts, &mut a, rest) } }
+}
+// The letters of `requests` as owners; the number of tickets its syncs keep.
+fn audit_requests(h: &Heap, ts: &Types, a: &mut StoreAudit, requests: &List(Text × Request)): u64 ! {div, overflow} {
+  match requests {
+    Nil => 0
+    Cons(r, rest) => {
+      let more := audit_requests(&h, &ts, &mut a, rest)
+      match r.snd {
+        Sent(l) => { audit_held_box(&h, &ts, &mut a, External { obj: Box(l.ty), addr: l.base }); more }
+        Arrived(l) => { audit_held_box(&h, &ts, &mut a, External { obj: Box(l.ty), addr: l.base }); more }
+        SyncAt(_, _, set) => more + U64::of_nat(List::length(entries(&set)))
+        _ => more
+      }
+    }
+  }
+}
+
+// The store's heap audit (totes/store2/src/audit.taut) over every world and
+// what the engine holds outside them: the number of chunks in use, or what
+// does not add up.
+pub fn check_store(e: &Engine): Result(u64, Text) ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => Err("the generation in use has no image")
+    Some(img) => {
+      var a := audit_start()
+      var i: u64 := 0
+      var known := U64::of_nat(List::length(e.spent))
+      while i < Vec::len(&e.worlds) {
+        match Vec::get(&e.worlds, i) {
+          Some(r) => { audit_store(&e.heap, &img.types, &e.generation.map, &e.keys, &mut a, &r.named); known := known + U64::of_nat(List::length(entries(&r.parked))) }
+          None => {}
+        }
+        i := i + 1
+      }
+      // The values sent between worlds, and the store links of the parked fibers.
+      known := known + audit_requests(&e.heap, &img.types, &mut a, &e.requests)
+      audit_links(&e.heap, &img.types, &mut a, live_links(&e.host))
+      if live_tickets(&e.host) != known {
+        return Err(Text::join("", [Text::of_u64(live_tickets(&e.host)), " parked fibers are live and the engine keeps ", Text::of_u64(known)]))
+      }
+      audit_declared(&e.heap, &img.types, &e.generation.map, &mut a, &e.declared)
+      audit_kept(&e.heap, &img.types, &e.generation.map, &mut a, &e.kept)
+      audit_frames(&e.heap, &img.types, &mut a, &e.frames)
+      audit_finish(&e.heap, &e.pool, &a)
+    }
+  }
+}
+
+// ---- the other generations (repr.md §6, persistence.md 「hot reload」) ------------------------
+
+fn other_named(xs: &List(Other), gen: u64): Option(Other) {
+  match xs { Nil => None, Cons(o, rest) => if o.id == gen { Some(o) } else { other_named(rest, gen) } }
+}
+fn without_other(xs: List(Other), gen: u64): List(Other) {
+  match xs { Nil => Nil, Cons(o, rest) => if o.id == gen { without_other(rest, gen) } else { Cons(o, without_other(rest, gen)) } }
+}
+
+// The registered types of the generation in use as image `ts` describes
+// them: by their compiled type. One the image does not describe is left out
+// (its code never touches it).
+fn types_in(ts: &Types, xs: List(BoundType)): List(BoundType) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => match lookup(&ts, x.ty) {
+      Some(d) => Cons(BoundType { id: x.id, type_name: x.type_name, ty: x.ty, descriptor: d, world: x.world }, types_in(&ts, rest))
+      None => types_in(&ts, rest)
+    }
+  }
+}
+fn states_in(ts: &Types, xs: List(StateType)): List(StateType) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => match lookup(&ts, x.ty) {
+      Some(d) => Cons(StateType { name: x.name, ty: x.ty, descriptor: d, world: x.world }, states_in(&ts, rest))
+      None => states_in(&ts, rest)
+    }
+  }
+}
+fn types_numbered(im: &Numbering, xs: &List(BoundType)): Bool {
+  match xs { Nil => true, Cons(x, rest) => type_number(&im, x.descriptor) == Some(x.world) && types_numbered(&im, rest) }
+}
+fn states_numbered(im: &Numbering, xs: &List(StateType)): Bool {
+  match xs { Nil => true, Cons(x, rest) => type_number(&im, x.descriptor) == Some(x.world) && states_numbered(&im, rest) }
+}
+
+// The map of image `gen` with `bindings`, bound in every world (it is the
+// same in each: they number their types alike). Binding a type the worlds
+// know checks its shape and issues no number.
+fn bind_everywhere(e: &mut Engine, gen: u64, bindings: List(TypeBinding), carried: List(TypeBinding)): Result(Numbering, Text) ! {div, overflow} {
+  var i := Vec::len(&e.worlds)
+  var map: Result(Numbering, Text) := Err("the engine has no world")
+  var failed := false
+  while i > 0 && not(failed) {
+    i := i - 1
+    map := match #(generation_image(&e.host, gen), Vec::get_mut(&mut e.worlds, i)) {
+      #(Some(img), Some(r)) => bind_stored_types_keeping(&mut r.named, &img.types, bindings, carried)
+      _ => Err("the code of a parked continuation is gone")
+    }
+    failed := match &map { Ok(_) => false, Err(_) => true }
+  }
+  map
+}
+
+// What the engine keeps of generation `gen`. One the engine did not install
+// itself (the code a load read) takes the registrations of the generation in
+// use, with its own image's descriptors: its types are bound by their public
+// IDs, and a type whose shape is another than the worlds' is refused here.
+pub fn ensure_generation(e: &mut Engine, gen: u64): Result(Other, Text) ! {div, overflow} {
+  match other_named(&e.others, gen) {
+    Some(o) => Ok(o)
+    None => {
+      let found: Option(Other) := match generation_image(&e.host, gen) {
+        None => None
+        Some(img) => {
+          let types := types_in(&img.types, e.generation.types)
+          let states := states_in(&img.types, e.generation.states)
+          Some(Other {
+            id: gen, datas: e.generation.datas, bindings: List::append(type_bindings(&types), state_bindings(&states)), carried: Nil, types: types, states: states,
+            known: known_types(&img), program: e.program, plans: Nil, entity: entity_at(&img.types)
+          })
+        }
+      }
+      match found {
+        None => Err("the code of a parked continuation is gone")
+        Some(o) => match bind_everywhere(&mut e, gen, o.bindings, o.carried) {
+          Err(m) => Err(m)
+          Ok(map) => if not(types_numbered(&map, &o.types) && states_numbered(&map, &o.states)) { Err("a generation numbers a stored type differently from the worlds") } else {
+            e.others := Cons(o, e.others)
+            Ok(o)
+          }
+        }
+      }
+    }
+  }
+}
+
+// Puts generation `gen` in use in place of the current one, which is kept
+// among the others: what answers the operations of a run (the types, the
+// registrations, the query plans) is then that of the run's own code. The
+// caller enters the generation it left again when the run has been answered.
+// The effect sites kept in `sites` are those of the generation the host
+// starts runs in, and stay. The map of a generation is made again from its
+// bindings each time it is entered.
+pub fn enter_generation(e: &mut Engine, gen: u64): Result(Unit, Text) ! {div, overflow} {
+  if e.generation.id == gen { Ok(()) } else {
+    match ensure_generation(&mut e, gen) {
+      Err(m) => Err(m)
+      Ok(o) => match bind_everywhere(&mut e, gen, o.bindings, o.carried) {
+        Err(m) => Err(m)
+        Ok(map) => {
+          let home := Other {
+            id: e.generation.id, datas: e.generation.datas, bindings: e.generation.bindings, carried: e.generation.carried, types: e.generation.types, states: e.generation.states,
+            known: e.generation.known, program: e.program, plans: e.plans, entity: e.entity
+          }
+          e.others := Cons(home, without_other(e.others, gen))
+          e.generation := Generation { id: o.id, map: map, datas: o.datas, bindings: o.bindings, carried: o.carried, types: o.types, states: o.states, known: o.known }
+          e.program := o.program
+          e.plans := o.plans
+          e.entity := o.entity
+          Ok(())
+        }
+      }
+    }
+  }
+}
+
+fn has_gen(xs: &List(u64), gen: u64): Bool { match xs { Nil => false, Cons(x, rest) => x == gen || has_gen(rest, gen) } }
+fn gens_of(xs: List(Parked), acc: List(u64)): List(u64) {
+  match xs { Nil => acc, Cons(p, rest) => gens_of(rest, if has_gen(&acc, p.ticket.generation) { acc } else { Cons(p.ticket.generation, acc) }) }
+}
+fn ticket_gens(xs: List(Ticket), acc: List(u64)): List(u64) {
+  match xs { Nil => acc, Cons(t, rest) => ticket_gens(rest, if has_gen(&acc, t.generation) { acc } else { Cons(t.generation, acc) }) }
+}
+fn request_gens(xs: &List(Text × Request), acc: List(u64)): List(u64) {
+  match xs {
+    Nil => acc
+    Cons(r, rest) => request_gens(rest, match r.snd { SyncAt(_, _, set) => gens_of(entries(&set), acc), _ => acc })
+  }
+}
+// The generations something still runs in: the one in use and those of the
+// continuations the engine keeps.
+fn held_generations(e: &Engine): List(u64) ! {div, overflow} {
+  var gens := request_gens(&e.requests, ticket_gens(e.spent, [e.generation.id]))
+  var i: u64 := 0
+  while i < Vec::len(&e.worlds) {
+    match Vec::get(&e.worlds, i) { Some(r) => { gens := gens_of(entries(&r.parked), gens) }, None => {} }
+    i := i + 1
+  }
+  gens
+}
+fn others_kept(xs: List(Other), keep: &List(u64)): List(Other) {
+  match xs { Nil => Nil, Cons(o, rest) => if has_gen(keep, o.id) { Cons(o, others_kept(rest, keep)) } else { others_kept(rest, keep) } }
+}
+// Between steps: a generation no continuation runs in any longer is given
+// up, with its code.
+pub fn retain_generations(e: &mut Engine): Unit ! {div, overflow} {
+  let several := match e.others { Nil => host_generations(&e.host) > 1, _ => true }
+  if several {
+    let keep := held_generations(&e)
+    host_retain(&mut e.heap, &mut e.pool, &mut e.host, keep)
+    e.others := others_kept(e.others, &keep)
+  }
+}
+
+// ---- reload (persistence.md 「hot reload」; src/engine.taut `reload_engine`) -------------------
+
+fn restart(): Text { "changing the running namespace pool or tick duration requires a restart" }
+
+fn same_names(a: List(Text), b: List(Text)): Bool {
+  match #(a, b) {
+    #(Nil, Nil) => true
+    #(Cons(x, xs), Cons(y, ys)) => x == y && same_names(xs, ys)
+    _ => false
+  }
+}
+fn find_pool(ws: &List(WorldPool), id: Text): Option(WorldPool) {
+  match ws { Nil => None, Cons(w, rest) => if w.id == id { Some(w) } else { find_pool(rest, id) } }
+}
+// A running world keeps its namespace pool and primary across a reload.
+fn same_pools(old: &List(WorldPool), now: &List(WorldPool)): Bool {
+  match now {
+    Nil => true
+    Cons(w, rest) => match find_pool(old, w.id) {
+      None => same_pools(old, rest)
+      Some(o) => same_names(o.names, w.names) && Nat::eq(o.primary, w.primary) && same_pools(old, rest)
+    }
+  }
+}
+// The registered worlds other than main are the running ones, in their
+// order, and after them the new ones.
+fn worlds_follow(e: &Engine, pools: List(WorldPool), i: u64): Bool ! {overflow} {
+  match pools {
+    Nil => i >= Vec::len(&e.worlds)
+    Cons(w, rest) => if w.id == main_world_id() { worlds_follow(&e, rest, i) } else {
+      match Vec::get(&e.worlds, i) { Some(r) => r.id == w.id && worlds_follow(&e, rest, i + 1), None => true }
+    }
+  }
+}
+
+fn key_in(bs: &List(TypeBinding), id: Text, version: Nat): Bool {
+  match bs { Nil => false, Cons(b, rest) => (b.key.id == id && Nat::eq(b.key.version, version)) || key_in(rest, id, version) }
+}
+fn data_label(ty: NTy): Text { match ty { NData(name, _) => name, _ => "" } }
+
+// The compiled types of the stored types `bs` of image `ts`.
+fn stored_types(ts: &Types, bs: List(TypeBinding)): List(NTy) {
+  match bs {
+    Nil => Nil
+    Cons(b, rest) => match at(&ts, b.descriptor) { Some(d) => Cons(d.ty, stored_types(&ts, rest)), None => stored_types(&ts, rest) }
+  }
+}
+// The stored types of the generation before (`before`, with the descriptors
+// of its image `old`) that the new content does not register (`fresh`), bound
+// to the descriptors the new image `ts` has for them: the worlds may hold
+// their values, which a reload keeps. The new image took their descriptors over when it was
+// installed; one it could not take over cannot be kept.
+fn carried_bindings(old: &Types, ts: &Types, before: List(TypeBinding), fresh: &List(TypeBinding)): List(TypeBinding) ! {install_error, div, overflow} {
+  match before {
+    Nil => Nil
+    Cons(b, rest) => if key_in(fresh, b.key.id, b.key.version) { carried_bindings(&old, &ts, rest, fresh) } else {
+      match at(&old, b.descriptor) {
+        None => perform install_error(concat("a stored type has no descriptor in the generation in use: ", b.key.id))
+        Some(d) => match lookup(&ts, d.ty) {
+          Some(n) => Cons(TypeBinding { key: b.key, descriptor: n }, carried_bindings(&old, &ts, rest, fresh))
+          None => perform install_error(Text::join("", [
+            "the new content does not register ", b.key.id, " and its type ", data_label(d.ty),
+            " cannot be kept for the values the worlds may hold: a type it is made of has another shape in the new content"
+          ]))
+        }
+      }
+    }
+  }
+}
+
+fn has_text(xs: &List(Text), x: Text): Bool { match xs { Nil => false, Cons(y, rest) => y == x || has_text(rest, x) } }
+fn added_packages(old: &List(Text), now: List(Text)): List(Text) {
+  match now { Nil => Nil, Cons(p, rest) => if has_text(old, p) { added_packages(old, rest) } else { Cons(p, added_packages(old, rest)) } }
+}
+
+// The worlds the new content registers and the engine does not run yet:
+// each starts empty with its registered namespace pool, numbering its types
+// and State slots as main does.
+fn add_worlds(e: &mut Engine, pools: List(WorldPool)): Unit ! {div, overflow} {
+  match pools {
+    Nil => {}
+    Cons(w, rest) => {
+      if w.id != main_world_id() && world_index(&e, w.id) == None {
+        let made := match Vec::get(&e.worlds, 0) {
+          Some(m) => new_store_like(&mut e.heap, &mut e.pool, w.id, U64::of_nat(List::length(w.names)), U64::of_nat(w.primary), &m.named)
+          None => None
+        }
+        match made {
+          None => { e.diagnostics := List::append(e.diagnostics, [concat("primary namespace outside the pool of world ", w.id)]) }
+          Some(fresh) => {
+            var world := fresh
+            let on: Result(Unit, Text) := handle { activated(&mut world, w.active); Ok(()) } with { install_error(m) => Err(m) }
+            Vec::push(&mut e.worlds, realm_of(&w, world))
+          }
+        }
+      }
+      add_worlds(&mut e, rest)
+    }
+  }
+}
+
+// The triggers' material and the held facts start empty in every world, and
+// main is not paused: a reload starts the engine's own state afresh around
+// the running worlds.
+fn reset_realms(e: &mut Engine): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < Vec::len(&e.worlds) {
+    match Vec::get_mut(&mut e.worlds, i) {
+      Some(r) => { r.material := Nil; r.held := Nil; if i == 0 { r.paused := false } }
+      None => {}
+    }
+    i := i + 1
+  }
+}
+
+fn reinstall(e: &mut Engine, gen: u64, authored: Project, compiled: Compiled): Unit ! {install_error, div, overflow, divzero} {
+  let old := e.generation.id
+  let pre := match generation_image(&e.host, gen) {
+    None => perform install_error("the installed generation has no image")
+    Some(img) => prepare(&mut e.heap, &mut e.pool, &e.host, &img, authored, compiled, e.program.schemas)
+  }
+  let was := e.program.project
+  if not(same_names(was.names, pre.project.names) && same_pools(&e.program.registered.worlds, &pre.registered.worlds)) { perform install_error(restart()) }
+  if not(worlds_follow(&e, pre.registered.worlds, 1)) {
+    perform install_error("removing a running world, or registering the worlds in another order, requires a restart")
+  }
+  let fresh := List::append(type_bindings(&pre.types), state_bindings(&pre.states))
+  let carried := match #(generation_image(&e.host, old), generation_image(&e.host, gen)) {
+    #(Some(before), Some(img)) => carried_bindings(&before.types, &img.types, List::append(e.generation.bindings, e.generation.carried), &fresh)
+    _ => perform install_error("a generation without its image")
+  }
+  // The stored types are bound by their public IDs: one whose shape is
+  // another than the worlds' is refused here.
+  let map := checked(bind_everywhere(&mut e, gen, fresh, carried))
+  let types := numbered_types(&map, pre.types)
+  let states := numbered_states(&map, pre.states)
+  let program := match generation_image(&e.host, gen) {
+    None => perform install_error("the installed generation has no image")
+    Some(img) => program_of(&pre, compiled, &types, &img.types, &map)
+  }
+  let made: List(Listener) × Known × Option(EntityAt) := match generation_image(&e.host, gen) {
+    None => perform install_error("the installed generation has no image")
+    Some(img) => #(checked(listeners_of(&img.types, &types, program.trigger_entries, &program.events, &program.independent)), #(known_types(&img), entity_at(&img.types)))
+  }
+  // The declared entities follow their new definitions by the update
+  // policies, in main's primary. Nothing of the engine has changed so far.
+  let placed := match #(generation_image(&e.host, gen), Vec::get_mut(&mut e.worlds, 0)) {
+    #(Some(img), Some(r)) => checked(apply_content(
+      &mut e.heap, &mut e.pool, &img.types, &map, &e.keys, &mut r.named, &pre.datas, &types,
+      checked(resolve_entities(pre.content.declarations)), e.bindings
+    ))
+    _ => perform install_error("the engine has no main world")
+  }
+  // The generation before stays for the continuations parked in its code.
+  let before := Other {
+    id: old, datas: e.generation.datas, bindings: e.generation.bindings, carried: e.generation.carried, types: e.generation.types,
+    states: e.generation.states, known: e.generation.known, program: e.program, plans: e.plans, entity: e.entity
+  }
+  e.others := Cons(before, without_other(e.others, old))
+  let added := added_packages(&was.packages, pre.project.packages)
+  e.generation := Generation { id: gen, map: map, datas: pre.datas, bindings: fresh, carried: carried, types: types, states: states, known: made.snd.fst }
+  e.sharing := sharing_of(&pre.package, &program.systems, &types, &program.actions)
+  e.program := program
+  e.listeners := made.fst
+  e.sites := Vec::new()
+  e.plans := Nil
+  e.entity := made.snd.snd
+  e.planned := plans_empty()
+  e.bindings := placed.bindings
+  join_declared(&mut e.declared, placed.events)
+  e.loaded := List::append(e.loaded, tote_names(added))
+  e.diagnostics := Nil
+  e.observations := Nil
+  e.reads := Nil
+  reset_realms(&mut e)
+  add_worlds(&mut e, pre.registered.worlds)
+  retain_generations(&mut e)
+}
+
+// Replaces the running content by `c` while the worlds go on (between two
+// steps): the new generation is installed, its stored types are bound to the
+// worlds' by their public IDs and versions (a type whose shape changed is
+// refused), the declared entities follow their new definitions by the update
+// policies, and `ToteLoaded` is queued for the totes that were added. New
+// executions run the new code; a continuation parked before resumes in the
+// code it was parked in, with that generation's registrations. A world
+// keeps what it stores of a type the new content no longer registers.
+// `Err`: the candidate is refused and the engine is as it was.
+pub fn reload_engine(e: &mut Engine, p: Project, c: Compiled): Result(Unit, Text) ! {div, overflow, divzero} {
+  if not(Nat::eq(e.program.project.tick_duration_ms, p.tick_duration_ms)) { Err(restart()) } else {
+    let old := e.generation.id
+    let kept := match generation_image(&e.host, old) {
+      Some(img) => stored_types(&img.types, List::append(e.generation.bindings, e.generation.carried))
+      None => Nil
+    }
+    let entries := List::append(List::append(run_entries(c.entries, true), run_entries(c.entries, false)), host_entries(c.entries, 0))
+    match install_generation_keeping(&mut e.host, c.nir, entries, old, kept) {
+      Err(m) => Err(m)
+      Ok(gen) => {
+        let start := mark(&e.heap)
+        let out: Result(Unit, Text) := handle { reinstall(&mut e, gen, p, c); Ok(()) } with { install_error(m) => Err(m) }
+        match out {
+          Ok(_) => Ok(())
+          Err(m) => {
+            // The refused generation is given up and the one before is in use again.
+            rewind(&mut e.heap, start)
+            let back := activate_generation(&mut e.host, old)
+            retain_generations(&mut e)
+            Err(m)
+          }
+        }
+      }
+    }
+  }
+}

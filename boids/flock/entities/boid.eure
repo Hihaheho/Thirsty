@@ -1,0 +1,13 @@
+$variant: template
+id: flock::boid
+
+components {
+  @ "flock::neighborhood"
+  count = 0
+  sum_x = 0
+  sum_y = 0
+  sum_vx = 0
+  sum_vy = 0
+  apart_x = 0
+  apart_y = 0
+}

@@ -1,0 +1,297 @@
+@0.dump 218
+namespace main::main slot=0 tick=0 primary active
+  follow::clock id=0
+    follow::clock v1 {tick=0, late=0}
+namespace follow::shade slot=0 tick=0 primary active
+namespace follow::ahead_ns slot=0 tick=0 primary active
+
+@0.diagnostics 0
+
+@1.dump 761
+namespace main::main slot=0 tick=1 primary active
+  follow::clock id=0
+    follow::clock v3 {tick=1, late=1}
+  world_state Ticks v2 {count=1}
+  world_state Heard v1 {count=0, tick=-1, order=0}
+namespace follow::shade slot=0 tick=1 primary active
+  world_state SeenClock v1 {tick=1, late=0}
+  world_state Seen v2 {count=1}
+  world_state AfterClock v1 {tick=1, late=0}
+  world_state After v2 {count=1}
+  world_state EarlyClock v1 {tick=1, late=0}
+  world_state EarlySeen v1 {count=1}
+  world_state LookA v1 {tick=1, late=1}
+  world_state LookB v1 {tick=1, late=1}
+namespace follow::ahead_ns slot=0 tick=1 primary active
+  follow::clock id=0
+    follow::clock v3 {tick=1, late=1}
+  world_state Ticks v2 {count=1}
+  world_state Heard v1 {count=0, tick=-1, order=0}
+
+@1.diagnostics 46
+trigger follow.systems::flaky failed: overflow
+@2.dump 856
+namespace main::main slot=0 tick=2 primary active
+  follow::clock id=0
+    follow::clock v5 {tick=2, late=2}
+  world_state Ticks v3 {count=2}
+  world_state Heard v2 {count=2, tick=1, order=12}
+namespace follow::shade slot=0 tick=2 primary active
+  world_state SeenClock v2 {tick=2, late=1}
+  world_state Seen v3 {count=2}
+  world_state AfterClock v2 {tick=2, late=1}
+  world_state After v3 {count=2}
+  world_state EarlyClock v2 {tick=2, late=1}
+  world_state EarlySeen v2 {count=2}
+  world_state LookA v2 {tick=2, late=2}
+  world_state LookB v2 {tick=2, late=2}
+namespace follow::ahead_ns slot=0 tick=2 primary active
+  follow::clock id=0
+    follow::clock v5 {tick=2, late=2}
+  world_state Ticks v3 {count=2}
+  world_state Heard v2 {count=2, tick=1, order=12}
+follow.systems::hear world_inbox slot=0 tick=1
+  Echo::Mk(tick=1, n=1)
+  Echo::Mk(tick=1, n=2)
+
+@2.diagnostics 46
+trigger follow.systems::flaky failed: overflow
+@3.dump 940
+namespace main::main slot=0 tick=3 primary active
+  follow::clock id=0
+    follow::clock v7 {tick=3, late=3}
+  world_state Ticks v4 {count=3}
+  world_state Heard v3 {count=2, tick=2, order=12}
+  world_state Naps v1 {started=1, woke=2}
+namespace follow::shade slot=0 tick=3 primary active
+  world_state SeenClock v3 {tick=3, late=2}
+  world_state Seen v4 {count=3}
+  world_state AfterClock v3 {tick=3, late=2}
+  world_state After v4 {count=3}
+  world_state EarlyClock v3 {tick=3, late=2}
+  world_state EarlySeen v3 {count=3}
+  world_state LookA v3 {tick=3, late=3}
+  world_state LookB v3 {tick=3, late=3}
+namespace follow::ahead_ns slot=0 tick=3 primary active
+  follow::clock id=0
+    follow::clock v7 {tick=3, late=3}
+  world_state Ticks v4 {count=3}
+  world_state Heard v3 {count=2, tick=2, order=12}
+  world_state Naps v1 {started=1, woke=2}
+follow.systems::hear world_inbox slot=0 tick=2
+  Echo::Mk(tick=2, n=1)
+  Echo::Mk(tick=2, n=2)
+
+@3.diagnostics 46
+trigger follow.systems::flaky failed: overflow
+@4.dump 940
+namespace main::main slot=0 tick=4 primary active
+  follow::clock id=0
+    follow::clock v9 {tick=4, late=4}
+  world_state Ticks v5 {count=4}
+  world_state Heard v4 {count=2, tick=3, order=12}
+  world_state Naps v1 {started=1, woke=2}
+namespace follow::shade slot=0 tick=4 primary active
+  world_state SeenClock v4 {tick=4, late=3}
+  world_state Seen v5 {count=4}
+  world_state AfterClock v4 {tick=4, late=3}
+  world_state After v5 {count=4}
+  world_state EarlyClock v4 {tick=4, late=3}
+  world_state EarlySeen v4 {count=4}
+  world_state LookA v4 {tick=4, late=4}
+  world_state LookB v4 {tick=4, late=4}
+namespace follow::ahead_ns slot=0 tick=4 primary active
+  follow::clock id=0
+    follow::clock v9 {tick=4, late=4}
+  world_state Ticks v5 {count=4}
+  world_state Heard v4 {count=2, tick=3, order=12}
+  world_state Naps v1 {started=1, woke=2}
+follow.systems::hear world_inbox slot=0 tick=3
+  Echo::Mk(tick=3, n=1)
+  Echo::Mk(tick=3, n=2)
+
+@4.diagnostics 46
+trigger follow.systems::flaky failed: overflow
+@5.reload 9
+installed
+@5.dump 845
+namespace main::main slot=0 tick=4 primary active
+  follow::clock id=0
+    follow::clock v9 {tick=4, late=4}
+  world_state Ticks v5 {count=4}
+  world_state Heard v4 {count=2, tick=3, order=12}
+  world_state Naps v1 {started=1, woke=2}
+namespace follow::shade slot=0 tick=4 primary active
+  world_state SeenClock v4 {tick=4, late=3}
+  world_state Seen v5 {count=4}
+  world_state AfterClock v4 {tick=4, late=3}
+  world_state After v5 {count=4}
+  world_state EarlyClock v4 {tick=4, late=3}
+  world_state EarlySeen v4 {count=4}
+  world_state LookA v4 {tick=4, late=4}
+  world_state LookB v4 {tick=4, late=4}
+namespace follow::ahead_ns slot=0 tick=4 primary active
+  follow::clock id=0
+    follow::clock v9 {tick=4, late=4}
+  world_state Ticks v5 {count=4}
+  world_state Heard v4 {count=2, tick=3, order=12}
+  world_state Naps v1 {started=1, woke=2}
+
+@5.diagnostics 0
+
+@6.dump 949
+namespace main::main slot=0 tick=5 primary active
+  follow::clock id=0
+    follow::clock v11 {tick=5, late=5}
+  world_state Ticks v6 {count=5}
+  world_state Heard v5 {count=2, tick=4, order=12}
+  world_state Naps v1 {started=1, woke=2}
+namespace follow::shade slot=0 tick=5 primary active paused
+  world_state SeenClock v5 {tick=5, late=4}
+  world_state Seen v6 {count=5}
+  world_state AfterClock v5 {tick=5, late=4}
+  world_state After v6 {count=5}
+  world_state EarlyClock v5 {tick=5, late=4}
+  world_state EarlySeen v5 {count=5}
+  world_state LookA v5 {tick=5, late=5}
+  world_state LookB v5 {tick=5, late=5}
+namespace follow::ahead_ns slot=0 tick=5 primary active
+  follow::clock id=0
+    follow::clock v11 {tick=5, late=5}
+  world_state Ticks v6 {count=5}
+  world_state Heard v5 {count=2, tick=4, order=12}
+  world_state Naps v1 {started=1, woke=2}
+follow.systems::hear world_inbox slot=0 tick=4
+  Echo::Mk(tick=4, n=1)
+  Echo::Mk(tick=4, n=2)
+
+@6.diagnostics 46
+trigger follow.systems::flaky failed: overflow
+@7.dump 949
+namespace main::main slot=0 tick=6 primary active
+  follow::clock id=0
+    follow::clock v13 {tick=6, late=6}
+  world_state Ticks v7 {count=6}
+  world_state Heard v6 {count=2, tick=5, order=12}
+  world_state Naps v2 {started=4, woke=5}
+namespace follow::shade slot=0 tick=5 primary active paused
+  world_state SeenClock v5 {tick=5, late=4}
+  world_state Seen v6 {count=5}
+  world_state AfterClock v5 {tick=5, late=4}
+  world_state After v6 {count=5}
+  world_state EarlyClock v5 {tick=5, late=4}
+  world_state EarlySeen v5 {count=5}
+  world_state LookA v5 {tick=5, late=5}
+  world_state LookB v5 {tick=5, late=5}
+namespace follow::ahead_ns slot=0 tick=6 primary active
+  follow::clock id=0
+    follow::clock v13 {tick=6, late=6}
+  world_state Ticks v7 {count=6}
+  world_state Heard v6 {count=2, tick=5, order=12}
+  world_state Naps v2 {started=4, woke=5}
+follow.systems::hear world_inbox slot=0 tick=5
+  Echo::Mk(tick=5, n=1)
+  Echo::Mk(tick=5, n=2)
+
+@7.diagnostics 0
+
+@8.dump 854
+namespace main::main slot=0 tick=7 primary active
+  follow::clock id=0
+    follow::clock v15 {tick=7, late=7}
+  world_state Ticks v8 {count=7}
+  world_state Heard v7 {count=0, tick=-1, order=0}
+  world_state Naps v2 {started=4, woke=5}
+namespace follow::shade slot=0 tick=5 primary active paused
+  world_state SeenClock v5 {tick=5, late=4}
+  world_state Seen v6 {count=5}
+  world_state AfterClock v5 {tick=5, late=4}
+  world_state After v6 {count=5}
+  world_state EarlyClock v5 {tick=5, late=4}
+  world_state EarlySeen v5 {count=5}
+  world_state LookA v5 {tick=5, late=5}
+  world_state LookB v5 {tick=5, late=5}
+namespace follow::ahead_ns slot=0 tick=7 primary active
+  follow::clock id=0
+    follow::clock v15 {tick=7, late=7}
+  world_state Ticks v8 {count=7}
+  world_state Heard v7 {count=0, tick=-1, order=0}
+  world_state Naps v2 {started=4, woke=5}
+
+@8.diagnostics 0
+
+@9.dump 854
+namespace main::main slot=0 tick=8 primary active
+  follow::clock id=0
+    follow::clock v17 {tick=8, late=8}
+  world_state Ticks v9 {count=8}
+  world_state Heard v8 {count=0, tick=-1, order=0}
+  world_state Naps v2 {started=4, woke=5}
+namespace follow::shade slot=0 tick=5 primary active paused
+  world_state SeenClock v5 {tick=5, late=4}
+  world_state Seen v6 {count=5}
+  world_state AfterClock v5 {tick=5, late=4}
+  world_state After v6 {count=5}
+  world_state EarlyClock v5 {tick=5, late=4}
+  world_state EarlySeen v5 {count=5}
+  world_state LookA v5 {tick=5, late=5}
+  world_state LookB v5 {tick=5, late=5}
+namespace follow::ahead_ns slot=0 tick=8 primary active
+  follow::clock id=0
+    follow::clock v17 {tick=8, late=8}
+  world_state Ticks v9 {count=8}
+  world_state Heard v8 {count=0, tick=-1, order=0}
+  world_state Naps v2 {started=4, woke=5}
+
+@9.diagnostics 0
+
+@10.dump 856
+namespace main::main slot=0 tick=9 primary active
+  follow::clock id=0
+    follow::clock v19 {tick=9, late=9}
+  world_state Ticks v10 {count=9}
+  world_state Heard v9 {count=0, tick=-1, order=0}
+  world_state Naps v3 {started=7, woke=8}
+namespace follow::shade slot=0 tick=5 primary active paused
+  world_state SeenClock v5 {tick=5, late=4}
+  world_state Seen v6 {count=5}
+  world_state AfterClock v5 {tick=5, late=4}
+  world_state After v6 {count=5}
+  world_state EarlyClock v5 {tick=5, late=4}
+  world_state EarlySeen v5 {count=5}
+  world_state LookA v5 {tick=5, late=5}
+  world_state LookB v5 {tick=5, late=5}
+namespace follow::ahead_ns slot=0 tick=9 primary active
+  follow::clock id=0
+    follow::clock v19 {tick=9, late=9}
+  world_state Ticks v10 {count=9}
+  world_state Heard v9 {count=0, tick=-1, order=0}
+  world_state Naps v3 {started=7, woke=8}
+
+@10.diagnostics 0
+
+@11.dump 866
+namespace main::main slot=0 tick=10 primary active
+  follow::clock id=0
+    follow::clock v21 {tick=10, late=10}
+  world_state Ticks v11 {count=10}
+  world_state Heard v10 {count=0, tick=-1, order=0}
+  world_state Naps v3 {started=7, woke=8}
+namespace follow::shade slot=0 tick=5 primary active paused
+  world_state SeenClock v5 {tick=5, late=4}
+  world_state Seen v6 {count=5}
+  world_state AfterClock v5 {tick=5, late=4}
+  world_state After v6 {count=5}
+  world_state EarlyClock v5 {tick=5, late=4}
+  world_state EarlySeen v5 {count=5}
+  world_state LookA v5 {tick=5, late=5}
+  world_state LookB v5 {tick=5, late=5}
+namespace follow::ahead_ns slot=0 tick=10 primary active
+  follow::clock id=0
+    follow::clock v21 {tick=10, late=10}
+  world_state Ticks v11 {count=10}
+  world_state Heard v10 {count=0, tick=-1, order=0}
+  world_state Naps v3 {started=7, woke=8}
+
+@11.diagnostics 0
+

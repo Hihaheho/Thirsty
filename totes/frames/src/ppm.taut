@@ -1,0 +1,19 @@
+// Binary PPM (P6, maxval 255): the header, then RGB per pixel, top row
+// first. Alpha is dropped (frames are opaque after the clear).
+import std::base
+import std::list
+import std::text_ops
+
+fn rgb_from(px: &Vec(u8), i: u64, n: u64, acc: List(u8)): List(u8) ! {div, overflow} {
+  if i >= n { List::reverse(acc) } else {
+    let r := match Vec::get(&px, i) { Some(b) => b, None => U8::of_u64(0) }
+    let g := match Vec::get(&px, i + 1) { Some(b) => b, None => U8::of_u64(0) }
+    let b := match Vec::get(&px, i + 2) { Some(b) => b, None => U8::of_u64(0) }
+    rgb_from(px, i + 4, n, Cons(b, Cons(g, Cons(r, acc))))
+  }
+}
+
+pub fn ppm(width: i64, height: i64, rgba: &Vec(u8)): Bytes ! {div, overflow} {
+  let header := Text::join("", ["P6\n", Text::of_i64(width), " ", Text::of_i64(height), "\n255\n"])
+  Bytes::concat(Bytes::of_text(header), Bytes::of_list(rgb_from(rgba, 0, Vec::len(&rgba), Nil)))
+}

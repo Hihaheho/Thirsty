@@ -1,0 +1,111 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::memory { Memory, read_word }
+import repr::descriptor { Descriptor, Field, Variant }
+import repr::types { Types, find }
+import repr::inspect { payload, tag }
+import repr::word { word_float, word_int }
+import repr::text { get_text }
+
+// The text of a stored value, read from its words by its descriptor. It is
+// the text src/inspect.taut gives for the same value (`--dump`, and the
+// reference files compare it): a constructed value is its constructor and its
+// parts in parentheses, a Text is quoted.
+
+fn word_at(m: &Memory, addr: u64): Result(u64, Text) {
+  match read_word(&m, addr) { Some(w) => Ok(w), None => Err("a stored value lies outside the heap") }
+}
+
+fn chosen(m: &Memory, ts: &Types, ty: NTy, addr: u64): Result(Option(Variant), Text) ! {div, overflow} {
+  match find(&ts, ty) {
+    None => Err("a stored value has a type the generation does not describe")
+    Some(d) => match d.variants {
+      Nil => Ok(None)
+      vs => match tag(&m, ty, addr) {
+        None => Err("a stored value lies outside the heap")
+        Some(n) => match List::nth(&vs, Nat::of_u64(n)) {
+          Some(v) => Ok(Some(v))
+          None => Err("a stored value has a constructor its type does not have")
+        }
+      }
+    }
+  }
+}
+
+mutual {
+  pub fn scalar(m: &Memory, ts: &Types, ty: NTy, addr: u64): Result(Text, Text) ! {div, overflow} {
+    match ty {
+      NUnit => Ok("()")
+      NInt(_) => match word_at(&m, addr) { Ok(w) => Ok(Text::of_i64(word_int(w))), Err(e) => Err(e) }
+      NBool => match word_at(&m, addr) { Ok(w) => Ok(if w == 0 { "false" } else { "true" }), Err(e) => Err(e) }
+      NFloat => match word_at(&m, addr) { Ok(w) => Ok(Text::of_float(word_float(w))), Err(e) => Err(e) }
+      NText => match word_at(&m, addr) {
+        Err(e) => Err(e)
+        Ok(p) => match get_text(&m, p) { Some(t) => Ok(Text::join("", ["\"", t, "\""])), None => Err("a stored Text is not a Text box") }
+      }
+      _ => match chosen(&m, &ts, ty, addr) {
+        Err(e) => Err(e)
+        // A value without constructors that is no scalar: a function value.
+        Ok(None) => Ok("?")
+        Ok(Some(v)) => match v.fields {
+          Nil => Ok(v.name)
+          fs => match scalar_parts(&m, &ts, fs, addr) { Ok(parts) => Ok(Text::join("", [v.name, "(", parts, ")"])), Err(e) => Err(e) }
+        }
+      }
+    }
+  }
+
+  fn field_scalar(m: &Memory, ts: &Types, f: Field, base: u64): Result(Text, Text) ! {div, overflow} {
+    match payload(&m, base + f.offset, f.storage) {
+      None => Err("a stored value lies outside the heap")
+      Some(p) => scalar(&m, &ts, f.ty, p)
+    }
+  }
+
+  fn scalar_parts(m: &Memory, ts: &Types, fs: List(Field), base: u64): Result(Text, Text) ! {div, overflow} {
+    match fs {
+      Nil => Ok("")
+      Cons(f, rest) => match field_scalar(&m, &ts, f, base) {
+        Err(e) => Err(e)
+        Ok(value) => {
+          let one := match f.label { None => value, Some(l) => Text::join("", [l, "=", value]) }
+          match rest {
+            Nil => Ok(one)
+            _ => match scalar_parts(&m, &ts, rest, base) { Ok(more) => Ok(Text::join("", [one, " ", more])), Err(e) => Err(e) }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn render_fields(m: &Memory, ts: &Types, fs: List(Field), base: u64): Result(Text, Text) ! {div, overflow} {
+  match fs {
+    Nil => Ok("")
+    Cons(f, rest) => match field_scalar(&m, &ts, f, base) {
+      Err(e) => Err(e)
+      Ok(value) => {
+        let entry := concat(concat(match f.label { Some(l) => l, None => "" }, "="), value)
+        match rest {
+          Nil => Ok(entry)
+          _ => match render_fields(&m, &ts, rest, base) { Ok(more) => Ok(Text::join("", [entry, ", ", more])), Err(e) => Err(e) }
+        }
+      }
+    }
+  }
+}
+
+// A component or State value: its constructor when it is an enum's (a
+// struct's is `Mk`), then its fields by name.
+pub fn render_value(m: &Memory, ts: &Types, ty: NTy, addr: u64): Result(Text, Text) ! {div, overflow} {
+  match chosen(&m, &ts, ty, addr) {
+    Err(e) => Err(e)
+    Ok(None) => scalar(&m, &ts, ty, addr)
+    Ok(Some(v)) => match render_fields(&m, &ts, v.fields, addr) {
+      Err(e) => Err(e)
+      Ok(fields) => Ok(Text::join("", [if v.name == "Mk" { "" } else { concat(v.name, " ") }, "{", fields, "}"]))
+    }
+  }
+}

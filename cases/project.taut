@@ -1,0 +1,88 @@
+import std::text_ops { Text }
+import "../src/project.taut" { parse_project, resolve_namespace, with_namespaces }
+import "../src/registration.taut" { LocatedRegistration, main_of, register_worlds }
+import api::worlds { NamespaceDeclaration, WorldRegistration }
+import std::base { List }
+
+fn world_settings(): Text ! {div} {
+  "@ simulation\ntick-duration-ms = 50\n@ defaults.schedule\nphase: example::primary::Update\n"
+}
+
+fn manifest(): Text ! {div} {
+  concat(world_settings(), "@ content\nmods = [\"example\"]\n")
+}
+
+fn invalid_manifest(source: Text): Bool ! {div, overflow} {
+  match parse_project(source) {
+    Err(_) => true
+    Ok(_) => false
+  }
+}
+
+fn project_test_1(): Unit ! {test(() -> Unit ! {})} {
+perform test("project.taut::a namespaces section in Thirsty.eure is an error naming @namespace!", () => {
+  let old := Text::join("", ["@ namespaces\nnames = [\"world\"]\nprimary = \"world\"\n", manifest()])
+  match parse_project(old) {
+    Ok(_) => expect(false, "the namespaces section was accepted")
+    Err(reason) => expect(Text::contains(reason, "@namespace!"), reason)
+  }
+  match parse_project(manifest()) {
+    Ok(p) => expect(Nat::eq(List::length(p.names), Zero), "the pool comes from registration")
+    Err(reason) => expect(false, reason)
+  }
+})
+}
+
+fn project_test_2(): Unit ! {test(() -> Unit ! {})} {
+perform test("project.taut::require a distinct list of project-relative MODs, and reject content.packages", () => {
+  let settings := world_settings()
+  let prefix := concat(settings, "@ content\nmods = ")
+  expect(invalid_manifest(settings), "missing mods")
+  expect(invalid_manifest(concat(prefix, "[]")), "empty mods")
+  expect(invalid_manifest(concat(prefix, "[\"../other\"]")), "outside project")
+  expect(invalid_manifest(concat(prefix, "[\"/absolute\"]")), "absolute MOD path")
+  expect(invalid_manifest(concat(prefix, "[\"example\", \"example\"]")), "duplicate MOD")
+  match parse_project(concat(settings, "@ content\npackages = [\"example\"]\n")) {
+    Ok(_) => expect(false, "content.packages was accepted")
+    Err(reason) => expect(Text::contains(reason, "content.mods"), reason)
+  }
+})
+}
+
+fn ns(id: Text, primary: Bool): LocatedRegistration {
+  LocatedRegistration { package: "world.systems", registration: RegisteredNamespace(NamespaceDeclaration { world: "main", id: id, primary: primary, active: false }) }
+}
+
+fn project_test_3(): Unit ! {test(() -> Unit ! {})} {
+perform test("project.taut::the registered pool gives each namespace its slot, and the primary need not be the first", () => {
+  let registered := register_worlds([ns("world::先読み", false), ns("world::floor", true), ns("world::予備", false)])
+  match registered {
+    Err(e) => expect(false, e)
+    Ok(r) => {
+      let main := main_of(&r)
+      match parse_project(manifest()) {
+        Err(e) => expect(false, e)
+        Ok(authored) => match with_namespaces(authored, main.names, main.primary) {
+          Err(e) => expect(false, e)
+          Ok(p) => match resolve_namespace(&p, "world::先読み") {
+            None => expect(false, "preview missing")
+            Some(preview) => {
+              expect(Nat::eq(p.primary, Succ(Zero)), "primary is the second name")
+              expect(Nat::eq(preview.slot, Zero), "preview is the first name")
+              expect(Nat::eq(List::length(p.names), Succ(Succ(Succ(Zero)))), "the three declared namespaces")
+              expect(match with_namespaces(p, main.names, Succ(Succ(Succ(Zero)))) { Err(_) => true, Ok(_) => false }, "a primary slot outside the pool is refused")
+            }
+          }
+        }
+      }
+    }
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn project_tests(): Unit ! {test(() -> Unit ! {})} {
+  project_test_1()
+  project_test_2()
+  project_test_3()
+}

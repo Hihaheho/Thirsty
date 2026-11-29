@@ -1,0 +1,85 @@
+// The engine's command line, split into what picks the mode and the rest
+// (docs/users-guide/running.md, rendering.md); src/cli.taut says what each
+// flag does. Nothing here knows the engine.
+import std::base { List }
+import std::text_ops { Text }
+import std::builtin::host { exit, fs_read, stderr }
+import "project.taut" { Render, render_settings }
+
+pub(open) enum Mode { Default, Headless, Frames(Text), Windowed(i64 × i64) }
+
+// `rest`: the game and the flags of the run loop, in the order given.
+pub(open) struct Args { mode: Mode, size: Option(i64 × i64), pipeline: Option(Text), bad: Option(Text), rest: List(Text) }
+
+fn digits(t: Text, i: u64, end: u64, acc: i64): Option(i64) ! {div, overflow} {
+  if i >= end { if end == 0 { None } else { Some(acc) } } else {
+    match Text::byte(t, i) {
+      Some(b) => if b >= 48 && b <= 57 && acc < 100000 { digits(t, i + 1, end, acc * 10 + I64::of_u64(U64::of_u8(b)) - 48) } else { None }
+      None => None
+    }
+  }
+}
+fn find_x(t: Text, i: u64): Option(u64) ! {div, overflow} {
+  if i >= Text::len(t) { None } else { match Text::byte(t, i) { Some(120) => Some(i), _ => find_x(t, i + 1) } }
+}
+// "1280x720" → (1280, 720); both positive.
+pub fn parse_size(t: Text): Option(i64 × i64) ! {div, overflow} {
+  match find_x(t, 0) {
+    None => None
+    Some(at) => match Text::slice(t, at + 1, Text::len(t)) {
+      None => None
+      Some(tail) => match #(digits(t, 0, at, 0), digits(tail, 0, Text::len(tail), 0)) {
+        #(Some(w), Some(h)) => if w > 0 && h > 0 { Some(#(w, h)) } else { None }
+        _ => None
+      }
+    }
+  }
+}
+
+fn with_mode(a: Args, m: Mode): Args { Args { mode: m, size: a.size, pipeline: a.pipeline, bad: a.bad, rest: a.rest } }
+fn with_bad(a: Args, m: Text): Args { Args { mode: a.mode, size: a.size, pipeline: a.pipeline, bad: Some(m), rest: a.rest } }
+
+fn split_args(args: List(Text), a: Args): Args ! {div, overflow} {
+  match args {
+    Nil => Args { mode: a.mode, size: a.size, pipeline: a.pipeline, bad: a.bad, rest: List::reverse(a.rest) }
+    Cons("--headless", more) => split_args(more, with_mode(a, Headless))
+    Cons("--frames", Cons(dir, more)) => split_args(more, with_mode(a, Frames(dir)))
+    Cons("--windowed", Cons(s, more)) => match parse_size(s) {
+      Some(wh) => split_args(more, with_mode(a, Windowed(wh)))
+      None => split_args(more, with_bad(a, concat("--windowed wants WIDTHxHEIGHT, not ", s)))
+    }
+    Cons("--size", Cons(s, more)) => match parse_size(s) {
+      Some(wh) => split_args(more, Args { mode: a.mode, size: Some(wh), pipeline: a.pipeline, bad: a.bad, rest: a.rest })
+      None => split_args(more, with_bad(a, concat("--size wants WIDTHxHEIGHT, not ", s)))
+    }
+    Cons("--pipeline", Cons(name, more)) => split_args(more, Args { mode: a.mode, size: a.size, pipeline: Some(name), bad: a.bad, rest: a.rest })
+    Cons(x, more) => split_args(more, Args { mode: a.mode, size: a.size, pipeline: a.pipeline, bad: a.bad, rest: Cons(x, a.rest) })
+  }
+}
+
+pub fn split_command(args: List(Text)): Args ! {div, overflow} {
+  split_args(args, Args { mode: Default, size: None, pipeline: None, bad: None, rest: Nil })
+}
+
+pub fn usage(): Text { "usage: thirsty GAME [--headless | --frames DIR [--size WxH] | --windowed WxH] [--pipeline NAME] [--ticks COUNT] [--realtime] [--dump] [--trace] [--save-after COUNT DIR] [--load DIR]" }
+
+pub fn fail(m: Text): Never ! {stderr, exit} {
+  perform stderr(concat(m, "\n"))
+  perform exit(1)
+}
+
+// The game's `render` section; a missing or unreadable Thirsty.eure is left
+// to the run loop to report.
+pub fn game_render(rest: List(Text)): Result(Render, Text) ! {fs_read, div, overflow} {
+  match rest {
+    Nil => Ok(Render { pipeline: None, mods: Nil })
+    Cons(game, _) => {
+      let path := concat(game, "/Thirsty.eure")
+      match perform fs_read(path) {
+        Err(_) => Ok(Render { pipeline: None, mods: Nil })
+        Ok(source) => match render_settings(source) { Err(e) => Err(Text::join("", [path, ": ", e])), Ok(r) => Ok(r) }
+      }
+    }
+  }
+}
+

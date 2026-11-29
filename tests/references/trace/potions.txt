@@ -1,0 +1,260 @@
+@1.trace 3947
+start flask.systems::drink
+need query@Drinkers $host.signature#0 result=type data Rows data Drinkers types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Drinkers false
+need thirsty::rows_iter type data Drinkers false
+resume List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=6 maximum=10 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=10 maximum=10 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=6 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=10 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=0
+need world_state_set@Trace Trace.Mk#0 digits=1
+resume ()
+finished ()
+start arena.systems::attack
+need query@Heroes $host.signature#0 result=type data Rows data Heroes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Heroes false
+need thirsty::rows_iter type data Heroes false
+resume List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=10 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=5 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=1
+need world_state_set@Trace Trace.Mk#0 digits=12
+resume ()
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=10 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=5 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=12
+need world_state_set@Trace Trace.Mk#0 digits=122
+resume ()
+finished ()
+
+@2.trace 4899
+start flask.systems::drink
+need query@Drinkers $host.signature#0 result=type data Rows data Drinkers types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Drinkers false
+need thirsty::rows_iter type data Drinkers false
+resume List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=5 maximum=10 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=5 maximum=10 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=5 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=9 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=122
+need world_state_set@Trace Trace.Mk#0 digits=1221
+resume ()
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=5 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=9 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=1221
+need world_state_set@Trace Trace.Mk#0 digits=12211
+resume ()
+finished ()
+start arena.systems::attack
+need query@Heroes $host.signature#0 result=type data Rows data Heroes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Heroes false
+need thirsty::rows_iter type data Heroes false
+resume List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=9 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=4 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=12211
+need world_state_set@Trace Trace.Mk#0 digits=122112
+resume ()
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=9 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=4 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=122112
+need world_state_set@Trace Trace.Mk#0 digits=1221122
+resume ()
+finished ()
+
+@3.trace 4931
+start flask.systems::drink
+need query@Drinkers $host.signature#0 result=type data Rows data Drinkers types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Drinkers false
+need thirsty::rows_iter type data Drinkers false
+resume List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=4 maximum=10 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=4 maximum=10 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=4 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=8 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=1221122
+need world_state_set@Trace Trace.Mk#0 digits=12211221
+resume ()
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=4 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=8 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=12211221
+need world_state_set@Trace Trace.Mk#0 digits=122112211
+resume ()
+finished ()
+start arena.systems::attack
+need query@Heroes $host.signature#0 result=type data Rows data Heroes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Heroes false
+need thirsty::rows_iter type data Heroes false
+resume List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=8 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=3 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=122112211
+need world_state_set@Trace Trace.Mk#0 digits=1221122112
+resume ()
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=8 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=3 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=1221122112
+need world_state_set@Trace Trace.Mk#0 digits=12211221122
+resume ()
+finished ()
+
+@4.trace 4963
+start flask.systems::drink
+need query@Drinkers $host.signature#0 result=type data Rows data Drinkers types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Drinkers false
+need thirsty::rows_iter type data Drinkers false
+resume List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=3 maximum=10 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=3 maximum=10 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=3 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=7 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=12211221122
+need world_state_set@Trace Trace.Mk#0 digits=122112211221
+resume ()
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=3 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=7 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=122112211221
+need world_state_set@Trace Trace.Mk#0 digits=1221122112211
+resume ()
+finished ()
+start arena.systems::attack
+need query@Heroes $host.signature#0 result=type data Rows data Heroes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Heroes false
+need thirsty::rows_iter type data Heroes false
+resume List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=7 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=2 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=1221122112211
+need world_state_set@Trace Trace.Mk#0 digits=12211221122112
+resume ()
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=7 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=2 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=12211221122112
+need world_state_set@Trace Trace.Mk#0 digits=122112211221122
+resume ()
+finished ()
+
+@5.trace 4995
+start flask.systems::drink
+need query@Drinkers $host.signature#0 result=type data Rows data Drinkers types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Drinkers false
+need thirsty::rows_iter type data Drinkers false
+resume List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=2 maximum=10 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Drinkers.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=2 maximum=10 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=2 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=6 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=122112211221122
+need world_state_set@Trace Trace.Mk#0 digits=1221122112211221
+resume ()
+need heal_sealed::heal HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4 $host.signature#0 result=type data heal_sealed::Execution types=List.Nil#0
+resume heal_sealed::Execution.Execute#0 _=HealArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=4
+need get@Healths Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Healths types=List.Nil#0
+resume Healths.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=2 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=6 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=1221122112211221
+need world_state_set@Trace Trace.Mk#0 digits=12211221122112211
+resume ()
+finished ()
+start arena.systems::attack
+need query@Heroes $host.signature#0 result=type data Rows data Heroes types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Heroes false
+need thirsty::rows_iter type data Heroes false
+resume List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="wounded" _=List.Cons#1 _=Heroes.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 hero=Hero.Mk#0 name="whole" _=List.Nil#0
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=6 maximum=10
+need update@Health Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=1 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=12211221122112211
+need world_state_set@Trace Trace.Mk#0 digits=122112211221122112
+resume ()
+need strike_sealed::strike StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5 $host.signature#0 result=type data strike_sealed::Execution types=List.Nil#0
+resume strike_sealed::Execution.Execute#0 _=StrikeArg.Mk#0 target=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 amount=5
+need get@Hurts Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 $host.signature#0 result=type data Hurts types=List.Nil#0
+resume Hurts.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 health=Health.Mk#0 current=6 maximum=10
+need update@Health Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Health.Mk#0 current=1 maximum=10
+resume ()
+need world_state_get@Trace Trace.Mk#0 digits=0 $host.signature#0 result=type data Trace types=List.Nil#0
+resume Trace.Mk#0 digits=122112211221122112
+need world_state_set@Trace Trace.Mk#0 digits=1221122112211221122
+resume ()
+finished ()
+

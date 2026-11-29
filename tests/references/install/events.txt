@@ -1,0 +1,35 @@
+@0.dump 156
+namespace main::main slot=0 tick=0 primary active
+  events::thing1 id=0
+    events::base v1 {k=1, n=0}
+  events::thing2 id=1
+    events::base v1 {k=2, n=0}
+
+@0.schedule 284
+node 9 events.systems::first order=9
+node 13 events.systems::second order=13
+node 17 events.systems::third order=17
+node 21 events.systems::clock order=21
+phase 0 events.systems::primary::Go par[9:-/- 13:-/- 17:-/- 21:-/- ]-/-
+members 0: 9,13,17,21
+batch 9
+batch 13
+batch 17
+batch 21
+
+@0.rules 229
+rule events.systems::first query local=1 across=0 cells=
+rule events.systems::second query local=1 across=0 cells=
+rule events.systems::third query local=1 across=0 cells=
+rule events.systems::clock query local=1 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

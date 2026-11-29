@@ -1,0 +1,143 @@
+// The pure part of the `iso` plugin (src/scene.taut): where the projection
+// puts world points, how depth orders them, what a target's shape changes,
+// and the bytes handed to the shader.
+import std::base
+import std::list
+import std::text
+import "../src/scene.taut" { Box, Clip, Eye, Projection, box_bytes, clip, instance_bytes, one, projection, projection_bytes, reach, tallest }
+
+fn check(ok: Bool, why: Text): Result(Unit, Text) { if ok { Ok(()) } else { Err(why) } }
+fn all(xs: List(Result(Unit, Text))): Result(Unit, Text) {
+  match xs { Nil => Ok(()), Cons(Err(e), _) => Err(e), Cons(Ok(_), rest) => all(rest) }
+}
+fn report(r: Result(Unit, Text), what: Text): Unit ! {fail(Text)} {
+  match r { Ok(_) => expect(true, what), Err(e) => expect(false, e) }
+}
+
+fn magnitude(v: i64): i64 ! {overflow} { if v < 0 { 0 - v } else { v } }
+// `a` within one part in a thousand of `b`.
+fn near(a: i64, b: i64): Bool ! {overflow} { magnitude(a - b) * 1000 <= magnitude(b) }
+
+// A typical default: the middle of a 200 × 200 ground in hundredths,
+// 170 cells to the height, boxes up to 3 cells tall.
+fn eye(): Eye { Eye { x: 10000, y: 10000, zoom: 17000 } }
+
+fn directions(): Result(Unit, Text) ! {div, divzero, overflow} {
+  let p := projection(&eye(), 300, 1280, 720)
+  let middle := clip(&p, 10000, 10000, 0)
+  let east := clip(&p, 10100, 10000, 0)
+  let north := clip(&p, 10000, 10100, 0)
+  let above := clip(&p, 10000, 10000, 100)
+  // A point 2 z /√6 = zoom / 2 above the middle is on the top edge:
+  // z = zoom · √6 / 4 = 10410.
+  let edge := clip(&p, 10000, 10000, 10410)
+  all([
+    check(middle.x == 0 && middle.y == 0 && middle.z == div(one(), 2), "the eye's ground point is the middle of the picture, halfway in depth"),
+    check(east.x > 0 && east.y > 0, "east goes right and up"),
+    check(north.x < 0 && north.y > 0, "north goes left and up"),
+    check(east.x + north.x == 0 && east.y == north.y, "east and north are mirror images"),
+    check(above.x == 0 && above.y > east.y, "up goes straight up, further than a step east"),
+    check(above.y == 2 * east.y, "a unit up is twice a unit east on the screen's vertical (2 : 1 : 1 over √6)"),
+    check(near(edge.y, one()), "zoom units fill the height"),
+    check(east.z > middle.z && north.z == east.z && above.z < middle.z, "east and north are further, up is nearer")
+  ])
+}
+
+perform test("the projection puts east right, north left, up up, and zoom units into the height", () => {
+  let r := handle { directions() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "directions")
+})
+
+fn depth(): Result(Unit, Text) ! {div, divzero, overflow} {
+  let p := projection(&eye(), 300, 1280, 720)
+  // The top of a box 250 tall at (12000, 9000) covers the ground point
+  // 250 further east and north: the same place on the screen.
+  let top := clip(&p, 12000, 9000, 250)
+  let ground := clip(&p, 12250, 9250, 0)
+  // The far and the near end of what the screen shows: ground points on
+  // the top and bottom edges, and the tallest thing there.
+  let far := clip(&p, 10000 + 10410, 10000 + 10410, 0)
+  let close := clip(&p, 10000 - 10410, 10000 - 10410, 300)
+  all([
+    check(top.x == ground.x && top.y == ground.y, "the top of a box and the ground behind it share a pixel"),
+    check(top.z < ground.z, "the top of the box is nearer than the ground behind it"),
+    check(far.z > 0 && far.z < one(), "the ground at the top edge is inside the depth range"),
+    check(close.z > 0 && close.z < one(), "the tallest thing at the bottom edge is inside the depth range"),
+    check(close.z < top.z && ground.z < far.z, "depth grows from the bottom edge to the top edge"),
+    check(reach(17000, 300) > div(17000 * 7071, 10000) + div(300 * 17320, 10000), "reach covers zoom / √2 + √3 · height"),
+    check(tallest([Box { x: 0, y: 0, z: -30, w: 1, d: 1, h: 30, rgba: 0 }, Box { x: 0, y: 0, z: 120, w: 1, d: 1, h: 220, rgba: 0 }, Box { x: 0, y: 0, z: 0, w: 1, d: 1, h: 170, rgba: 0 }]) == 340, "tallest is the highest top"),
+    check(tallest([Box { x: 0, y: 0, z: -500, w: 1, d: 1, h: 100, rgba: 0 }]) == 500, "or the deepest bottom"),
+    check(tallest(Nil) == 0, "nothing is flat")
+  ])
+}
+
+perform test("depth orders what shares a pixel, and what the screen shows stays inside its range", () => {
+  let r := handle { depth() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "depth")
+})
+
+// Pixels per unit along the screen's right, times a constant:
+// clip x per unit of length is sx · √2, and half the width in pixels.
+fn across(p: &Projection, width: i64): i64 ! {overflow} { p.sx * width * 14142 }
+// The same along the screen's up: sy · √6, half the height.
+fn upward(p: &Projection, height: i64): i64 ! {overflow} { p.sy * height * 24495 }
+
+fn shapes(): Result(Unit, Text) ! {div, divzero, overflow} {
+  let wide := projection(&eye(), 300, 1280, 720)
+  let tall := projection(&eye(), 300, 720, 1280)
+  let square := projection(&eye(), 300, 800, 800)
+  let wider := projection(&eye(), 300, 2560, 720)
+  let closer := projection(&Eye { x: 10000, y: 10000, zoom: 8500 }, 300, 1280, 720)
+  let moved := projection(&Eye { x: 12000, y: 9000, zoom: 17000 }, 300, 1280, 720)
+  let there := clip(&moved, 12000, 9000, 0)
+  all([
+    check(near(across(&wide, 1280), upward(&wide, 720)), "a unit is as wide as it is tall on a wide target"),
+    check(near(across(&tall, 720), upward(&tall, 1280)), "and on a tall one"),
+    check(near(across(&square, 800), upward(&square, 800)), "and on a square one"),
+    check(wide.sy == tall.sy && wide.sy == wider.sy, "the height holds zoom units whatever the width"),
+    check(near(wider.sx * 2, wide.sx), "twice the width shows twice as much to the sides"),
+    check(near(closer.sx, wide.sx * 2) && near(closer.sy, wide.sy * 2), "half the zoom doubles the size of everything"),
+    check(closer.sz > wide.sz, "and narrows the depth range to what is shown"),
+    check(there.x == 0 && there.y == 0 && there.z == div(one(), 2), "a moved eye's ground point is the middle"),
+    check(wide.sx <= 2147483647 && projection(&Eye { x: 0, y: 0, zoom: 1 }, 0, 1, 4000).sx == 2147483647, "a factor never leaves the shader's i32")
+  ])
+}
+
+perform test("a target's shape changes how much is shown to the sides, never the shape of a unit", () => {
+  let r := handle { shapes() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "shapes")
+})
+
+fn byte_at(px: &Vec(u8), i: u64, value: u8): Bool {
+  match Vec::get(&px, i) { Some(b) => b == value, None => false }
+}
+fn word_at(px: &Vec(u8), word: u64, a: u8, b: u8, c: u8, d: u8): Bool ! {overflow} {
+  byte_at(&px, word * 4, a) && byte_at(&px, word * 4 + 1, b) && byte_at(&px, word * 4 + 2, c) && byte_at(&px, word * 4 + 3, d)
+}
+
+fn bytes(): Result(Unit, Text) ! {div, divzero, overflow} {
+  // 0xFF8040FF = 4286595327.
+  let packed := box_bytes([Box { x: 1, y: -1, z: 256, w: 100, d: 65536, h: -2, rgba: 4286595327 }, Box { x: 7, y: 0, z: 0, w: 0, d: 0, h: 0, rgba: 0 }])
+  let none := box_bytes(Nil)
+  let view := projection_bytes(&Projection { ox: -3, oy: 20000, sx: 16909060, sy: 2147483647, sz: 5 })
+  all([
+    check(instance_bytes() == 32, "a box is eight words"),
+    check(packed.snd == 2 && Vec::len(&packed.fst) == 64, "two boxes, 64 bytes"),
+    check(word_at(&packed.fst, 0, 1, 0, 0, 0), "x"),
+    check(word_at(&packed.fst, 1, 255, 255, 255, 255), "y = -1 in two's complement"),
+    check(word_at(&packed.fst, 2, 0, 1, 0, 0), "z"),
+    check(word_at(&packed.fst, 3, 255, 64, 128, 255), "rgba, little-endian: the shader reads 0xFF8040FF"),
+    check(word_at(&packed.fst, 4, 100, 0, 0, 0) && word_at(&packed.fst, 5, 0, 0, 1, 0) && word_at(&packed.fst, 6, 254, 255, 255, 255), "w, d, h"),
+    check(word_at(&packed.fst, 7, 0, 0, 0, 0), "the padding word"),
+    check(word_at(&packed.fst, 8, 7, 0, 0, 0), "the second box follows"),
+    check(none.snd == 0 && Vec::len(&none.fst) == 0, "no boxes, no bytes"),
+    check(Vec::len(&view) == 32, "the uniform is eight words"),
+    check(word_at(&view, 0, 253, 255, 255, 255) && word_at(&view, 1, 32, 78, 0, 0) && word_at(&view, 2, 0, 0, 0, 0) && word_at(&view, 3, 0, 0, 0, 0), "origin: ox, oy, 0, 0"),
+    check(word_at(&view, 4, 4, 3, 2, 1) && word_at(&view, 5, 255, 255, 255, 127) && word_at(&view, 6, 5, 0, 0, 0) && word_at(&view, 7, 0, 0, 0, 0), "scale: sx, sy, sz, 0")
+  ])
+}
+
+perform test("boxes and the projection are packed as the shader's words", () => {
+  let r := handle { bytes() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "bytes")
+})

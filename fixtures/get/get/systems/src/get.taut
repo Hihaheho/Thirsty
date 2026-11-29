@@ -1,0 +1,148 @@
+// One entity read with `get` (declarations.md 「一つの entity を引く」).
+// Entities, authored in this order: a (Spot x 1, Name 1), b (Spot x 2, no
+// Name), c (Spot x 3, Lit), seed (Clock 0).
+// probe (every tick, started by its query of Clocks) reads, at tick 0 only,
+// and keeps what it saw in the WorldState Seen:
+// - spot: `get(SpotRow)` of a, its x (1).
+// - absent: `get(MaybeName)` of b: 1 when its Name is None.
+// - present: `get(MaybeName)` of a, whose Name is present: its n through the
+//   borrow (1).
+// - listed: `query(MaybeName)` rows: the sum of x × 100 + n of the rows
+//   whose Name is present (a: 101), -1 counted for each None (b, c: -2): 99.
+// - valued: `get(ValueName)` of a, whose Name is an `Option(Name)` field: its
+//   Name (1), -1 when None.
+// - missing: `get(NamedRow)` of b, which has no Name.
+// - gone: `get(SpotRow)` of an id no entity has.
+// - lit: `get(LitRow)` of c: its x × 10 (30) when the row's entity is c (the
+//   row has `entity: Entity` and a `With(Lit)` field).
+// - unlit_a: `get(LitRow)` of a, which has no Lit.
+// - unlit_c: `get(Unlit)` of c, whose `Without(Lit)` fails.
+// - own: after the run updates a's Spot to 7, `get(SpotRow)` of a, its x (7).
+// - generic: a's SpotRow and NamedRow through one generic function,
+//   x × 10 + name (11).
+// A failure is written as -100 for entity_not_found and -200 for
+// component_not_found; `missing` and `unlit_c` are 0 for a row.
+import std::base
+import std::list
+import macros::system { system }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { ComponentInit, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Place, With, Without, entity_not_found, component_not_found, query, get, update, world_state_set, place_here, System }
+
+@component!("get::spot") => instance Component
+pub(open) struct Spot { x: i64 }
+@component!("get::name") => instance Component
+pub(open) struct Name { n: i64 }
+@component!("get::lit") => instance Component
+pub(open) struct Lit {}
+@component!("get::clock") => instance Component
+pub(open) struct Clock { n: i64 }
+
+pub(open) struct SpotRow { entity: Entity, spot: &Spot }
+pub(open) struct NamedRow { spot: &Spot, name: &Name }
+pub(open) struct MaybeName { spot: &Spot, name: Option(&Name) }
+pub(open) struct ValueName { spot: &Spot, name: Option(Name) }
+pub(open) struct LitRow { entity: Entity, spot: &Spot, _l: With(Lit) }
+pub(open) struct Unlit { entity: Entity, _l: Without(Lit) }
+pub(open) struct Clocks { entity: Entity, clock: &Clock }
+
+pub(open) struct Seen {
+  spot: i64, absent: i64, missing: i64, gone: i64,
+  lit: i64, unlit_a: i64, unlit_c: i64, own: i64, generic: i64, valued: i64,
+  present: i64, listed: i64,
+}
+
+fn spec(fields: List(ComponentInit)): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: fields }, update: KeepDirty }
+}
+
+@entity!("get::a") => fn a::registration
+pub fn a(): EntitySpec { spec([init(Spot { x: 1 }), init(Name { n: 1 })]) }
+@entity!("get::b") => fn b::registration
+pub fn b(): EntitySpec { spec([init(Spot { x: 2 })]) }
+@entity!("get::c") => fn c::registration
+pub fn c(): EntitySpec { spec([init(Spot { x: 3 }), init(Lit {})]) }
+@entity!("get::seed") => fn seed::registration
+pub fn seed(): EntitySpec { spec([init(Clock { n: 0 })]) }
+
+fn at_x(rows: List(SpotRow), x: i64): Option(Entity) {
+  match rows { Nil => None, Cons(r, rest) => if r.spot.x == x { Some(r.entity) } else { at_x(rest, x) } }
+}
+
+fn spot_x(e: Entity): i64 ! {get(SpotRow)} {
+  handle { perform get(<T: SpotRow>, e).spot.x } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+}
+fn named(e: Entity): i64 ! {get(NamedRow)} {
+  handle { let _r := perform get(<T: NamedRow>, e)
+    0 } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+}
+fn maybe(e: Entity): i64 ! {get(MaybeName)} {
+  handle { let r := perform get(<T: MaybeName>, e)
+    match r.name { Some(n) => n.n, None => -1 } } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+}
+fn by_value(e: Entity): i64 ! {get(ValueName)} {
+  handle { let r := perform get(<T: ValueName>, e)
+    match r.name { Some(n) => n.n, None => -1 } } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+}
+fn lit(e: Entity): i64 ! {get(LitRow), overflow} {
+  let id := e.id
+  handle { let r := perform get(<T: LitRow>, e)
+    if r.entity.id == id { r.spot.x * 10 } else { -1 } } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+}
+fn unlit(e: Entity): i64 ! {get(Unlit)} {
+  handle { let _r := perform get(<T: Unlit>, e)
+    0 } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+}
+
+// A row of any type `T`, through one generic function.
+fn row_of<T: Shared>(e: Entity): Option(T) ! {get(T)} {
+  handle { Some(perform get(<T: T>, e)) } with { entity_not_found(_) => None, component_not_found(_) => None }
+}
+fn both(e: Entity): i64 ! {get(SpotRow), get(NamedRow), overflow} {
+  let spot: Option(SpotRow) := row_of(e)
+  let named: Option(NamedRow) := row_of(e)
+  match #(spot, named) { #(Some(s), Some(n)) => s.spot.x * 10 + n.name.n, _ => -1 }
+}
+
+fn listed(xs: List(MaybeName)): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => match r.name { Some(n) => r.spot.x * 100 + n.n, None => -1 } + listed(rest) }
+}
+
+fn tick_of(xs: List(Clocks)): i64 { match xs { Cons(row, _) => row.clock.n, Nil => -1 } }
+
+@system!("probe") => fn probe::system
+pub fn probe(): Unit ! {
+  query(Clocks), query(SpotRow), query(MaybeName), get(SpotRow), get(NamedRow), get(MaybeName), get(ValueName), get(LitRow), get(Unlit),
+  place_here, update(Spot), update(Clock), world_state_set(Seen), System,
+} {
+  let clocks := perform query(<T: Clocks>).iter()
+  if tick_of(clocks) == 0 {
+    let rows := perform query(<T: SpotRow>).iter()
+    match #(at_x(rows, 1), at_x(rows, 2), at_x(rows, 3)) {
+      #(Some(ea), Some(eb), Some(ec)) => {
+        let here := perform place_here()
+        let spot := spot_x(ea)
+        let b_name := maybe(eb)
+        let absent := if b_name == -1 { 1 } else { 0 }
+        let missing := named(eb)
+        let gone := spot_x(Place::entity(&here, 999))
+        let lit_c := lit(ec)
+        let lit_a := lit(ea)
+        let unlit_c := unlit(ec)
+        let generic := both(ea)
+        let valued := by_value(ea)
+        let present := maybe(ea)
+        let all := listed(perform query(<T: MaybeName>).iter())
+        perform update(ea, Spot { x: 7 })
+        let own := spot_x(ea)
+        perform world_state_set(Seen {
+          spot: spot, absent: absent, missing: missing, gone: gone,
+          lit: lit_c, unlit_a: lit_a, unlit_c: unlit_c, own: own, generic: generic, valued: valued, present: present, listed: all,
+        })
+      }
+      _ => #()
+    }
+  }
+  each(clocks, (row: Clocks) => { perform update(row.entity, Clock { n: row.clock.n + 1 }) })
+}

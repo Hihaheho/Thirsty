@@ -1,0 +1,199 @@
+import std::base
+import std::text_ops
+
+import api::codec { Tok, render, read_tokens, bool_tok, take_bool }
+import "fiber.taut" { CodeOrigin }
+import "host.taut" { Run, save_answer_handles, resume_run, Host, Ticket, SavedCode, save_generation, save_ticket, load_generation, load_ticket, copy_for_wait, release_ticket }
+import "parked.taut" { Parked, ParkedSet, entries, restored_set, park_value_in, release_parked }
+import "pages.taut" { Heap }
+import "pool.taut" { Pool }
+
+// A system whose continuation could not be read. The host starts it again
+// from its registration in the active generation, whose code survives a load.
+pub(open) struct Restart { system: Text, namespace: u64 }
+pub(open) struct Loaded {
+  parked: ParkedSet, reused: List(u64), rebuilt: List(u64),
+  restart: List(Restart), diagnostics: List(Text)
+}
+struct GenRecord { saved: u64, data: SavedCode }
+struct SavedEntry { system: Text, ns: u64, due: i64, primary: Bool, gen: u64, fiber: Text }
+struct Envelope { generations: List(GenRecord), parked: List(SavedEntry) }
+fn n(x: u64): Tok { TN(Nat::of_u64(x)) }
+
+fn has(ids: List(u64), wanted: u64): Bool {
+  match ids { Nil => false, Cons(id, rest) => id == wanted || has(rest, wanted) }
+}
+fn needed(xs: List(Parked), seen: List(u64)): List(u64) ! {div} {
+  match xs { Nil => List::reverse(seen), Cons(p, rest) => {
+    let gen := p.ticket.generation
+    needed(rest, if has(seen, gen) { seen } else { Cons(gen, seen) })
+  } }
+}
+fn save_gens(host: &Host, ids: List(u64), rev: &mut List(Tok)): Result(Unit, Text) ! {div, overflow} {
+  match ids { Nil => Ok(()), Cons(id, rest) => match save_generation(&host, id) {
+    Err(e) => Err(e)
+    Ok(g) => {
+      *rev := Cons(TT(g.hash), Cons(TT(g.code), Cons(TT(g.source), Cons(n(id), Cons(TK("generation"), rev)))))
+      save_gens(&host, rest, &mut rev)
+    }
+  } }
+}
+fn save_entries(h: &mut Heap, host: &Host, xs: List(Parked), rev: &mut List(Tok)): Result(Text, Text) ! {div, overflow, divzero} {
+  match xs {
+    Nil => Ok(render(&List::reverse(Cons(TK("end"), rev))))
+    Cons(p, rest) => match save_ticket(&mut h, &host, p.ticket) {
+      Err(e) => Err(e)
+      Ok(data) => {
+        *rev := Cons(TT(data), Cons(n(p.ticket.generation), Cons(bool_tok(p.primary),
+          Cons(TI(p.due), Cons(n(p.namespace), Cons(TT(p.system), Cons(TK("system"), rev)))))))
+        save_entries(&mut h, &host, rest, &mut rev)
+      }
+    }
+  }
+}
+
+pub fn save_parked(h: &mut Heap, host: &Host, set: &ParkedSet): Result(Text, Text) ! {div, overflow, divzero} {
+  let xs := entries(&set)
+  var rev := [TK("thirsty-world-fibers-1")]
+  match save_gens(&host, needed(xs, Nil), &mut rev) {
+    Err(e) => Err(e)
+    Ok(_) => save_entries(&mut h, &host, xs, &mut rev)
+  }
+}
+
+// The envelope is checked before updating the host. A bad body in an
+// otherwise valid file affects only the system owning that body.
+fn duplicate(xs: List(SavedEntry), name: Text, ns: u64): Bool {
+  match xs { Nil => false, Cons(e, rest) => (e.system == name && e.ns == ns) || duplicate(rest, name, ns) }
+}
+fn read_entries(xs: List(Tok), parsed: List(SavedEntry)): Result(List(SavedEntry), Text) ! {div} {
+  match xs {
+    Cons(TK("end"), Nil) => Ok(List::reverse(parsed))
+    Cons(TK("system"), Cons(TT(name), Cons(TN(ns), Cons(TI(due), tail)))) => match take_bool(tail) {
+      Some(b) => match b.rest {
+        Cons(TN(gen), Cons(TT(data), rest)) => {
+          let slot := U64::of_nat(ns)
+          if duplicate(parsed, name, slot) { Err("duplicate parked system") } else {
+            let e := SavedEntry { system: name, ns: slot, due: due, primary: b.value, gen: U64::of_nat(gen), fiber: data }
+            read_entries(rest, Cons(e, parsed))
+          }
+        }
+        _ => Err("damaged save file")
+      }
+      None => Err("damaged save file")
+    }
+    _ => Err("damaged save file")
+  }
+}
+fn read_gens(xs: List(Tok), ids: List(u64), found: List(GenRecord)): Result(Envelope, Text) ! {div} {
+  match xs {
+    Cons(TK("generation"), Cons(TN(n), Cons(TT(source), Cons(TT(code), Cons(TT(hash), more))))) => {
+      let id := U64::of_nat(n)
+      if has(ids, id) { Err("duplicate generation") } else {
+        let g := GenRecord { saved: id, data: SavedCode { source: source, code: code, hash: hash } }
+        read_gens(more, Cons(id, ids), Cons(g, found))
+      }
+    }
+    _ => match read_entries(xs, Nil) {
+      Err(e) => Err(e)
+      Ok(parked) => Ok(Envelope { generations: List::reverse(found), parked: parked })
+    }
+  }
+}
+
+struct Reads { map: List(u64 × u64), reused: List(u64), rebuilt: List(u64), notes: List(Text) }
+fn restore_gens(host: &mut Host, gs: List(GenRecord), acc: &mut Reads): Unit ! {div, overflow} {
+  match gs {
+    Nil => {}
+    Cons(rec, rest) => {
+      match load_generation(&mut host, rec.data) {
+        Err(_) => {
+          let label := Text::join("", ["generation ", Text::of_u64(rec.saved), ": bytecode and NIR are unreadable"])
+          acc.notes := Cons(label, acc.notes)
+        }
+        Ok(pair) => {
+          acc.map := Cons(#(rec.saved, pair.fst), acc.map)
+          match pair.snd { ReusedIsa => { acc.reused := Cons(rec.saved, acc.reused) }, RebuiltNir => { acc.rebuilt := Cons(rec.saved, acc.rebuilt) } }
+        }
+      }
+      restore_gens(&mut host, rest, &mut acc)
+    }
+  }
+}
+fn restored_generation(map: List(u64 × u64), saved: u64): Option(u64) {
+  match map { Nil => None, Cons(p, rest) => if p.fst == saved { Some(p.snd) } else { restored_generation(rest, saved) } }
+}
+fn restore_entries(h: &mut Heap, p: &mut Pool, host: &mut Host, gs: &Reads, xs: List(SavedEntry), held: &mut List(Parked), restarts: &mut List(Restart), notes: &mut List(Text)): Unit ! {div, overflow, divzero} {
+  match xs { Nil => {}, Cons(e, rest) => {
+    let restored := match restored_generation(gs.map, e.gen) {
+      None => Err("missing continuation code")
+      Some(gen) => load_ticket(&mut h, &mut p, &mut host, gen, e.fiber)
+    }
+    match restored {
+      Ok(t) => { *held := Cons(Parked { system: e.system, namespace: e.ns, due: e.due, primary: e.primary, ticket: t }, held) }
+      Err(_) => {
+        *restarts := Cons(Restart { system: e.system, namespace: e.ns }, restarts)
+        *notes := Cons(Text::join("", ["the continuation of ", e.system, " could not be read; the system starts from the top"]), notes)
+      }
+    }
+    restore_entries(&mut h, &mut p, &mut host, &gs, rest, &mut held, &mut restarts, &mut notes)
+  } }
+}
+
+pub fn load_parked(h: &mut Heap, p: &mut Pool, host: &mut Host, text: Text): Result(Loaded, Text) ! {div, overflow, divzero} {
+  match read_tokens(text) {
+    Some(Cons(TK("thirsty-world-fibers-1"), xs)) => match read_gens(xs, Nil, Nil) {
+      Err(e) => Err(e)
+      Ok(envelope) => {
+        var gs := Reads { map: Nil, reused: Nil, rebuilt: Nil, notes: Nil }
+        restore_gens(&mut host, envelope.generations, &mut gs)
+        var held: List(Parked) := Nil
+        var restarted: List(Restart) := Nil
+        var notes := gs.notes
+        restore_entries(&mut h, &mut p, &mut host, &gs, envelope.parked, &mut held, &mut restarted, &mut notes)
+        Ok(Loaded { reused: List::reverse(gs.reused), rebuilt: List::reverse(gs.rebuilt), parked: restored_set(List::reverse(held)), restart: List::reverse(restarted), diagnostics: List::reverse(notes) })
+      }
+    }
+    Some(Cons(TK(_), _)) => Err("unknown save format")
+    _ => Err("not a save file")
+  }
+}
+
+pub(open) struct LoadReport { reused: List(u64), rebuilt: List(u64), restart: List(Restart), diagnostics: List(Text) }
+pub fn replace_parked(h: &mut Heap, p: &mut Pool, host: &mut Host, set: &mut ParkedSet, text: Text): Result(LoadReport, Text) ! {div, overflow, divzero} {
+  match load_parked(&mut h, &mut p, &mut host, text) {
+    Err(e) => Err(e)
+    Ok(done) => {
+      release_parked(&mut h, &mut p, &mut host, &mut set)
+      *set := done.parked
+      Ok(LoadReport { reused: done.reused, rebuilt: done.rebuilt, restart: done.restart, diagnostics: done.diagnostics })
+    }
+  }
+}
+
+// A save from content: the caller is a ticket parked in its save call. It
+// joins the file's wait list, due immediately: the file holds a copy that
+// will wake with Loaded; the caller itself continues as a live run that the
+// save call answered with Saved.
+pub fn save_world_run(h: &mut Heap, p: &mut Pool, host: &mut Host, set: &ParkedSet, caller: Parked): Result(Text × Run, Text) ! {div, overflow, divzero} {
+  match save_answer_handles(&mut h, &host, caller.ticket) {
+    Err(e) => Err(e)
+    Ok(answers) => match copy_for_wait(&mut h, &mut p, &mut host, caller.ticket) {
+      Err(e) => Err(e)
+      Ok(temp) => {
+        var file_set := restored_set(entries(&set))
+        var me := caller
+        me.ticket := temp
+        let file := match park_value_in(&mut h, &mut p, &mut host, &mut file_set, me, answers.snd) {
+          Err(e) => Err(e)
+          Ok(_) => save_parked(&mut h, &host, &file_set)
+        }
+        let freed := release_ticket(&mut h, &mut p, &mut host, temp)
+        match file {
+          Err(e) => Err(e)
+          Ok(text) => match resume_run(&mut h, &mut host, caller.ticket, answers.fst) { Ok(run) => Ok(#(text, run)), Err(e) => Err(e) }
+        }
+      }
+    }
+  }
+}

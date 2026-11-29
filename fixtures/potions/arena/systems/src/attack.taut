@@ -1,0 +1,16 @@
+// `attack` strikes every hero for 5 in the phase Attack, after Drink.
+import api::world { Entity, System, query, get, update, world_state_get, world_state_set }
+import macros::system { system }
+import arena::arena { Health, Hero, Trace }
+import arena_effects::strike { strike_sealed, Hurts, StrikeArg, strike }
+
+pub struct Heroes { entity: Entity, hero: &Hero }
+
+@system!("attack") => fn attack::system
+pub fn attack(): Unit ! {
+  query(Heroes), ^query(Hurts), get(Hurts), System, update(Health), world_state_get(Trace), world_state_set(Trace), overflow, strike_sealed::strike,
+} {
+  each(perform query(<T: Heroes>).iter(), (h: Heroes) => {
+    strike(StrikeArg { target: h.entity, amount: 5 })
+  })
+}

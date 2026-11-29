@@ -1,0 +1,3 @@
+// How many generated cells the field adds. 0 plays the board only (board/systems; it leaves the field alone).
+// The benchmark (src/bench.taut) writes copies of this file with other sizes.
+pub fn field_size(): i64 { 0 }

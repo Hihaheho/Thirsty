@@ -1,0 +1,10 @@
+import "../src/word.taut" { float_word, int_word, word_float, word_int }
+
+perform test("the sign bit is preserved", () => {
+  let ok := handle { word_int(9223372036854775808) == -9223372036854775807 - 1 && int_word(-1) == 18446744073709551615 } with { overflow() => false }
+  expect(ok, "signed extremes")
+})
+
+perform test("Float keeps negative zero", () => {
+  expect(float_word(word_float(9223372036854775808)) == 9223372036854775808, "negative zero")
+})

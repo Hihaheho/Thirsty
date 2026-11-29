@@ -1,0 +1,177 @@
+// Fire in cells (cells/fire/systems `burn`), on the small fixed scene of
+// cells/scene instead of the random board: the MODs of cells without board,
+// sand and field, plus scene. tests/all.taut performs these tests.
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, observe_world }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project, with_packages }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn scene_mods(): List(Text) { ["world", "stone", "water", "wood", "health", "fire", "scene"] }
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := with_packages(result(parse_project(read("cells/Thirsty.eure"))), scene_mods())
+    result(started(project, result(compile_content_cached("cells", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn cells_of(world: List(ObservedNamespace)): List(ObservedEntity) {
+  match world { Nil => Nil, Cons(ns, rest) => if ns.name == "world::cells" { ns.entities } else { cells_of(rest) } }
+}
+
+// The entity the scene declared as `scene::<key>`.
+fn keyed(es: &List(ObservedEntity), key: Text): Option(ObservedEntity) ! {div} {
+  match es { Nil => None, Cons(e, rest) => if e.key == Some(concat("scene::", key)) { Some(e) } else { keyed(rest, key) } }
+}
+
+fn has_component(cs: &List(ObservedComponent), name: Text): Bool {
+  match cs { Nil => false, Cons(c, rest) => c.name == name || has_component(rest, name) }
+}
+
+// "gone", "burning" or "wood".
+fn state_of(es: &List(ObservedEntity), key: Text): Text ! {div} {
+  match keyed(es, key) { None => "gone", Some(e) => if has_component(&e.components, "fire::burning") { "burning" } else { "wood" } }
+}
+
+fn line_keys(prefix: Text, n: i64): List(Text) ! {div, overflow} {
+  if n <= 0 { Nil } else { List::append(line_keys(prefix, n - 1), [concat(prefix, Text::of_i64(n - 1))]) }
+}
+
+fn states(es: &List(ObservedEntity), keys: List(Text)): List(Text) ! {div} {
+  match keys { Nil => Nil, Cons(k, rest) => Cons(state_of(es, k), states(es, rest)) }
+}
+
+fn count_of(xs: List(Text), s: Text): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(x, rest) => (if x == s { 1 } else { 0 }) + count_of(rest, s) }
+}
+
+fn shown(xs: List(Text)): Text ! {div} {
+  match xs { Nil => "", Cons(x, Nil) => x, Cons(x, rest) => concat(x, concat(" ", shown(rest))) }
+}
+
+// What holds between one tick and the next whatever the dice give: wood
+// stays or catches, and catches only beside a cell that was burning; a
+// burning cell (no water near) burns on or is gone; a gone cell stays gone.
+// `left`: whether the cell before the first of `prev` was burning.
+fn follows(prev: List(Text), now: List(Text), left: Bool): Bool {
+  match prev {
+    Nil => true
+    Cons(p, ps) => match now {
+      Nil => false
+      Cons(c, cs) => {
+        let right := match ps { Cons(q, _) => q == "burning", Nil => false }
+        let ok := if p == "wood" { c == "wood" || (c == "burning" && (left || right)) } else if p == "burning" { c == "burning" || c == "gone" } else { c == "gone" }
+        ok && follows(ps, cs, p == "burning")
+      }
+    }
+  }
+}
+
+// For how many ticks each cell has been burning, this one included.
+fn aged(ages: List(i64), now: List(Text)): List(i64) ! {overflow} {
+  match ages {
+    Nil => Nil
+    Cons(a, rest) => match now { Nil => ages, Cons(c, cs) => Cons(if c == "burning" { a + 1 } else { a }, aged(rest, cs)) }
+  }
+}
+
+// Every cell that went in this tick had burnt for the 12 ticks of its Health.
+fn burnt_out(prev: List(Text), now: List(Text), ages: List(i64)): Bool {
+  match prev {
+    Nil => true
+    Cons(p, ps) => match now {
+      Nil => true
+      Cons(c, cs) => match ages {
+        Nil => true
+        Cons(a, rest) => (p != "burning" || c != "gone" || a == 12) && burnt_out(ps, cs, rest)
+      }
+    }
+  }
+}
+
+// No wood before a cell that burns or is gone: the fire went along the line.
+fn in_order(xs: List(Text)): Bool {
+  match xs {
+    Nil => true
+    Cons(a, rest) => match rest { Cons(b, _) => (b == "wood" || a != "wood") && in_order(rest), Nil => true }
+  }
+}
+
+struct Watch { engine: Engine, line: List(Text), ages: List(i64), ticks: i64, most_burning: i64, lawful: Bool, timely: Bool }
+
+// The line `a` tick by tick, until nothing burns or `n` more ticks have gone.
+fn watch(w: Watch, n: i64): Watch ! {scenario_failed, div, overflow} {
+  if n <= 0 || count_of(w.line, "burning") == 0 { w } else {
+    let next := result(stepped(w.engine))
+    let line := states(&cells_of(observe_world(&next)), line_keys("a", 6))
+    let burning := count_of(line, "burning")
+    watch(Watch {
+      engine: next, line: line, ages: aged(w.ages, line), ticks: w.ticks + 1,
+      most_burning: if burning > w.most_burning { burning } else { w.most_burning },
+      lawful: w.lawful && follows(w.line, line, false), timely: w.timely && burnt_out(w.line, line, w.ages),
+    }, n - 1)
+  }
+}
+
+fn run(e: Engine, n: i64): Engine ! {scenario_failed, div, overflow} { if n <= 0 { e } else { run(result(stepped(e)), n - 1) } }
+
+fn cellsfire_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("cellsfire.taut::a wood line catches cell by cell, each cell burns for its Health, and the fire ends", () => {
+  let outcome := handle {
+    let e := boot()
+    let start := states(&cells_of(observe_world(&e)), line_keys("a", 6))
+    expect(shown(start) == "burning wood wood wood wood wood", concat("the scene: ", shown(start)))
+    // The lit end has burnt for one tick's worth when the first tick ends. A
+    // fire that never fails to spread takes 6 × 12 ticks; none takes longer.
+    let w := watch(Watch { engine: e, line: start, ages: [1, 0, 0, 0, 0, 0], ticks: 0, most_burning: 1, lawful: true, timely: true }, 80)
+    // Whatever the dice give:
+    expect(w.lawful, "wood caught only beside a burning cell, and what burnt was then gone for good")
+    expect(w.timely, "every cell that went had burnt for 12 ticks")
+    expect(count_of(w.line, "burning") == 0 && w.ticks <= 72, concat("the fire was out within 72 ticks: ", shown(w.line)))
+    expect(state_of(&cells_of(observe_world(&w.engine)), "a0") == "gone" && in_order(w.line), concat("the fire went along the line from its lit end: ", shown(w.line)))
+    // With the seed of the fire MOD and the ids of this scene (the dice are
+    // draw(seed, tick, cell, flame)): the fire reaches the fifth cell, four
+    // cells burn at once, and the last cell never catches in the 12 ticks
+    // its neighbour burns. Another scene or seed gives another line here.
+    let seen := Text::join("", [shown(w.line), " after ", Text::of_i64(w.ticks), " ticks, at most ", Text::of_i64(w.most_burning), " burning at once"])
+    expect(seen == "gone gone gone gone gone wood after 24 ticks, at most 4 burning at once", seen)
+    ""
+  } with { scenario_failed(reason) => reason }
+  expect(outcome == "", outcome)
+})
+}
+
+fn cellsfire_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("cellsfire.taut::water beside a burning cell puts it out and is gone", () => {
+  let outcome := handle {
+    let one := result(stepped(boot()))
+    let es := cells_of(observe_world(&one))
+    expect(state_of(&es, "drop") == "gone", "the drop turned to steam")
+    expect(state_of(&es, "b0") == "wood", "the flame went out; the wood stays")
+    let later := run(one, 10)
+    let ls := states(&cells_of(observe_world(&later)), line_keys("b", 4))
+    expect(count_of(ls, "wood") == 4, "the line beside the water never burnt")
+    ""
+  } with { scenario_failed(reason) => reason }
+  expect(outcome == "", outcome)
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn cellsfire_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  cellsfire_test_1()
+  cellsfire_test_2()
+}

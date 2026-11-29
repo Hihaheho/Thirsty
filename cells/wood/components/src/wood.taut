@@ -1,0 +1,9 @@
+// Timber. Wood does not import fire; fire adds its marks to the same entities.
+import macros::component { component }
+
+@component!("wood::wood") => instance Component
+pub(open) enum Wood {
+  Timber,
+}
+
+// The only constructor.

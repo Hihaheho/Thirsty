@@ -1,0 +1,170 @@
+@0.dump 152
+namespace main::main slot=0 tick=0 primary active
+  starts::plot id=0
+    starts::seed v1 {n=0}
+namespace starts::spare_ns slot=0 tick=0 primary active
+
+@1.dump 312
+namespace main::main slot=0 tick=1 primary active
+  starts::plot id=0
+    starts::seed v2 {n=1}
+  state starts.systems::idle Runs v2 {count=1}
+  world_state Idled v1 {count=1}
+namespace starts::spare_ns slot=0 tick=1 primary active
+  state starts.systems::idle Runs v2 {count=1}
+  world_state Idled v1 {count=1}
+
+@1.diagnostics 0
+
+@2.dump 314
+namespace main::main slot=0 tick=2 primary active
+  starts::plot id=0
+    starts::sprout v2 {n=1}
+  state starts.systems::idle Runs v3 {count=2}
+  world_state Idled v2 {count=2}
+namespace starts::spare_ns slot=0 tick=2 primary active
+  state starts.systems::idle Runs v3 {count=2}
+  world_state Idled v2 {count=2}
+
+@2.diagnostics 0
+
+@3.dump 383
+namespace main::main slot=0 tick=3 primary active
+  starts::plot id=0
+    starts::sprout v3 {n=2}
+  state starts.systems::idle Runs v4 {count=3}
+  world_state Idled v3 {count=3}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v2 {count=1}
+namespace starts::spare_ns slot=0 tick=3 primary active
+  state starts.systems::idle Runs v4 {count=3}
+  world_state Idled v3 {count=3}
+
+@3.diagnostics 0
+
+@4.dump 383
+namespace main::main slot=0 tick=4 primary active
+  starts::plot id=0
+    starts::sprout v4 {n=3}
+  state starts.systems::idle Runs v5 {count=4}
+  world_state Idled v4 {count=4}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v3 {count=2}
+namespace starts::spare_ns slot=0 tick=4 primary active
+  state starts.systems::idle Runs v5 {count=4}
+  world_state Idled v4 {count=4}
+
+@4.diagnostics 0
+
+@5.dump 383
+namespace main::main slot=0 tick=5 primary active
+  starts::plot id=0
+    starts::sprout v5 {n=4}
+  state starts.systems::idle Runs v6 {count=5}
+  world_state Idled v5 {count=5}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v4 {count=3}
+namespace starts::spare_ns slot=0 tick=5 primary active
+  state starts.systems::idle Runs v6 {count=5}
+  world_state Idled v5 {count=5}
+
+@5.diagnostics 0
+
+@6.dump 383
+namespace main::main slot=0 tick=6 primary active
+  starts::plot id=0
+    starts::sprout v6 {n=5}
+  state starts.systems::idle Runs v7 {count=6}
+  world_state Idled v6 {count=6}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v5 {count=4}
+namespace starts::spare_ns slot=0 tick=6 primary active
+  state starts.systems::idle Runs v7 {count=6}
+  world_state Idled v6 {count=6}
+
+@6.diagnostics 0
+
+@7.dump 383
+namespace main::main slot=0 tick=7 primary active
+  starts::plot id=0
+    starts::sprout v7 {n=6}
+  state starts.systems::idle Runs v8 {count=7}
+  world_state Idled v7 {count=7}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v6 {count=5}
+namespace starts::spare_ns slot=0 tick=7 primary active
+  state starts.systems::idle Runs v8 {count=7}
+  world_state Idled v7 {count=7}
+
+@7.diagnostics 0
+
+@8.dump 383
+namespace main::main slot=0 tick=8 primary active
+  starts::plot id=0
+    starts::sprout v8 {n=7}
+  state starts.systems::idle Runs v9 {count=8}
+  world_state Idled v8 {count=8}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v7 {count=6}
+namespace starts::spare_ns slot=0 tick=8 primary active
+  state starts.systems::idle Runs v9 {count=8}
+  world_state Idled v8 {count=8}
+
+@8.diagnostics 0
+
+@9.dump 385
+namespace main::main slot=0 tick=9 primary active
+  starts::plot id=0
+    starts::sprout v9 {n=8}
+  state starts.systems::idle Runs v10 {count=9}
+  world_state Idled v9 {count=9}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v8 {count=7}
+namespace starts::spare_ns slot=0 tick=9 primary active
+  state starts.systems::idle Runs v10 {count=9}
+  world_state Idled v9 {count=9}
+
+@9.diagnostics 0
+
+@10.dump 394
+namespace main::main slot=0 tick=10 primary active
+  starts::plot id=0
+    starts::sprout v10 {n=9}
+  state starts.systems::idle Runs v11 {count=10}
+  world_state Idled v10 {count=10}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v9 {count=8}
+namespace starts::spare_ns slot=0 tick=10 primary active
+  state starts.systems::idle Runs v11 {count=10}
+  world_state Idled v10 {count=10}
+
+@10.diagnostics 0
+
+@11.dump 396
+namespace main::main slot=0 tick=11 primary active
+  starts::plot id=0
+    starts::sprout v11 {n=10}
+  state starts.systems::idle Runs v12 {count=11}
+  world_state Idled v11 {count=11}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v10 {count=9}
+namespace starts::spare_ns slot=0 tick=11 primary active
+  state starts.systems::idle Runs v12 {count=11}
+  world_state Idled v11 {count=11}
+
+@11.diagnostics 0
+
+@12.dump 397
+namespace main::main slot=0 tick=12 primary active
+  starts::plot id=0
+    starts::sprout v12 {n=11}
+  state starts.systems::idle Runs v13 {count=12}
+  world_state Idled v12 {count=12}
+  world_state Lingered v2 {count=1}
+  world_state Ticks v11 {count=10}
+namespace starts::spare_ns slot=0 tick=12 primary active
+  state starts.systems::idle Runs v13 {count=12}
+  world_state Idled v12 {count=12}
+
+@12.diagnostics 0
+

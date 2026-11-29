@@ -1,0 +1,24 @@
+// `roll` draws twice with random() (its State keeps the call number) and once
+// with random_in_world() (the world's stream in WorldState); `tick` moves
+// RandomTick. Rolls keeps the last draws and how many ticks rolled.
+import macros::system { system }
+import api::world { state_get, state_set, world_state_get, world_state_set }
+import random::random { RandomCalls, RandomSeed, RandomStream, RandomTick, advance_random_tick, random, random_in_world }
+
+pub(open) struct Rolls { first: i64, second: i64, stream: i64, n: i64 }
+
+@system!("roll, always") => fn roll::system
+pub fn roll(): Unit ! {
+  world_state_get(RandomSeed), world_state_get(RandomTick), state_get(RandomCalls), state_set(RandomCalls),
+  world_state_get(RandomStream), world_state_set(RandomStream), world_state_get(Rolls), world_state_set(Rolls),
+  overflow, div, divzero,
+} {
+  let a := random()
+  let b := random()
+  let s := random_in_world()
+  let r := perform world_state_get(Rolls { first: 0, second: 0, stream: 0, n: 0 })
+  perform world_state_set(Rolls { first: a, second: b, stream: s, n: r.n + 1 })
+}
+
+@system!("tick, always") => fn tick::system
+pub fn tick(): Unit ! {world_state_get(RandomTick), world_state_set(RandomTick), overflow} { advance_random_tick() }

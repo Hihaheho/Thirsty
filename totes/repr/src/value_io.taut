@@ -1,0 +1,439 @@
+import std::base
+import nir::model { NTy, NIndirect }
+import "descriptor.taut" { Field, Variant, Descriptor, no_row }
+import "types.taut" { Types, find_ref, number_at, row_ref }
+import "pages.taut" { Heap, allocate, mark, rewind }
+import "memory.taut" { read_word, write_word, size }
+
+// A described value taken out of the VM heap into a self-contained,
+// relocatable form, and back.
+//
+// `Flat { words, blob }`:
+// - `words`: the value's own row words (`Descriptor.words` of them).
+// - `blob`: every box the row reaches, laid out exactly as in the heap
+//   (repr.md §4 「ヒープに置くもの」), one after another:
+//     box (Indirect field)  [ count | the field type's row words ]
+//     Text (StringBox)      [ count | byte length | bytes, 8 a word ]
+//     Vec header            [ data | length | capacity (= length) ]
+//     Vec data              [ element row words … ]
+//   A count word is 0 in the blob (as a constant's); loading sets it to the
+//   run area's mark (`run_count()`).
+// - Box words (in `words`, or inside the blob): `box_tag() + offset`, the
+//   offset counted in words from the start of the blob, below 2^32. Bit 62
+//   is never set in a heap address (a heap of 2^62 words is not made) and is
+//   not the store2 tag (bit 63: chunk blob addresses and borrow words), so a
+//   blob-relative box word cannot be taken for either. Plain words are
+//   never read as box words: only the descriptor says where box words are.
+// - Sharing: a box reached twice in the heap (a `Shared` box held by two
+//   fields, a Text held twice) is copied once, and both box words hold its
+//   one offset: the blob is a DAG like the heap value. Loading follows the
+//   descriptor, so it meets such a box twice: it relocates the second box
+//   word too, and sees from the box's count word (already the run mark)
+//   that the box's contents are relocated, and does not walk them again.
+//
+// Loading (`from_flat`, `relocate`) is one copy of the row words, one copy
+// of the blob, then, per box word met, one subtraction of the tag and one
+// addition of the blob's heap address, and the count word of each box.
+// Nothing in the heap is read outside the loaded words; every offset is
+// checked against the blob's length before it is used.
+pub(open) struct Flat { words: Vec(u64), blob: Vec(u64) }
+
+pub fn box_tag(): u64 { 4611686018427387904 }
+fn offset_limit(): u64 { 4294967296 }
+pub fn run_count(): u64 { 18446744073709551615 }
+
+fn word(h: &Heap, at: u64): u64 { match read_word(&h.mem, at) { Some(w) => w, None => 0 } }
+fn put(h: &mut Heap, at: u64, value: u64): Unit { let ok := write_word(&mut h.mem, at, value) }
+fn vword(v: &Vec(u64), i: u64): u64 { match Vec::get(&v, i) { Some(w) => U64::or(w, 0), None => 0 } }
+fn vput(v: &mut Vec(u64), i: u64, x: u64): Unit { match Vec::get_mut(&mut v, i) { Some(p) => { *p := x }, None => {} } }
+// The boxes already copied into the blob, heap address → blob offset, so
+// that a box reached twice is copied once: pairs in one vector, found by
+// open addressing (a heap address is never 0; at most a quarter of the
+// pairs in use), as `transfer.taut` does for its copies.
+fn memo_slot(v: &Vec(u64), old: u64): u64 ! {div, overflow} {
+  let mask := U64::shr(Vec::len(&v), 1) - 1
+  var i := U64::and(old, mask)
+  var looking := true
+  while looking {
+    match Vec::get(&v, i * 2) {
+      Some(k) => if k == old || k == 0 { looking := false } else { i := U64::and(i + 1, mask) }
+      None => { looking := false }
+    }
+  }
+  i * 2
+}
+fn memo_of(v: &Vec(u64), old: u64): Option(u64) ! {div, overflow} {
+  if Vec::len(&v) == 0 { None } else {
+    let at0 := memo_slot(&v, old)
+    if vword(&v, at0) == old { Some(vword(&v, at0 + 1)) } else { None }
+  }
+}
+fn put_memo(v: &mut Vec(u64), old: u64, fresh: u64): Unit ! {div, overflow} {
+  let at0 := memo_slot(&v, old)
+  vput(&mut v, at0, old)
+  vput(&mut v, at0 + 1, fresh)
+}
+fn with_memo(v: Vec(u64), used: u64, old: u64, fresh: u64): Vec(u64) ! {div, overflow} {
+  if (used + 1) * 4 <= Vec::len(&v) {
+    var same := v
+    put_memo(&mut same, old, fresh)
+    same
+  } else {
+    let words := if Vec::len(&v) == 0 { 32 } else { Vec::len(&v) * 2 }
+    var bigger: Vec(u64) := Vec::new()
+    while Vec::len(&bigger) < words { Vec::push(&mut bigger, 0) }
+    var i: u64 := 0
+    while i < Vec::len(&v) {
+      let k := vword(&v, i)
+      if k != 0 { put_memo(&mut bigger, k, vword(&v, i + 1)) }
+      i := i + 2
+    }
+    put_memo(&mut bigger, old, fresh)
+    bigger
+  }
+}
+
+// ---- the word copies ----------------------------------------------------------------------
+// Every word copy of this file goes through one of these three, so that a
+// bulk copy can replace the element loops when Tauto has one.
+
+// `count` heap words from `src` pushed onto `v`.
+fn push_heap_words(v: &mut Vec(u64), h: &Heap, src: u64, count: u64): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < count { Vec::push(&mut v, word(&h, src + i)); i := i + 1 }
+}
+// `count` heap words from `src` into `v` at `dst` (already that long).
+fn put_heap_words(v: &mut Vec(u64), dst: u64, h: &Heap, src: u64, count: u64): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < count { vput(&mut v, dst + i, word(&h, src + i)); i := i + 1 }
+}
+// `count` words of `v` from `src` into the heap at `dst`.
+pub fn copy_to_heap(h: &mut Heap, dst: u64, v: &Vec(u64), src: u64, count: u64): Unit ! {div, overflow} {
+  var i: u64 := 0
+  while i < count { put(&mut h, dst + i, vword(&v, src + i)); i := i + 1 }
+}
+
+fn variant_fields(vs: &List(Variant), i: u64): Option(&List(Field)) ! {overflow} {
+  match vs { Nil => None, Cons(v, rest) => if i == 0 { Some(&v.fields) } else { variant_fields(rest, i - 1) } }
+}
+fn is_pair(t: &NTy): Bool { match t { NPair(_, _) => true, _ => false } }
+// Why a part of type `t` cannot leave the run, or None.
+fn refused(t: &NTy): Option(Text) {
+  match t {
+    NFn(_, _, _, _) => Some("a function value cannot be flattened")
+    NRef(_) => Some("a borrow cannot be flattened")
+    NRefMut(_) => Some("a mutable borrow cannot be flattened")
+    NStd("$type", _) => Some("a type reference cannot be flattened: the descriptor belongs to an image")
+    NStd("$continuation", _) => Some("a continuation reference cannot be flattened")
+    NStd(_, _) => Some("this built-in type cannot be flattened")
+    _ => None
+  }
+}
+
+// ---- heap → Flat --------------------------------------------------------------------------
+
+// What a box word points at: a box of an Indirect field, a Text's string
+// box, a Vec's header. Work items name types by their number among the
+// rows (resolved once, when the item is made), never by an `NTy`: an item
+// is then three or four words, and a walk clones and compares no type.
+enum Obj { OBox, OText, OVec }
+fn kind_of(t: &NTy): Option(Obj) { match t { NText => Some(OText), NVec(_) => Some(OVec), _ => None } }
+// The number of a Vec type's element type, or `no_row()`.
+fn element_number(ts: &Types, t: &NTy): u64 ! {div, overflow} { match t { NVec(e) => number_at(&ts, no_row(), &e), _ => no_row() } }
+// True when the row numbered `n` can own no box (`Descriptor.plain_row`):
+// a walk need not look inside it.
+fn plain(ts: &Types, n: u64): Bool { match row_ref(&ts, n) { Some(d) => d.plain_row, None => false } }
+// A row numbered `n` at heap `src` whose boxes go to `dst` of the row words
+// (`blob` false) or of the blob; `fresh` (the last Bool): its row words are still to be
+// copied (a direct field's words came with its parent's). A box word at
+// heap `src` to be written at `dst` likewise.
+enum Out { ORow(u64, u64, u64, Bool, Bool), OLink(Obj, u64, u64, u64, Bool) }
+
+fn out_fields(ts: &Types, fs: &List(Field), src: u64, dst: u64, blob: Bool, work: &mut Vec(Out)): Unit ! {div, overflow} {
+  match fs {
+    Nil => {}
+    Cons(f, rest) => {
+      out_fields(&ts, rest, src, dst, blob, &mut work)
+      let n := number_at(&ts, f.row, &f.ty)
+      match f.storage {
+        NDirect => if not(plain(&ts, n)) { Vec::push(&mut work, ORow(n, src + f.offset, dst + f.offset, blob, false)) }
+        _ => Vec::push(&mut work, OLink(OBox, n, src + f.offset, dst + f.offset, blob))
+      }
+    }
+  }
+}
+// `n` zero words at the end of the blob; their offset.
+fn grow(v: &mut Vec(u64), n: u64): u64 ! {div, overflow} {
+  let at := Vec::len(&v)
+  var i: u64 := 0
+  while i < n { Vec::push(&mut v, 0); i := i + 1 }
+  at
+}
+
+// The value of type `ty` (its number among the rows `row`, or `no_row()`)
+// at heap `addr` as a `Flat`.
+pub fn to_flat_of(h: &Heap, ts: &Types, ty: NTy, row: u64, addr: u64): Result(Flat, Text) ! {div, overflow} {
+  let root_n := number_at(&ts, row, &ty)
+  match row_ref(&ts, root_n) {
+    None => Err("missing root descriptor")
+    Some(root) => {
+      let limit := size(&h.mem)
+      if addr > limit || root.words > limit - addr { Err("the value lies outside the heap") } else {
+        var words: Vec(u64) := Vec::new()
+        var blob: Vec(u64) := Vec::new()
+        var seen: Vec(u64) := Vec::new()
+        var seen_count: u64 := 0
+        let _z := grow(&mut words, root.words)
+        var work: Vec(Out) := Vec::new()
+        Vec::push(&mut work, ORow(root_n, addr, 0, false, true))
+        var error: Option(Text) := None
+        var go := true
+        while go {
+          match Vec::pop(&mut work) {
+            None => { go := false }
+            Some(ORow(r, src, dst, inblob, fresh)) => match row_ref(&ts, r) {
+              None => { error := Some("missing field descriptor"); go := false }
+              Some(d) => {
+                if fresh { if inblob { put_heap_words(&mut blob, dst, &h, src, d.words) } else { put_heap_words(&mut words, dst, &h, src, d.words) } }
+                match refused(&d.ty) {
+                  Some(e) => { error := Some(e); go := false }
+                  None => match kind_of(&d.ty) {
+                    Some(k) => { Vec::push(&mut work, OLink(k, r, src, dst, inblob)) }
+                    None => if not(d.plain_row) {
+                      match d.variants {
+                        Nil => {}
+                        _ => match variant_fields(&d.variants, if is_pair(&d.ty) { 0 } else { word(&h, src) }) {
+                          None => { error := Some("invalid constructor"); go := false }
+                          Some(fs) => { out_fields(&ts, fs, src, dst, inblob, &mut work) }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            Some(OLink(obj, r, src, dst, inblob)) => {
+              let old := word(&h, src)
+              let off := match memo_of(&seen, old) {
+                Some(past) => Ok(past)
+                None => match obj {
+                  OText => {
+                    let n := 3 + U64::shr(word(&h, old + 1), 3)
+                    let at := Vec::len(&blob)
+                    Vec::push(&mut blob, 0)
+                    push_heap_words(&mut blob, &h, old + 1, n - 1)
+                    seen := with_memo(seen, seen_count, old, at); seen_count := seen_count + 1
+                    Ok(at)
+                  }
+                  OBox => match row_ref(&ts, r) {
+                    None => Err("missing box descriptor")
+                    Some(d) => {
+                      let at := grow(&mut blob, 1 + d.words)
+                      seen := with_memo(seen, seen_count, old, at); seen_count := seen_count + 1
+                      Vec::push(&mut work, ORow(r, old + 1, at + 1, true, true))
+                      Ok(at)
+                    }
+                  }
+                  OVec => {
+                    let en := match row_ref(&ts, r) { Some(vd) => element_number(&ts, &vd.ty), None => no_row() }
+                    match row_ref(&ts, en) {
+                      None => Err("missing vector element layout")
+                      Some(ed) => {
+                        let data := word(&h, old)
+                        let length := word(&h, old + 1)
+                        let at := grow(&mut blob, 3)
+                        // The elements' row words in one copy; their boxes after.
+                        let d_at := Vec::len(&blob)
+                        push_heap_words(&mut blob, &h, data, length * ed.words)
+                        vput(&mut blob, at, box_tag() + d_at)
+                        vput(&mut blob, at + 1, length)
+                        vput(&mut blob, at + 2, length)
+                        if not(ed.plain_row) {
+                          var i := length
+                          while i > 0 { i := i - 1; Vec::push(&mut work, ORow(en, data + i * ed.words, d_at + i * ed.words, true, false)) }
+                        }
+                        Ok(at)
+                      }
+                    }
+                  }
+                }
+              }
+              match off {
+                Err(e) => { error := Some(e); go := false }
+                Ok(at) => if at >= offset_limit() { error := Some("the blob is too large"); go := false } else {
+                  if inblob { vput(&mut blob, dst, box_tag() + at) } else { vput(&mut words, dst, box_tag() + at) }
+                }
+              }
+            }
+          }
+        }
+        match error { Some(e) => Err(e), None => Ok(Flat { words: words, blob: blob }) }
+      }
+    }
+  }
+}
+pub fn to_flat(h: &Heap, ts: &Types, d: &Descriptor, addr: u64): Result(Flat, Text) ! {div, overflow} { to_flat_of(&h, &ts, d.ty, d.id, addr) }
+
+// Words of a `Flat`: its row words and its blob.
+pub fn flat_words(f: &Flat): u64 ! {overflow} { Vec::len(&f.words) + Vec::len(&f.blob) }
+
+// ---- Flat → heap --------------------------------------------------------------------------
+
+// A row numbered `n` at heap `p` whose box words are to be relocated; a box
+// word at heap `p` (pointing at a value numbered `n`).
+enum In { IRow(u64, u64), ILink(Obj, u64, u64) }
+fn in_fields(ts: &Types, fs: &List(Field), at: u64, work: &mut Vec(In)): Unit ! {div, overflow} {
+  match fs {
+    Nil => {}
+    Cons(f, rest) => {
+      in_fields(&ts, rest, at, &mut work)
+      let n := number_at(&ts, f.row, &f.ty)
+      match f.storage {
+        NDirect => if not(plain(&ts, n)) { Vec::push(&mut work, IRow(n, at + f.offset)) }
+        _ => Vec::push(&mut work, ILink(OBox, n, at + f.offset))
+      }
+    }
+  }
+}
+// The streaming form. The row words of a value of type `ty` (number `row`)
+// are at heap `at`, and its blob (`len` words) at heap `base`, both copied
+// there as they are (box words still blob-relative): turn every box word
+// into a heap address and every count word into the run mark. On `Err`
+// some words may already be changed: the caller drops what it loaded
+// (rewinds the run area). A plain row (the descriptor proves it holds no
+// box) is not looked into.
+pub fn relocate(h: &mut Heap, ts: &Types, ty: NTy, row: u64, at: u64, base: u64, len: u64): Result(Unit, Text) ! {div, overflow} {
+  let root_n := number_at(&ts, row, &ty)
+  if plain(&ts, root_n) { Ok(()) } else {
+  var work: Vec(In) := Vec::new()
+  Vec::push(&mut work, IRow(root_n, at))
+  var error: Option(Text) := None
+  var go := true
+  while go {
+    match Vec::pop(&mut work) {
+      None => { go := false }
+      Some(IRow(r, p)) => match row_ref(&ts, r) {
+        None => { error := Some("missing field descriptor"); go := false }
+        Some(d) => match refused(&d.ty) {
+          Some(e) => { error := Some(e); go := false }
+          None => match kind_of(&d.ty) {
+            Some(k) => { Vec::push(&mut work, ILink(k, r, p)) }
+            None => if not(d.plain_row) {
+              match d.variants {
+                Nil => {}
+                _ => match variant_fields(&d.variants, if is_pair(&d.ty) { 0 } else { word(&h, p) }) {
+                  None => { error := Some("invalid constructor"); go := false }
+                  Some(fs) => { in_fields(&ts, fs, p, &mut work) }
+                }
+              }
+            }
+          }
+        }
+      }
+      Some(ILink(obj, r, p)) => {
+        let w := word(&h, p)
+        if w < box_tag() || w - box_tag() >= offset_limit() { error := Some("a box word is not a blob offset"); go := false } else {
+          let off := w - box_tag()
+          let q := base + off
+          let need := match obj {
+            OText => if off + 2 > len { Err("a blob offset is out of range") } else { Ok(3 + U64::shr(word(&h, q + 1), 3)) }
+            OBox => match row_ref(&ts, r) { Some(d) => Ok(1 + d.words), None => Err("missing box descriptor") }
+            OVec => Ok(3)
+          }
+          match need {
+            Err(e) => { error := Some(e); go := false }
+            Ok(n) => if off + n > len { error := Some("a blob offset is out of range"); go := false } else {
+              put(&mut h, p, q)
+              match obj {
+                OText => {
+                  let c := word(&h, q)
+                  if c == 0 { put(&mut h, q, run_count()) } else if c != run_count() { error := Some("a blob box has an invalid count word"); go := false }
+                }
+                OBox => {
+                  let c := word(&h, q)
+                  if c == 0 {
+                    put(&mut h, q, run_count())
+                    if not(plain(&ts, r)) { Vec::push(&mut work, IRow(r, q + 1)) }
+                  } else if c != run_count() { error := Some("a blob box has an invalid count word"); go := false }
+                }
+                OVec => {
+                  let en := match row_ref(&ts, r) { Some(vd) => element_number(&ts, &vd.ty), None => no_row() }
+                  match row_ref(&ts, en) {
+                    None => { error := Some("missing vector element layout"); go := false }
+                    Some(ed) => {
+                      let dw := word(&h, q)
+                      let length := word(&h, q + 1)
+                      if dw < box_tag() || dw - box_tag() >= offset_limit() { error := Some("a vector's data word is not a blob offset"); go := false } else {
+                        let d_off := dw - box_tag()
+                        if length > len || d_off + length * ed.words > len { error := Some("a blob offset is out of range"); go := false } else {
+                          let data := base + d_off
+                          put(&mut h, q, data)
+                          put(&mut h, q + 2, length)
+                          if not(ed.plain_row) {
+                            var i := length
+                            while i > 0 { i := i - 1; Vec::push(&mut work, IRow(en, data + i * ed.words)) }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(()) }
+  }
+}
+
+// The blob copied into fresh words of the run area; their address.
+pub fn load_blob(h: &mut Heap, blob: &Vec(u64)): u64 ! {div, overflow} {
+  let n := Vec::len(&blob)
+  if n == 0 { 0 } else {
+    let base := allocate(&mut h, n)
+    copy_to_heap(&mut h, base, &blob, 0, n)
+    base
+  }
+}
+
+// `f` loaded as a value of type `ty` (number `row`): its row words written
+// at `dst` (a place the caller holds: a field of a row being assembled, a
+// slot), its boxes as fresh boxes of the run area. On `Err` the run area is
+// back where it was and the words at `dst` are not a value.
+pub fn from_flat_into_of(h: &mut Heap, ts: &Types, ty: NTy, row: u64, f: &Flat, dst: u64): Result(Unit, Text) ! {div, overflow} {
+  match row_ref(&ts, number_at(&ts, row, &ty)) {
+    None => Err("missing root descriptor")
+    Some(d) => if Vec::len(&f.words) != d.words { Err("the flat value has the wrong number of row words") } else {
+      let limit := size(&h.mem)
+      if dst > limit || d.words > limit - dst { Err("the destination lies outside the heap") } else {
+        let id := d.id
+        let checkpoint := mark(&h)
+        copy_to_heap(&mut h, dst, &f.words, 0, Vec::len(&f.words))
+        let len := Vec::len(&f.blob)
+        let base := load_blob(&mut h, &f.blob)
+        match relocate(&mut h, &ts, ty, id, dst, base, len) {
+          Ok(_) => Ok(())
+          Err(e) => { rewind(&mut h, checkpoint); Err(e) }
+        }
+      }
+    }
+  }
+}
+pub fn from_flat_into(h: &mut Heap, ts: &Types, d: &Descriptor, f: &Flat, dst: u64): Result(Unit, Text) ! {div, overflow} {
+  from_flat_into_of(&mut h, &ts, d.ty, d.id, &f, dst)
+}
+// The same into fresh row words of the run area; their address.
+pub fn from_flat_of(h: &mut Heap, ts: &Types, ty: NTy, row: u64, f: &Flat): Result(u64, Text) ! {div, overflow} {
+  let checkpoint := mark(&h)
+  let dst := allocate(&mut h, Vec::len(&f.words))
+  match from_flat_into_of(&mut h, &ts, ty, row, &f, dst) {
+    Ok(_) => Ok(dst)
+    Err(e) => { rewind(&mut h, checkpoint); Err(e) }
+  }
+}
+pub fn from_flat(h: &mut Heap, ts: &Types, d: &Descriptor, f: &Flat): Result(u64, Text) ! {div, overflow} {
+  from_flat_of(&mut h, &ts, d.ty, d.id, &f)
+}

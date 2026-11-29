@@ -1,0 +1,106 @@
+@0.dump 94
+namespace main::main slot=0 tick=0 primary active
+  saving::box id=0
+    saving::box v1 {n=0}
+
+@1.dump 124
+namespace main::main slot=0 tick=1 primary active
+  saving::box id=0
+    saving::box v2 {n=1}
+  world_state Hellos v2 {n=1}
+
+@1.diagnostics 0
+
+@2.dump 124
+namespace main::main slot=0 tick=2 primary active
+  saving::box id=0
+    saving::box v3 {n=2}
+  world_state Hellos v2 {n=1}
+
+@2.diagnostics 101
+save was requested while another save or load is in progress; saving.systems::again does not continue
+@3.dump 173
+namespace main::main slot=0 tick=3 primary active
+  saving::box id=0
+    saving::box v4 {n=3}
+  world_state Hellos v2 {n=1}
+  world_state Rec v2 {saved=1, loaded=0, tick=2}
+
+@3.diagnostics 0
+
+@4.dump 124
+namespace main::main slot=0 tick=2 primary active
+  saving::box id=0
+    saving::box v3 {n=2}
+  world_state Hellos v2 {n=1}
+
+@4.diagnostics 0
+
+@5.dump 173
+namespace main::main slot=0 tick=3 primary active
+  saving::box id=0
+    saving::box v4 {n=3}
+  world_state Hellos v3 {n=2}
+  world_state Rec v2 {saved=0, loaded=1, tick=2}
+
+@5.diagnostics 0
+
+@6.dump 124
+namespace main::main slot=0 tick=2 primary active
+  saving::box id=0
+    saving::box v3 {n=2}
+  world_state Hellos v2 {n=1}
+
+@6.diagnostics 0
+
+@7.dump 173
+namespace main::main slot=0 tick=3 primary active
+  saving::box id=0
+    saving::box v4 {n=3}
+  world_state Hellos v3 {n=2}
+  world_state Rec v2 {saved=0, loaded=1, tick=2}
+
+@7.diagnostics 0
+
+@8.dump 124
+namespace main::main slot=0 tick=2 primary active
+  saving::box id=0
+    saving::box v3 {n=2}
+  world_state Hellos v2 {n=1}
+
+@8.diagnostics 0
+
+@9.dump 173
+namespace main::main slot=0 tick=3 primary active
+  saving::box id=0
+    saving::box v4 {n=3}
+  world_state Hellos v3 {n=2}
+  world_state Rec v2 {saved=0, loaded=1, tick=2}
+
+@9.diagnostics 0
+
+@10.dump 124
+namespace main::main slot=0 tick=2 primary active
+  saving::box id=0
+    saving::box v3 {n=2}
+  world_state Hellos v2 {n=1}
+
+@10.diagnostics 0
+
+@11.dump 173
+namespace main::main slot=0 tick=3 primary active
+  saving::box id=0
+    saving::box v4 {n=3}
+  world_state Hellos v3 {n=2}
+  world_state Rec v2 {saved=0, loaded=1, tick=2}
+
+@11.diagnostics 0
+
+@12.dump 124
+namespace main::main slot=0 tick=2 primary active
+  saving::box id=0
+    saving::box v3 {n=2}
+  world_state Hellos v2 {n=1}
+
+@12.diagnostics 0
+

@@ -1,0 +1,158 @@
+import std::builtin::macro
+import std::base
+import "common.taut" {
+  AttrSpec,
+  call_qual,
+  qual,
+  copy_fn,
+  count,
+  execution_enum,
+  execution_match,
+  first_borrow,
+  first_ident,
+  first_type,
+  fn_shell,
+  only_stmt,
+  with_effects,
+  with_row_of,
+  parse_attr,
+  placement_named,
+  without_row_entry,
+  split_placement,
+  require_params,
+  require_result,
+  types_of,
+}
+
+// `@effect!("heal")` or `@effect!("heal, ω")` on a function, or
+// `@effect!(#("heal", placement))` with the `Placement` it runs in.
+// An effect whose result is `Unit` is a game action: it also gets
+// `thirsty_action_<name>(arg)` (see `action_fn`), and
+// `thirsty_placement_<name>()` when the attribute gives a placement or the
+// row names `^primary_only`.
+//
+// The replaced function takes only the first parameter. It calls a function
+// inside `{fn}_sealed` that performs a `pub(handle)` effect and, on `Execute`,
+// runs the original body (kept as `{fn}_body`). `Ret` returns without that body.
+// Resume defaults to `<=1`. `ω` or `omega` after a comma asks for `resume ω`.
+//
+// Not generated: a re-export of the operation under the bare function name
+// (`pub import` does not see the generated member), named constructor fields,
+// execution-level rows, or a scheduler.
+
+fn effect_stmt(
+  omega: Bool,
+  eff: SynIdent,
+  arg: SynIdent,
+  arg_ty: SynExpr,
+  ty: SynIdent
+): SynStmt ! {macro_error} {
+  let quoted := if omega {
+    quote stmts {
+      effect $eff($arg: $arg_ty): $ty resume ω
+    }
+  } else {
+    quote stmts {
+      effect $eff($arg: $arg_ty): $ty resume <=1
+    }
+  }
+  only_stmt(quoted, arg.span)
+}
+
+fn expand_effect(spec: AttrSpec, placement: Option(SynExpr), authored: SynFn): List(SynStmt) ! {macro_error, div} {
+  let placed := placement_named(&authored, concat("thirsty_placement_", spec.name), placement)
+  let f := without_row_entry(without_row_entry(authored, "primary_only"), "world")
+  require_params(f)
+  let result := require_result(f)
+  let at := f.span
+  let arg := first_ident(f.params, at, "effect! needs the caller argument")
+  let tys := types_of(f.param_types, at)
+  let arg_ty := first_type(tys, at)
+  let nparams := count(f.params)
+  let model := f.name
+  let fname := f.name.name
+  let body_name := Syn::decl_name(model, concat(fname, "_body"))
+  let run_name := Syn::decl_name(model, concat(fname, "_run"))
+  let mod_name := Syn::decl_name(model, concat(fname, "_sealed"))
+  let eff := Syn::decl_name(model, spec.name)
+  let sealed_row := concat(concat(fname, "_sealed::"), spec.name)
+  let enum_ty := Syn::decl_name(model, "Execution")
+  let performed := ExPerform(eff, Cons(ExVar(arg), Nil), at)
+  let run_body := execution_match(performed, model, body_name, nparams, at)
+  let run := with_row_of(fn_shell(run_name, arg, first_borrow(f.r#borrows), arg_ty, result, run_body, at), sealed_row, f.effects)
+  let declared := effect_stmt(spec.omega, eff, arg, arg_ty, enum_ty)
+  let data := execution_enum(model, tys, result, at)
+  let module_stmt := StModule(
+    mod_name,
+    true,
+    Cons(data, Cons(declared, Cons(run, Nil))),
+    Cons("pub(open) ", Cons("pub(handle) ", Cons("pub ", Nil))),
+    at
+  )
+  let path := concat(concat(concat(fname, "_sealed::"), fname), "_run")
+  let outer := with_row_of(fn_shell(
+    Syn::decl_name(model, fname),
+    arg,
+    first_borrow(f.r#borrows),
+    arg_ty,
+    result,
+    call_qual(model, path, arg, at),
+    at
+  ), sealed_row, f.effects)
+  let action := if returns_unit(result) { Cons(action_fn(f, spec.name, arg, arg_ty, result, eff, at), placed) } else { placed }
+  Cons(copy_fn(f, body_name), Cons(module_stmt, Cons(outer, action)))
+}
+
+pub macro fn r#effect(e: SynExpr, s: SynStmt): List(SynStmt) ! {macro_error, div} {
+  match s {
+    StFn(f) => {
+      let parts := split_placement(e)
+      let spec := parse_attr(parts.fst)
+      if spec.name == f.name.name {
+        expand_effect(spec, parts.snd, f)
+      } else {
+        Syn::error(f.span, "the attribute name must match the function name")
+      }
+    }
+    other => Syn::error(Syn::call_span(), "effect! goes on a fn")
+  }
+}
+
+// `thirsty_action_<name>(arg)`: the handler that names the operation of the
+// effect, so the engine finds the game action in the compiled NIR (it reads
+// the one arm of the handler). It takes the row of the authored function and
+// the span of it.
+fn action_fn(f: SynFn, name: Text, arg: SynIdent, arg_ty: SynExpr, result: SynExpr, eff: SynIdent, at: SynSpan): SynStmt ! {macro_error} {
+  let model := f.name
+  let action := Syn::decl_name(model, concat("thirsty_action_", name))
+  let fun := Syn::decl_name(model, f.name.name)
+  let op := qual(model, concat(concat(f.name.name, "_sealed::"), name))
+  let ret := qual(model, concat(f.name.name, "_sealed::Execution::Ret"))
+  let quoted := quote stmts {
+    pub fn $action($arg: $arg_ty): $result {
+      handle { $fun($arg) } with {
+        $op(_input), k => k($ret(#()))
+        return v => v
+      }
+    }
+  }
+  match with_effects(only_stmt(quoted, at), f.effects) {
+    StFn(g) => StFn(SynFn {
+      name: g.name, generics: g.generics, generic_types: g.generic_types, bounds: g.bounds,
+      params: g.params, r#borrows: g.r#borrows, param_types: g.param_types, result: g.result,
+      effects: g.effects, where_: g.where_, body: g.body, span: at, unused: g.unused,
+      unused_params: g.unused_params, unused_generics: g.unused_generics,
+    })
+    other => other
+  }
+}
+
+// Only an effect whose result is `Unit` is a game action: its handler resumes
+// with `Ret(#())`.
+fn returns_unit(result: SynExpr): Bool {
+  match result {
+    ExVar(id) => id.name == "Unit"
+    ExUnit(_) => true
+    _ => false
+  }
+}

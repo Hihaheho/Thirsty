@@ -1,0 +1,14 @@
+// Numeric conversions check the destination range. Complement the low
+// bits for negative integers so the signed minimum also fits.
+pub fn int_word(n: i64): u64 ! {overflow} {
+  if n >= 0 { U64::of_i64(n) } else { U64::xor(U64::of_i64(-(n + 1)), 18446744073709551615) }
+}
+
+pub fn word_int(w: u64): i64 ! {overflow} {
+  if w < 9223372036854775808 { I64::of_u64(w) } else {
+    -1 - I64::of_u64(U64::xor(w, 18446744073709551615))
+  }
+}
+
+pub fn float_word(x: Float): u64 { Float::bits(x) }
+pub fn word_float(w: u64): Float { Float::of_bits(w) }

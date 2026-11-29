@@ -1,0 +1,58 @@
+// Addresses are word indices. A zero-width row may start at the end.
+pub struct Memory { words: Vec(u64) }
+
+pub fn memory(): Memory { Memory { words: Vec::new() } }
+
+pub fn size(m: &Memory): u64 { Vec::len(&m.words) }
+
+pub fn reserve_words(m: &mut Memory, count: u64): u64 ! {div, overflow} {
+  let start := size(&m)
+  let end := start + count
+  while Vec::len(&m.words) < end { Vec::push(&mut m.words, 0) }
+  start
+}
+
+pub fn read_word(m: &Memory, at: u64): Option(u64) {
+  match Vec::get(&m.words, at) { Some(p) => Some(p), None => None }
+}
+
+pub fn write_word(m: &mut Memory, at: u64, value: u64): Bool {
+  match Vec::get_mut(&mut m.words, at) {
+    None => false
+    Some(p) => { *p := value; true }
+  }
+}
+
+// `count` words from `src` to `dst`; the two may overlap. Nearly every copy
+// is of a few words (a slot, a small row), and those are done without a
+// loop: all read, then all written.
+pub fn copy_words(m: &mut Memory, dst: u64, src: u64, count: u64): Bool ! {div, overflow} {
+  let len := size(&m)
+  if dst > len || src > len { false } else if count > len - dst || count > len - src { false } else if count == 1 {
+    match read_word(&m, src) { Some(w) => write_word(&mut m, dst, w), None => false }
+  } else if count == 2 {
+    match #(read_word(&m, src), read_word(&m, src + 1)) {
+      #(Some(a), Some(b)) => write_word(&mut m, dst, a) && write_word(&mut m, dst + 1, b)
+      _ => false
+    }
+  } else if count == 3 {
+    match #(read_word(&m, src), read_word(&m, src + 1), read_word(&m, src + 2)) {
+      #(Some(a), Some(b), Some(c)) => write_word(&mut m, dst, a) && write_word(&mut m, dst + 1, b) && write_word(&mut m, dst + 2, c)
+      _ => false
+    }
+  } else if dst > src {
+    var i := count
+    while i > 0 {
+      i := i - 1
+      match read_word(&m, src + i) { Some(w) => { let ok := write_word(&mut m, dst + i, w) }, None => {} }
+    }
+    true
+  } else {
+    var i: u64 := 0
+    while i < count {
+      match read_word(&m, src + i) { Some(w) => { let ok := write_word(&mut m, dst + i, w) }, None => {} }
+      i := i + 1
+    }
+    true
+  }
+}

@@ -1,0 +1,144 @@
+import std::base
+import std::text_ops
+import std::list
+import "../src/value.taut" { Value, Layout, TypeKey, value_of, words_list }
+import "../src/world.taut" { World, world_with_pool, bind_type, bind_state, catalog, version_of, next_stamp, meta, load_type_key }
+import "../src/version.taut" { Version, cell_at, arch_count }
+import "../src/txn.taut" { TypedValue, begin, txn_spawn, txn_insert, txn_despawn, cell_set, set_tick, abort }
+import "../src/commit.taut" { Outcome, commit }
+import "../src/export.taut" { Saved, SavedState, rev_export, states_export }
+import "../src/restore.taut" { Restored, rev_restore, install_restored }
+import "../src/audit.taut" { audit_world, audit_version }
+
+effect failed(e: Text): Never resume 0
+fn ok<A>(r: Result(A, Text)): A ! {failed} { match r { Err(e) => perform failed(e), Ok(x) => x } }
+fn req<A>(o: Option(A)): A ! {failed} { match o { Some(x) => x, None => perform failed("missing value") } }
+
+fn enc1(ty: u64, v: &Value): Result(u64, Text) ! {div, overflow} { match words_list(&v.words) { Cons(x, _) => Ok(x), Nil => Err("empty") } }
+fn dec1(ty: u64, x: u64): Result(Value, Text) ! {div, overflow} { Ok(value_of([x], Nil)) }
+fn enc(ty: u64, v: &Value): Result(List(u64) × List(u64), Text) ! {div, overflow} { Ok(#(words_list(&v.words), words_list(&v.blob))) }
+fn dec(ty: u64, x: List(u64) × List(u64)): Result(Value, Text) ! {div, overflow} { Ok(value_of(x.fst, x.snd)) }
+
+fn count_key(): TypeKey { TypeKey { id: "example/count", version: 1 } }
+perform test("restore preserves empty archetypes, versions, State, tick and the next ID and issues new stamps", () => {
+  let r := handle {
+    var w := req(world_with_pool(1, 0))
+    let key := count_key()
+    let t := ok(bind_type(&mut w, key, Layout { words: 1, boxed: false }))
+    let records := [SavedArchetype(Nil), SavedArchetype([key]), SavedEntity(7), SavedComponent(key, 3, 41)]
+    let states := [SavedState { owner: "counter", key: key, version: 4, value: 71 }]
+    let first := next_stamp(&w)
+    let got := ok(rev_restore(&mut w, 0, records, 32, states, 19, dec1))
+    let same := ok(rev_export(&catalog(&w), &got.version, enc1)) == records
+    let same_states := ok(states_export(&catalog(&w), &got.version, enc1)) == states
+    let valid := match cell_at(&got.version, 0) { Some(c) => got.version.bound == 8 && got.version.tick == 19 && c.version == 4 && match c.value { Some(v) => words_list(&v.words) == [71], None => false }, None => false }
+    let sound := audit_version(&catalog(&w), &got.version) == Nil
+    let installed := ok(install_restored(&mut w, &got, 32))
+    var tx := req(begin(&w, 0))
+    let id := ok(txn_spawn(&mut w, &mut tx))
+    abort(&mut tx)
+    let newer := next_stamp(&w)
+    let broken := [SavedArchetype([key]), SavedEntity(1), SavedComponent(key, 1, 5), SavedEntity(2)]
+    let rejected := match rev_restore(&mut w, 0, broken, 3, Nil, 0, dec1) { Err(e) => e == "missing saved component", Ok(_) => false }
+    let unknown := [SavedArchetype([TypeKey { id: "example/count", version: 2 }])]
+    let refused := match rev_restore(&mut w, 0, unknown, 3, Nil, 0, dec1) { Err(e) => e == "saved type example/count version 2 is not registered in this world", Ok(_) => false }
+    let past := match rev_restore(&mut w, 0, [SavedArchetype([key]), SavedEntity(9), SavedComponent(key, 1, 5)], 3, Nil, 0, dec1) { Err(e) => e == "saved ID exceeds next ID", Ok(_) => false }
+    let low := match install_restored(&mut w, &got, 5) { Err(e) => e == "saved next ID precedes a live entity", Ok(_) => false }
+    let world_sound := audit_world(&w) == Nil
+    expect(same, "rows exported again as saved")
+    expect(same_states, "State exported again as saved")
+    expect(valid, "bound, tick and State cell")
+    expect(sound, "restored version passes the audit")
+    expect(id == 32, "IDs continue from the saved counter")
+    expect(newer > first, "restore issues new stamps")
+    expect(rejected && refused && past && low, "broken saves refused")
+    expect(next_stamp(&w) > newer, "a failed restore consumes its stamps")
+    expect(world_sound, "world sound")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})
+
+// Types: 0 k (one word), 1 name (one word and a box), 2 pos (two words).
+fn spawn_rows(w: &mut World, ns: u64, n: u64): Unit ! {failed, div, overflow} {
+  var tx := req(begin(&w, ns))
+  var i: u64 := 0
+  while i < n {
+    let id := ok(txn_spawn(&mut w, &mut tx))
+    ok(txn_insert(&catalog(&w), &mut tx, id, TypedValue { ty: 0, value: value_of([id * 10], Nil) }))
+    if mod(i, 3) == 0 { ok(txn_insert(&catalog(&w), &mut tx, id, TypedValue { ty: 1, value: value_of([0], [id, id + 1]) })) }
+    if mod(i, 5) == 0 { ok(txn_insert(&catalog(&w), &mut tx, id, TypedValue { ty: 2, value: value_of([id, 2], Nil) })) }
+    i := i + 1
+  }
+  ok(cell_set(&catalog(&w), &mut tx, 2, TypedValue { ty: 0, value: value_of([5], Nil) }))
+  ok(cell_set(&catalog(&w), &mut tx, 1, TypedValue { ty: 1, value: value_of([0], [7, 7, 7]) }))
+  set_tick(&mut tx, 12)
+  match ok(commit(&mut w, &mut tx)) { Published(_, _) => {}, Conflict => perform failed("conflict") }
+}
+fn despawn_some(w: &mut World, ns: u64, ids: List(u64)): Unit ! {failed, div, overflow} {
+  var tx := req(begin(&w, ns))
+  var rest := ids
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(id, tail) => { ok(txn_despawn(&catalog(&w), &mut tx, id)); rest := tail } } }
+  match ok(commit(&mut w, &mut tx)) { Published(_, _) => {}, Conflict => perform failed("conflict") }
+}
+fn bind_three(w: &mut World, order: List(u64)): Unit ! {failed, div, overflow} {
+  var rest := order
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(k, tail) => {
+        let made := if k == 0 { bind_type(&mut w, TypeKey { id: "k", version: 1 }, Layout { words: 1, boxed: false }) } else if k == 1 { bind_type(&mut w, TypeKey { id: "name", version: 1 }, Layout { words: 1, boxed: true }) } else { bind_type(&mut w, TypeKey { id: "pos", version: 1 }, Layout { words: 2, boxed: false }) }
+        let n := ok(made)
+        rest := tail
+      }
+    }
+  }
+}
+perform test("export, restore, export is the identity, also into another numbering and beside other namespaces", () => {
+  let r := handle {
+    var w := req(world_with_pool(2, 0))
+    bind_three(&mut w, [0, 1, 2])
+    let s0 := req(bind_state(&mut w, "a", 0))
+    let s1 := req(bind_state(&mut w, "", 1))
+    let s2 := req(bind_state(&mut w, "b", 0))
+    spawn_rows(&mut w, 0, 150)
+    despawn_some(&mut w, 0, [3, 4, 50, 51, 52, 140])
+    let v := req(version_of(&w, 0))
+    let rows := ok(rev_export(&catalog(&w), &v, enc))
+    let cells := ok(states_export(&catalog(&w), &v, enc))
+    let next := req(meta(&w, 0)).next_id
+    // The same world, namespace 1, while namespace 0 keeps its rows.
+    let back := ok(rev_restore(&mut w, 1, rows, next, cells, 12, dec))
+    ok(install_restored(&mut w, &back, next))
+    let v1 := req(version_of(&w, 1))
+    let again := ok(rev_export(&catalog(&w), &v1, enc)) == rows && ok(states_export(&catalog(&w), &v1, enc)) == cells
+    let kept := ok(rev_export(&catalog(&w), &req(version_of(&w, 0)), enc)) == rows
+    let same_shape := arch_count(&v1) == arch_count(&v) && v1.bound == v.bound && v1.tick == 12
+    // A world that numbered the three types in another order.
+    var other := req(world_with_pool(1, 0))
+    bind_three(&mut other, [2, 0, 1])
+    let moved := ok(rev_restore(&mut other, 0, rows, next, cells, 12, dec))
+    ok(install_restored(&mut other, &moved, next))
+    // Its save lists the keys in its own order; restored into a third world
+    // numbered as the first, it saves as the first did.
+    let vo := req(version_of(&other, 0))
+    let rows2 := ok(rev_export(&catalog(&other), &vo, enc))
+    let cells2 := ok(states_export(&catalog(&other), &vo, enc))
+    var third := req(world_with_pool(1, 0))
+    bind_three(&mut third, [0, 1, 2])
+    let home := ok(rev_restore(&mut third, 0, rows2, next, cells2, 12, dec))
+    let there := rows2 != rows && ok(rev_export(&catalog(&third), &home.version, enc)) == rows && ok(states_export(&catalog(&third), &home.version, enc)) == cells
+    let numbered := load_type_key(&other, TypeKey { id: "pos", version: 1 }) == Some(0)
+    expect(s0 == 0 && s1 == 1 && s2 == 2, "slots")
+    expect(again, "round trip in the same world")
+    expect(kept, "the other namespace is unchanged")
+    expect(same_shape, "archetypes, bound and tick")
+    expect(there, "round trip into another numbering")
+    expect(numbered, "the other world numbers pos first")
+    expect(audit_world(&w) == Nil && audit_world(&other) == Nil, "both worlds sound")
+    true
+  } with { failed(e) => { expect(false, e); false }, overflow() => false }
+  expect(r, "ran")
+})

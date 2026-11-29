@@ -1,0 +1,74 @@
+// The reference files under tests/references/{ticks,reload,frames}/: what
+// the engine gave, step by step, for one game or scenario, kept in one file.
+// They hold the answers the engine gave on a fixed set of inputs:
+// cases/ticks.taut, cases/reload.taut and cases/frames.taut compare the
+// engine against them, byte for byte.
+//
+// A file is a list of parts. A part is a line `@<n>.<what> <bytes>` (`n`:
+// the step, a tick or a reload; `what`: `dump`, `diagnostics`, `stopped`,
+// `rejected`, `reload`, `candidate`, `frames`), then its text, which is
+// `bytes` bytes long, then a line break. The length is written so that a
+// text is cut out by its place and never searched: a dump is tens of
+// kilobytes, and the tests run on the main thread, whose stack a recursion
+// over every byte of such a text does not fit in.
+import std::text_ops { Text }
+import std::base { List }
+import std::list { List }
+import std::builtin::host { fs_read }
+import api::text { find_from, parse_dec }
+
+pub(open) struct Part { key: Text, text: Text }
+pub(open) struct Reference { path: Text, parts: List(Part) }
+
+fn key_of(n: i64, what: Text): Text ! {div} { Text::join("", [Text::of_i64(n), ".", what]) }
+
+// The part whose line starts at byte `at`, and where the next one starts.
+fn part_at(text: Text, at: u64): Result(Part × u64, Text) ! {div, overflow} {
+  // A line is a key and a number: it ends within a hundred bytes.
+  let head := Text::slice_or_empty(text, at, if at + 100 < Text::len(text) { at + 100 } else { Text::len(text) })
+  match #(Text::byte(head, 0), find_from(head, " ", 0), find_from(head, "\n", 0)) {
+    #(Some(64), Some(space), Some(end)) => if space >= end { Err("a part's line without its length") } else {
+      match parse_dec(Text::slice_or_empty(head, space + 1, end)) {
+        None => Err("a part's length that is not a number")
+        Some(bytes) => {
+          let start := at + end + 1
+          if start + bytes >= Text::len(text) { Err("a part longer than the rest of the file") } else {
+            match #(Text::slice(text, start, start + bytes), Text::byte(text, start + bytes)) {
+              #(Some(body), Some(10)) => Ok(#(Part { key: Text::slice_or_empty(head, 1, space), text: body }, start + bytes + 1))
+              _ => Err("a part that does not end with a line break where its length says")
+            }
+          }
+        }
+      }
+    }
+    _ => Err("a part without a line `@<step>.<what> <bytes>`")
+  }
+}
+
+// The parts of the text of a reference file.
+pub fn parse_reference(path: Text, text: Text): Result(Reference, Text) ! {div, overflow} {
+  var at: u64 := 0
+  var parts: List(Part) := Nil
+  var bad: Option(Text) := None
+  while at < Text::len(text) && bad == None {
+    match part_at(text, at) {
+      Ok(found) => { parts := Cons(found.fst, parts); at := found.snd }
+      Err(m) => { bad := Some(Text::join("", [path, ", byte ", Text::of_u64(at), ": ", m])) }
+    }
+  }
+  match bad { Some(m) => Err(m), None => Ok(Reference { path: path, parts: List::reverse(parts) }) }
+}
+
+// The reference file at `path`; an error when it is missing or malformed.
+pub fn read_reference(path: Text): Result(Reference, Text) ! {fs_read, div, overflow} {
+  match perform fs_read(path) {
+    Err(_) => Err(concat("no reference file ", path))
+    Ok(text) => parse_reference(path, text)
+  }
+}
+
+fn found(parts: &List(Part), key: Text): Option(Text) {
+  match parts { Nil => None, Cons(p, rest) => if p.key == key { Some(p.text) } else { found(rest, key) } }
+}
+// The text of part `what` of step `n`, when the file has it.
+pub fn part(r: &Reference, n: i64, what: Text): Option(Text) ! {div} { found(&r.parts, key_of(n, what)) }

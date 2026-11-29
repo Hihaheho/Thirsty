@@ -1,0 +1,109 @@
+import "../src/isa.taut" { image }
+import "../src/image_codec.taut" { encode_image, decode_image }
+import "../src/types.taut" { Types, intern, find }
+import nir::model { NTy, NCtor, NData, NField, NIndirect, NKindWord, NWidth }
+import "../src/shape.taut" { shape_hash }
+
+fn data(n: Text, fs: List(NField)): NData {
+  NData {
+    name: n,
+    generics: Nil,
+    kind: NKShared,
+    is_struct: true,
+    is_clone: true,
+    is_copy: false,
+    is_linear: false,
+    is_view: false,
+    is_host: false,
+    shown: n,
+    ctors: [NCtor { name: "Mk", fields: fs }]
+  }
+}
+
+fn digest(t: NTy, edge: NIndirect): Text ! {div, overflow} {
+  let top := NData("Outer", Nil)
+  let outer := data(
+    "Outer",
+    [NField { name: Some("inner"), ty: NData("Inner", Nil), indirect: edge }]
+  )
+  let inner := data(
+    "Inner",
+    [
+      NField { name: Some("value"), ty: t, indirect: NDirect },
+      NField { name: Some("next"), ty: top, indirect: NShared }
+    ]
+  )
+  match shape_hash([outer, inner], top) { Err(_) => "", Ok(h) => h }
+}
+perform test("the outer hash includes an inner field across a recursive edge", () => {
+  let ok := handle {
+    let direct_hash := digest(NBool, NDirect)
+    let shared_hash := digest(NBool, NShared)
+    Text::len(direct_hash) == 64 && direct_hash != digest(NInt(NW64), NDirect) && direct_hash != shared_hash && shared_hash != digest(NInt(NW64), NShared) && shared_hash != digest(NBool, NUnique)
+  } with { overflow() => false }
+  expect(ok, "recursive layout identity")
+})
+
+perform test("field labels, field order and constructor order change the shape hash", () => {
+  let ty := NData("Record", Nil)
+  let a := NField { name: Some("a"), ty: NBool, indirect: NDirect }
+  let b := NField { name: Some("b"), ty: NText, indirect: NDirect }
+  let renamed := NField { name: Some("text"), ty: NText, indirect: NDirect }
+  let ok := handle {
+    let h := shape_hash([data("Record", [a, b])], ty)
+    var d := data("Record", [a, b])
+    let mk := NCtor { name: "Mk", fields: [a, b] }
+    let alt := NCtor { name: "Other", fields: Nil }
+    d.ctors := [mk, alt]
+    let one := shape_hash([d], ty)
+    d.ctors := [alt, mk]
+    match #(h, one, shape_hash([d], ty), shape_hash([data("Record", [b, a])], ty), shape_hash([data("Record", [a, renamed])], ty)) {
+      #(Ok(base), Ok(x), Ok(y), Ok(swapped), Ok(changed)) => x != y && base != swapped && base != changed
+      _ => false
+    }
+  } with { overflow() => false }
+  expect(ok, "all order and label changes affect the digest")
+})
+
+fn policy_matches(ts: &Types, cases: List(NTy × Bool)): Bool ! {div, overflow} {
+  match cases {
+    Nil => true
+    Cons(c, rest) => match find(&ts, c.fst) {
+      None => false
+      Some(d) => d.plain_row == c.snd && policy_matches(&ts, rest)
+    }
+  }
+}
+perform test("row ownership follows all variants, substituted fields and indirect edges after image reload", () => {
+  let ok := handle {
+    let num := NInt(NW64)
+    var generic := data("Wrap", [NField { name: None, ty: NParam("T"), indirect: NDirect }])
+    generic.generics := ["T"]
+    let shared_def := data("SharedNum", [NField { name: None, ty: num, indirect: NShared }])
+    let unique_def := data("UniqueNum", [NField { name: None, ty: num, indirect: NUnique }])
+    let recursive := data("Recur", [NField { name: None, ty: NData("Recur", Nil), indirect: NShared }])
+    let ds := [generic, shared_def, unique_def, recursive]
+    let cases := [#(NData("Wrap", [NOption(NPair(num, NUnit))]), true),
+      #(NData("Wrap", [NOption(NText)]), false), #(NResult(num, NText), false),
+      #(NData("SharedNum", Nil), false), #(NData("UniqueNum", Nil), false),
+      #(NData("Recur", Nil), false), #(NVec(num), false), #(NRef(num), false)]
+    var img := image()
+    var xs := cases
+    var more := true
+    var good := true
+    while more {
+      match xs {
+        Nil => { more := false }
+        Cons(c, rest) => {
+          match intern(ds, &mut img.types, c.fst) { Err(_) => { good := false }, Ok(_) => {} }
+          xs := rest
+        }
+      }
+    }
+    good && policy_matches(&img.types, cases) && match encode_image(&img) {
+      Err(_) => false
+      Ok(file) => match decode_image(file) { Err(_) => false, Ok(other) => policy_matches(&other.types, cases) }
+    }
+  } with { overflow() => false }
+  expect(ok, "same ownership proof for compiled and decoded descriptors")
+})

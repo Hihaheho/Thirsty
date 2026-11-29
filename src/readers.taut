@@ -1,0 +1,321 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle, field, field_at, list_items, option, ctor_name, as_i64, as_bool, as_float, as_text }
+import api::entity_spec {
+  ComponentInit, ComponentType, Declaration, EntitySpec, FieldUpdate, InitField, InitScalar, InitValue,
+  TemplateRef, TemplateSpec, UpdatePolicy,
+}
+import api::worlds { NamespaceDeclaration, PhaseSubscription, WorldDeclaration, WorldRead, WorldRegistration }
+import scheduler::declaration { Period, PhaseRef, ScheduleDeclaration, SystemPlacement, SystemRef, SystemTree }
+import "registration.taut" { LocatedRegistration }
+import "entities.taut" { LocatedDeclaration }
+
+// What the registration and declaration entries return, read where the run
+// left it (repr::view). The values are never converted: a registration holds
+// function values. Every reader takes the heap, the descriptors of the
+// generation that ran the entry, and a handle; what it returns owns nothing
+// of the heap, so the run area can be rewound after it.
+
+pub(open) effect install_error(reason: Text): Never resume 0
+
+pub fn checked<A>(r: Result(A, Text)): A ! {install_error} {
+  match r { Ok(x) => x, Err(e) => perform install_error(e) }
+}
+
+pub fn named(h: &Heap, ts: &Types, x: Handle, name: Text): Handle ! {install_error, div, overflow} {
+  checked(field(&h, &ts, x, name))
+}
+pub fn positional(h: &Heap, ts: &Types, x: Handle, index: u64): Handle ! {install_error, div, overflow} {
+  checked(field_at(&h, &ts, x, index))
+}
+pub fn variant_of(h: &Heap, ts: &Types, x: Handle): Text ! {install_error, div, overflow} {
+  checked(ctor_name(&h, &ts, x))
+}
+pub fn text_of(h: &Heap, x: Handle): Text ! {install_error, div, overflow} { checked(as_text(&h, x)) }
+pub fn flag_of(h: &Heap, x: Handle): Bool ! {install_error, div, overflow} { checked(as_bool(&h, x)) }
+pub fn items_of(h: &Heap, ts: &Types, x: Handle): List(Handle) ! {install_error, div, overflow} {
+  checked(list_items(&h, &ts, x))
+}
+pub fn optional(h: &Heap, ts: &Types, x: Handle): Option(Handle) ! {install_error, div, overflow} {
+  checked(option(&h, &ts, x))
+}
+fn texts(h: &Heap, xs: List(Handle)): List(Text) ! {install_error, div, overflow} {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(text_of(&h, x), texts(&h, rest)) }
+}
+pub fn texts_of(h: &Heap, ts: &Types, x: Handle): List(Text) ! {install_error, div, overflow} {
+  texts(&h, items_of(&h, &ts, x))
+}
+
+// The field `part` of a registration (src/compiler.taut `CompiledEntry`): an
+// `Option` field gives its content, or nothing for `None`.
+pub fn part_of(h: &Heap, ts: &Types, v: Handle, part: Text): Option(Handle) ! {install_error, div, overflow} {
+  if part == "" { Some(v) } else {
+    let p := named(&h, &ts, v, part)
+    match p.ty { NOption(_) => optional(&h, &ts, p), _ => Some(p) }
+  }
+}
+
+// ---- worlds and namespaces ---------------------------------------------------
+
+pub fn world_declaration(h: &Heap, ts: &Types, x: Handle): WorldDeclaration ! {install_error, div, overflow} {
+  WorldDeclaration {
+    id: text_of(&h, named(&h, &ts, x, "id")), saved: flag_of(&h, named(&h, &ts, x, "saved")),
+    free: flag_of(&h, named(&h, &ts, x, "free")), paused: flag_of(&h, named(&h, &ts, x, "paused")),
+  }
+}
+pub fn namespace_declaration(h: &Heap, ts: &Types, x: Handle): NamespaceDeclaration ! {install_error, div, overflow} {
+  NamespaceDeclaration {
+    world: text_of(&h, named(&h, &ts, x, "world")), id: text_of(&h, named(&h, &ts, x, "id")),
+    primary: flag_of(&h, named(&h, &ts, x, "primary")), active: flag_of(&h, named(&h, &ts, x, "active")),
+  }
+}
+fn world_registration(h: &Heap, ts: &Types, package: Text, x: Handle): WorldRegistration ! {install_error, div, overflow} {
+  let name := variant_of(&h, &ts, x)
+  if name == "RegisteredWorld" { RegisteredWorld(world_declaration(&h, &ts, positional(&h, &ts, x, 0))) } else if name == "RegisteredNamespace" {
+    RegisteredNamespace(namespace_declaration(&h, &ts, positional(&h, &ts, x, 0)))
+  } else { perform install_error(concat("invalid world registration in ", package)) }
+}
+fn world_registrations(h: &Heap, ts: &Types, package: Text, xs: List(Handle)): List(LocatedRegistration) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(LocatedRegistration { package: package, registration: world_registration(&h, &ts, package, x) }, world_registrations(&h, &ts, package, rest))
+  }
+}
+// The registrations of a worlds entry by its `item`: a list of
+// `WorldRegistration`, one of them, or a declaration given as the variant
+// `item` names.
+pub fn registrations_of(h: &Heap, ts: &Types, package: Text, item: Text, v: Handle): List(LocatedRegistration) ! {install_error, div, overflow} {
+  if item == "" { world_registrations(&h, &ts, package, items_of(&h, &ts, v)) } else if item == "one" { world_registrations(&h, &ts, package, [v]) } else if item == "RegisteredWorld" {
+    [LocatedRegistration { package: package, registration: RegisteredWorld(world_declaration(&h, &ts, v)) }]
+  } else if item == "RegisteredNamespace" {
+    [LocatedRegistration { package: package, registration: RegisteredNamespace(namespace_declaration(&h, &ts, v)) }]
+  } else { perform install_error(concat("invalid world registration in ", package)) }
+}
+
+// ---- components, reads, subscriptions, placements ----------------------------
+
+pub fn component_types(h: &Heap, ts: &Types, xs: List(Handle)): List(ComponentType) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(
+      ComponentType { id: text_of(&h, named(&h, &ts, x, "id")), type_name: text_of(&h, named(&h, &ts, x, "type_name")) },
+      component_types(&h, &ts, rest)
+    )
+  }
+}
+
+pub fn world_reads(h: &Heap, ts: &Types, xs: List(Handle)): List(WorldRead) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(
+      WorldRead { world: text_of(&h, named(&h, &ts, x, "world")), name: text_of(&h, named(&h, &ts, x, "name")) },
+      world_reads(&h, &ts, rest)
+    )
+  }
+}
+
+pub fn phase_subscription(h: &Heap, ts: &Types, x: Handle): PhaseSubscription ! {install_error, div, overflow} {
+  PhaseSubscription {
+    world: text_of(&h, named(&h, &ts, x, "world")), phase: text_of(&h, named(&h, &ts, x, "phase")),
+    while_paused: flag_of(&h, named(&h, &ts, x, "while_paused")),
+  }
+}
+
+// One `NamespaceTarget` of a placement.
+pub(open) enum Target { OnPrimary, OnNamed(Text), OnWorld(Text) }
+
+fn targets(h: &Heap, ts: &Types, xs: List(Handle)): List(Target) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => {
+      let name := variant_of(&h, &ts, x)
+      let one := if name == "Primary" { OnPrimary } else if name == "Named" { OnNamed(text_of(&h, positional(&h, &ts, x, 0))) } else if name == "InWorld" {
+        OnWorld(text_of(&h, positional(&h, &ts, x, 0)))
+      } else { perform install_error("invalid namespace target") }
+      Cons(one, targets(&h, &ts, rest))
+    }
+  }
+}
+// The targets of a `Placement`.
+pub fn placement_targets(h: &Heap, ts: &Types, x: Handle): List(Target) ! {install_error, div, overflow} {
+  targets(&h, &ts, items_of(&h, &ts, named(&h, &ts, x, "namespaces")))
+}
+
+// ---- schedule ----------------------------------------------------------------
+
+fn reference(h: &Heap, ts: &Types, x: Handle): Text ! {install_error, div, overflow} { text_of(&h, named(&h, &ts, x, "name")) }
+
+fn period_field(h: &Heap, ts: &Types, x: Handle, name: Text): Option(i64) ! {install_error, div, overflow} {
+  match optional(&h, &ts, named(&h, &ts, x, name)) { None => None, Some(v) => Some(checked(as_i64(&h, v))) }
+}
+fn period(h: &Heap, ts: &Types, x: Handle): Period ! {install_error, div, overflow} {
+  Period { every: period_field(&h, &ts, x, "every"), offset: period_field(&h, &ts, x, "offset") }
+}
+
+mutual {
+  fn tree(h: &Heap, ts: &Types, x: Handle): SystemTree ! {install_error, div, overflow} {
+    let name := variant_of(&h, &ts, x)
+    let body := positional(&h, &ts, x, 0)
+    let timing := period(&h, &ts, positional(&h, &ts, x, 1))
+    if name == "SystemTarget" { SystemTree::SystemTarget(SystemRef { name: reference(&h, &ts, body) }, timing) } else if name == "SystemSequence" {
+      SystemTree::SystemSequence(trees(&h, &ts, items_of(&h, &ts, body)), timing)
+    } else if name == "SystemParallel" { SystemTree::SystemParallel(trees(&h, &ts, items_of(&h, &ts, body)), timing) } else {
+      perform install_error(concat("unknown schedule tree constructor: ", name))
+    }
+  }
+  fn trees(h: &Heap, ts: &Types, xs: List(Handle)): List(SystemTree) ! {install_error, div, overflow} {
+    match xs { Nil => Nil, Cons(x, rest) => Cons(tree(&h, &ts, x), trees(&h, &ts, rest)) }
+  }
+}
+
+fn phases(h: &Heap, ts: &Types, xs: List(Handle)): List(PhaseRef) ! {install_error, div, overflow} {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(PhaseRef { name: reference(&h, &ts, x) }, phases(&h, &ts, rest)) }
+}
+fn system_placements(h: &Heap, ts: &Types, xs: List(Handle)): List(SystemPlacement) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(
+      SystemPlacement { phase: PhaseRef { name: reference(&h, &ts, named(&h, &ts, x, "phase")) }, body: tree(&h, &ts, named(&h, &ts, x, "body")) },
+      system_placements(&h, &ts, rest)
+    )
+  }
+}
+pub fn schedule_declaration(h: &Heap, ts: &Types, x: Handle): ScheduleDeclaration ! {install_error, div, overflow} {
+  ScheduleDeclaration {
+    phases: phases(&h, &ts, items_of(&h, &ts, named(&h, &ts, x, "phases"))),
+    systems: system_placements(&h, &ts, items_of(&h, &ts, named(&h, &ts, x, "systems"))),
+  }
+}
+
+// ---- entity and template declarations ------------------------------------------
+
+fn has_separator(id: Text, index: u64): Bool ! {div} {
+  let next := handle { index + 1 } with { overflow() => index }
+  if next >= Text::len(id) { false } else {
+    match #(Text::byte(id, index), Text::byte(id, next)) {
+      #(Some(58), Some(58)) => true
+      _ => has_separator(id, next)
+    }
+  }
+}
+
+fn qualified(package: Text, id: Text): Text ! {install_error, div} {
+  if id == "" { perform install_error("empty registration ID") } else if has_separator(id, 0) { id } else {
+    let end := Text::len(package)
+    let start := handle { end - 9 } with { overflow() => 0 }
+    let origin := match Text::slice(package, start, end) {
+      Some(suffix) => if suffix == ".entities" || suffix == "-entities" {
+        match Text::slice(package, 0, start) { Some(o) => o, None => perform install_error("invalid declaring package") }
+      } else { package }
+      None => package
+    }
+    Text::join("", [origin, "::", id])
+  }
+}
+
+fn policy(h: &Heap, ts: &Types, x: Handle): UpdatePolicy ! {install_error, div, overflow} {
+  let name := variant_of(&h, &ts, x)
+  if name == "Force" { Force } else if name == "NeverUpdate" { NeverUpdate } else if name == "KeepDirty" { KeepDirty } else { perform install_error("unknown update policy") }
+}
+
+fn optional_text(h: &Heap, ts: &Types, x: Handle): Option(Text) ! {install_error, div, overflow} {
+  match optional(&h, &ts, x) { None => None, Some(v) => Some(text_of(&h, v)) }
+}
+
+// A declared field's value is an `api::entity_spec::InitScalar` the content
+// built: in the heap it is a value of the content's enum, read by its
+// constructors. A field the declaration cannot give is rejected here with
+// the reason `@component!` wrote.
+fn declared_scalar(h: &Heap, ts: &Types, x: Handle): InitScalar ! {install_error, div, overflow} {
+  let tag := variant_of(&h, &ts, x)
+  let argument := positional(&h, &ts, x, 0)
+  if tag == "InitInt" { InitInt(checked(as_i64(&h, argument))) } else if tag == "InitBool" { InitBool(flag_of(&h, argument)) } else if tag == "InitFloat" {
+    InitFloat(checked(as_float(&h, argument)))
+  } else if tag == "InitText" { InitText(text_of(&h, argument)) } else if tag == "InitUnstored" { perform install_error(text_of(&h, argument)) } else {
+    perform install_error(concat("an initializer field value that is never stored: ", tag))
+  }
+}
+
+fn init_fields(h: &Heap, ts: &Types, xs: List(Handle)): List(InitField) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(
+      InitField { name: text_of(&h, named(&h, &ts, x, "name")), value: declared_scalar(&h, &ts, named(&h, &ts, x, "value")) },
+      init_fields(&h, &ts, rest)
+    )
+  }
+}
+
+fn field_updates(h: &Heap, ts: &Types, xs: List(Handle)): List(FieldUpdate) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => Cons(
+      FieldUpdate { name: text_of(&h, named(&h, &ts, x, "name")), update: policy(&h, &ts, named(&h, &ts, x, "update")) },
+      field_updates(&h, &ts, rest)
+    )
+  }
+}
+
+fn components(h: &Heap, ts: &Types, package: Text, xs: List(Handle)): List(ComponentInit) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => {
+      let data := named(&h, &ts, x, "value")
+      let component := ComponentInit {
+        id: qualified(package, text_of(&h, named(&h, &ts, x, "id"))),
+        type_name: text_of(&h, named(&h, &ts, x, "type_name")),
+        value: InitValue {
+          variant: optional_text(&h, &ts, named(&h, &ts, data, "variant")),
+          fields: init_fields(&h, &ts, items_of(&h, &ts, named(&h, &ts, data, "fields"))),
+        },
+        update: policy(&h, &ts, named(&h, &ts, x, "update")),
+        field_updates: field_updates(&h, &ts, items_of(&h, &ts, named(&h, &ts, x, "field_updates"))),
+      }
+      Cons(component, components(&h, &ts, package, rest))
+    }
+  }
+}
+
+fn template_ref(h: &Heap, ts: &Types, package: Text, x: Handle): TemplateRef ! {install_error, div, overflow} {
+  TemplateRef { id: qualified(package, text_of(&h, named(&h, &ts, x, "id"))) }
+}
+fn inherits(h: &Heap, ts: &Types, package: Text, xs: List(Handle)): List(TemplateRef) ! {install_error, div, overflow} {
+  match xs { Nil => Nil, Cons(x, rest) => Cons(template_ref(&h, &ts, package, x), inherits(&h, &ts, package, rest)) }
+}
+fn template(h: &Heap, ts: &Types, package: Text, x: Handle): TemplateSpec ! {install_error, div, overflow} {
+  TemplateSpec {
+    inherits: inherits(&h, &ts, package, items_of(&h, &ts, named(&h, &ts, x, "inherits"))),
+    components: components(&h, &ts, package, items_of(&h, &ts, named(&h, &ts, x, "components"))),
+  }
+}
+
+fn declarations(h: &Heap, ts: &Types, package: Text, xs: List(Handle)): List(LocatedDeclaration) ! {install_error, div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => {
+      let name := variant_of(&h, &ts, x)
+      let head := positional(&h, &ts, x, 0)
+      let body := positional(&h, &ts, x, 1)
+      let declaration := if name == "DeclaredTemplate" {
+        DeclaredTemplate(template_ref(&h, &ts, package, head), template(&h, &ts, package, body))
+      } else if name == "DeclaredEntity" {
+        DeclaredEntity(
+          qualified(package, text_of(&h, head)),
+          EntitySpec { definition: template(&h, &ts, package, named(&h, &ts, body, "definition")), update: policy(&h, &ts, named(&h, &ts, body, "update")) }
+        )
+      } else { perform install_error("expected an entity or template registration") }
+      Cons(LocatedDeclaration { package: package, declaration: declaration }, declarations(&h, &ts, package, rest))
+    }
+  }
+}
+
+// The declarations of an entities entry; a failure names the entry.
+pub fn decode_declarations(h: &Heap, ts: &Types, package: Text, xs: List(Handle)): Result(List(LocatedDeclaration), Text) ! {div, overflow} {
+  handle { Ok(declarations(&h, &ts, package, xs)) } with {
+    install_error(reason) => Err(Text::join("", [package, "::entities::declarations: ", reason]))
+  }
+}

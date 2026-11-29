@@ -1,0 +1,329 @@
+@0.dump 273
+namespace main::main slot=0 tick=0 primary active
+namespace sleeper::doze slot=0 tick=0 primary active paused
+namespace sleeper::dream slot=1 tick=0 active paused
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=0 primary active
+
+@0.diagnostics 0
+
+@1.dump 504
+namespace main::main slot=0 tick=1 primary active
+  world_state Ticks v2 {count=1}
+namespace sleeper::doze slot=0 tick=0 primary active paused
+  world_state Woken v2 {count=1}
+  world_state Awake v2 {count=1}
+  world_state Heard v2 {count=0}
+namespace sleeper::dream slot=1 tick=0 active paused
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=0 primary active
+  world_state Woken v2 {count=1}
+  world_state Awake v2 {count=1}
+  world_state Heard v2 {count=0}
+
+@1.diagnostics 0
+
+@2.dump 589
+namespace main::main slot=0 tick=2 primary active
+  world_state Ticks v3 {count=2}
+namespace sleeper::doze slot=0 tick=0 primary active paused
+  world_state Woken v3 {count=2}
+  world_state Awake v3 {count=2}
+  world_state Heard v3 {count=1}
+namespace sleeper::dream slot=1 tick=0 active paused
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=0 primary active
+  world_state Woken v3 {count=2}
+  world_state Awake v3 {count=2}
+  world_state Heard v3 {count=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=0
+  Ping::Mk(n=1)
+
+@2.diagnostics 0
+
+@3.dump 1228
+namespace main::main slot=0 tick=3 primary active
+  world_state Ticks v4 {count=3}
+namespace sleeper::doze slot=0 tick=1 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=1 active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive
+namespace sleeper::copy_ns slot=0 tick=1 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=0
+  Ping::Mk(n=1)
+
+@3.diagnostics 0
+
+@4.dump 1351
+namespace main::main slot=0 tick=4 primary active
+  world_state Ticks v5 {count=4}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v5 {count=4}
+  world_state Awake v5 {count=4}
+  world_state Heard v5 {count=3}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=2 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v1 {rows=1, copied=1, same=1, here=1}
+  world_state Across v1 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=1
+  Ping::Mk(n=1)
+
+@4.diagnostics 0
+
+@5.reload 9
+installed
+@5.dump 1266
+namespace main::main slot=0 tick=4 primary active
+  world_state Ticks v5 {count=4}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v5 {count=4}
+  world_state Awake v5 {count=4}
+  world_state Heard v5 {count=3}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=2 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v1 {rows=1, copied=1, same=1, here=1}
+  world_state Across v1 {rows=1, named=1}
+
+@5.diagnostics 0
+
+@6.dump 1351
+namespace main::main slot=0 tick=5 primary active
+  world_state Ticks v6 {count=5}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v6 {count=5}
+  world_state Awake v6 {count=5}
+  world_state Heard v6 {count=4}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=3 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v2 {rows=1, copied=1, same=1, here=1}
+  world_state Across v2 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=2
+  Ping::Mk(n=1)
+
+@6.diagnostics 0
+
+@7.dump 1351
+namespace main::main slot=0 tick=6 primary active
+  world_state Ticks v7 {count=6}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v7 {count=6}
+  world_state Awake v7 {count=6}
+  world_state Heard v7 {count=5}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=4 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v3 {rows=1, copied=1, same=1, here=1}
+  world_state Across v3 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=2
+  Ping::Mk(n=1)
+
+@7.diagnostics 0
+
+@8.dump 1351
+namespace main::main slot=0 tick=7 primary active
+  world_state Ticks v8 {count=7}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v8 {count=7}
+  world_state Awake v8 {count=7}
+  world_state Heard v8 {count=6}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=5 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v4 {rows=1, copied=1, same=1, here=1}
+  world_state Across v4 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=2
+  Ping::Mk(n=1)
+
+@8.diagnostics 0
+
+@9.dump 1351
+namespace main::main slot=0 tick=8 primary active
+  world_state Ticks v9 {count=8}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v9 {count=8}
+  world_state Awake v9 {count=8}
+  world_state Heard v9 {count=7}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=6 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v5 {rows=1, copied=1, same=1, here=1}
+  world_state Across v5 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=2
+  Ping::Mk(n=1)
+
+@9.diagnostics 0
+
+@10.dump 1355
+namespace main::main slot=0 tick=9 primary active
+  world_state Ticks v10 {count=9}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v10 {count=9}
+  world_state Awake v10 {count=9}
+  world_state Heard v10 {count=8}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=7 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v6 {rows=1, copied=1, same=1, here=1}
+  world_state Across v6 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=2
+  Ping::Mk(n=1)
+
+@10.diagnostics 0
+
+@11.dump 1359
+namespace main::main slot=0 tick=10 primary active
+  world_state Ticks v11 {count=10}
+namespace sleeper::doze slot=0 tick=2 primary active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v11 {count=10}
+  world_state Awake v11 {count=10}
+  world_state Heard v11 {count=9}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+namespace sleeper::dream slot=1 tick=2 active paused
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=1))}
+  world_state Stirs v3 {count=2}
+  world_state Born v1 {world="sleeper::nap", slot=1, here_world="sleeper::nap", here_slot=1}
+namespace sleeper::idle slot=2 tick=0 inactive paused
+namespace sleeper::copy_ns slot=0 tick=8 primary active
+  entity id=0
+    sleeper::holder v1 {who=Mk(id=0 world="sleeper::nap" namespace=Mk(slot=0))}
+  world_state Woken v4 {count=3}
+  world_state Awake v4 {count=3}
+  world_state Heard v4 {count=2}
+  world_state Stirs v2 {count=1}
+  world_state Born v1 {world="sleeper::nap", slot=0, here_world="sleeper::nap", here_slot=0}
+  world_state Checked v7 {rows=1, copied=1, same=1, here=1}
+  world_state Across v7 {rows=1, named=1}
+sleeper.systems::listen world_inbox world=sleeper::nap slot=0 tick=2
+  Ping::Mk(n=1)
+
+@11.diagnostics 0
+

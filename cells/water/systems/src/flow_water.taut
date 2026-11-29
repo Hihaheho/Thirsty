@@ -1,0 +1,48 @@
+// Flowing water. Does not displace other materials.
+// y increases upward: the cell below a position is y - 1.
+// A cell is empty when no entity has that Position. Movement only updates Position.
+// occupied is local to this tote. Sand keeps its own copy.
+
+import macros::system { system }
+import api::world { Entity, Place, query, get, update, world_state_get, place_here, System }
+import world::position { Position, Cells, CellsRow }
+import water::water { Water }
+
+pub(open) struct Drops {
+  entity: Entity,
+  position: &Position,
+  water: &Water,
+}
+
+// A lookup in the cell index (docs/users-guide/indexes.md), not a walk of
+// every cell. `cells` carries this run's own moves (`Cells::put`).
+fn occupied(cells: &Cells, here: Place, x: i64, y: i64): Bool ! {get(CellsRow)} { Cells::taken(cells, here, #(x, y)) }
+
+fn flow_to(cells: Cells, drop: &Drops, x: i64, y: i64): Cells ! {update(Position), System, overflow} {
+  perform update(drop.entity, Position { x: x, y: y })
+  Cells::put(cells, drop.entity.id, #(x, y))
+}
+
+// Down into an empty cell, else sideways. Never writes another material's position.
+// Sideways prefers smaller x. Other materials stay where they are because they occupy a cell.
+@system!("flow_water") => fn flow_water::system
+pub fn flow_water(): Unit ! {
+  query(Drops),
+  ^query(CellsRow), get(CellsRow), world_state_get(Cells), place_here,
+  System,
+  update(Position), overflow,
+} {
+  let drops := perform query(<T: Drops>)
+  let here := perform place_here()
+  let _cells := fold(drops.iter(), perform world_state_get(Cells::none()), (cells: Cells, drop: Drops) => {
+    let x := drop.position.x
+    let y := drop.position.y
+    if not(occupied(&cells, here, x, y - 1)) {
+      flow_to(cells, &drop, x, y - 1)
+    } else if not(occupied(&cells, here, x - 1, y)) {
+      flow_to(cells, &drop, x - 1, y)
+    } else if not(occupied(&cells, here, x + 1, y)) {
+      flow_to(cells, &drop, x + 1, y)
+    } else { cells }
+  })
+}

@@ -1,0 +1,14 @@
+// Right end of the beam. Timber only, plus position.
+
+$variant: entity
+id: wood::beam-end
+$world.update: keep_dirty
+
+components {
+  @ "world::position"
+  x = 6
+  y = 0
+
+  @ "wood::wood"
+  $variant: Timber
+}

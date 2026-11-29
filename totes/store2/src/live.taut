@@ -1,0 +1,104 @@
+import std::base
+import std::list
+import "value.taut" { TypeKey }
+import "version.taut" { Version, arch_at, arch_count, type_list }
+import "nodes.taut" { at, size }
+import "query.taut" { Clause, Filter, matches }
+import "world.taut" { World, meta, version_of, pool_size, primary_namespace, stored_state }
+
+// What the engine's run rules look at between runs, read from the current
+// version of a namespace without opening a transaction.
+
+fn current(w: &World, ns: u64): Result(Version, Text) { match version_of(&w, ns) { Some(v) => Ok(v), None => Err("unknown namespace") } }
+// Type lists (world numbers, ascending) of the archetypes that have at
+// least one row, in archetype order, followed by `tail`.
+fn live_before(v: &Version, tail: List(List(u64))): List(List(u64)) ! {div, overflow} {
+  var i := arch_count(&v)
+  var out := tail
+  while i > 0 { i := i - 1; match arch_at(&v, i) { Some(a) => if a.living > 0 { out := Cons(type_list(&a.types), out) }, None => {} } }
+  out
+}
+pub fn live_archetypes(w: &World, ns: u64): Result(List(List(u64)), Text) ! {div, overflow} {
+  match current(&w, ns) { Err(e) => Err(e), Ok(v) => Ok(live_before(&v, Nil)) }
+}
+fn active(w: &World, ns: u64): Bool { match meta(&w, ns) { Some(m) => m.active, None => false } }
+// The same over every namespace a `query_across` reaches: the primary
+// first, then the other active namespaces in slot order.
+pub fn active_live_archetypes(w: &World): Result(List(List(u64)), Text) ! {div, overflow} {
+  let primary := primary_namespace(&w)
+  var ns := pool_size(&w)
+  var out: List(List(u64)) := Nil
+  while ns > 0 {
+    ns := ns - 1
+    if active(&w, ns) && ns != primary { match version_of(&w, ns) { Some(v) => { out := live_before(&v, out) }, None => {} } }
+  }
+  match current(&w, primary) { Err(e) => Err(e), Ok(v) => Ok(live_before(&v, out)) }
+}
+fn matches_any(types: List(u64), fs: &List(Filter)): Bool {
+  match fs { Nil => false, Cons(f, rest) => matches(types, f.clauses) || matches_any(types, &rest) }
+}
+fn live_match_in(v: &Version, fs: &List(Filter)): Bool ! {div, overflow} {
+  let n := arch_count(&v)
+  var i: u64 := 0
+  var found := false
+  while i < n && not(found) { match arch_at(&v, i) { Some(a) => if a.living > 0 { found := matches_any(type_list(&a.types), &fs) }, None => {} }; i := i + 1 }
+  found
+}
+// Whether an archetype with at least one row matches one of `fs`.
+pub fn any_live_match(w: &World, ns: u64, fs: &List(Filter)): Result(Bool, Text) ! {div, overflow} {
+  match current(&w, ns) { Err(e) => Err(e), Ok(v) => Ok(live_match_in(&v, &fs)) }
+}
+// The same over every namespace `active_live_archetypes` reads.
+pub fn any_active_live_match(w: &World, fs: &List(Filter)): Result(Bool, Text) ! {div, overflow} {
+  let primary := primary_namespace(&w)
+  var ns := pool_size(&w)
+  var found := false
+  while ns > 0 && not(found) {
+    ns := ns - 1
+    if active(&w, ns) && ns != primary { match version_of(&w, ns) { Some(v) => { found := live_match_in(&v, &fs) }, None => {} } }
+  }
+  if found { Ok(true) } else { any_live_match(&w, primary, &fs) }
+}
+// State slots that hold a value, ascending.
+pub fn state_slots(w: &World, ns: u64): Result(List(u64), Text) ! {div, overflow} {
+  match current(&w, ns) {
+    Err(e) => Err(e)
+    Ok(v) => {
+      var i := size(&v.states)
+      var out: List(u64) := Nil
+      while i > 0 { i := i - 1; match at(&v.states, i) { Some(c) => match c.value { Some(_) => { out := Cons(i, out) }, None => {} }, None => {} } }
+      Ok(out)
+    }
+  }
+}
+fn world_keys(w: &World, slots: List(u64)): List(TypeKey) {
+  match slots {
+    Nil => Nil
+    Cons(slot, rest) => match stored_state(&w, slot) {
+      Some(pair) => if pair.fst == "" { Cons(pair.snd, world_keys(&w, rest)) } else { world_keys(&w, rest) }
+      None => world_keys(&w, rest)
+    }
+  }
+}
+// Public type keys of the WorldState cells (the empty owner) that hold a
+// value, in slot order.
+pub fn world_state_keys(w: &World, ns: u64): Result(List(TypeKey), Text) ! {div, overflow} {
+  match state_slots(&w, ns) { Err(e) => Err(e), Ok(slots) => Ok(world_keys(&w, slots)) }
+}
+// Whether an entity with exactly the components `types` is a row of `f`.
+pub fn archetype_matches(types: List(u64), f: &Filter): Bool { matches(types, f.clauses) }
+fn clause_types(cs: List(Clause)): List(u64) {
+  match cs {
+    Nil => Nil
+    Cons(c, rest) => match c {
+      Required(t) | With(t) | Without(t) => Cons(t, clause_types(rest))
+      WithAny(ts) => List::append(ts, clause_types(rest))
+      _ => clause_types(rest)
+    }
+  }
+}
+// The components a filter's match depends on, present or absent.
+pub fn filter_components(f: &Filter): List(u64) { clause_types(f.clauses) }
+pub fn namespace_tick(w: &World, ns: u64): Result(i64, Text) ! {overflow} {
+  match version_of(&w, ns) { None => Err("unknown namespace"), Some(v) => Ok(I64::of_u64(v.tick)) }
+}

@@ -1,0 +1,156 @@
+import std::base
+import std::list
+import std::text
+import nir::model { NTy, NCtor, NData, NField, NIndirect, n_ty_eq }
+import llvm::layout { l_find_data, l_subst_fields, l_short }
+import "layout.taut" { layout_refusal, type_name }
+
+// `Field.row` and `Descriptor.id`: the number of the field's type and of the
+// descriptor itself among the rows of the `Types` that holds the descriptor
+// (types.taut `find_at`), so that a walk over a value searches for no type.
+// `no_row()` until the `Types` has numbered them; a number means nothing in
+// another `Types`.
+pub(open) struct Field { label: Option(Text), offset: u64, ty: NTy, storage: NIndirect, row: u64 }
+pub(open) struct Variant { name: Text, fields: List(Field) }
+pub(open) struct Descriptor { ty: NTy, words: u64, variants: List(Variant), plain_row: Bool, id: u64 }
+pub fn no_row(): u64 { 18446744073709551615 }
+
+fn field(label: Option(Text), t: NTy): NField { NField { name: label, ty: t, indirect: NDirect } }
+
+fn parents_contain(parents: List(NTy), t: NTy): Bool ! {div} {
+  match parents { Nil => false, Cons(p, rest) => n_ty_eq(p, t) || parents_contain(rest, t) }
+}
+
+mutual {
+  fn fields(
+    ds: List(NData),
+    parents: List(NTy),
+    fs: List(NField),
+    at: u64
+  ): Result(u64 × List(Field), Text) ! {div, overflow} {
+    match fs {
+      Nil => Ok(#(at, Nil))
+      Cons(f, rest) => {
+        let width := match f.indirect {
+          NDirect => match layout(ds, parents, f.ty) { Ok(d) => Ok(d.words), Err(e) => Err(e) }
+          _ => Ok(1)
+        }
+        match width {
+          Err(e) => Err(e)
+          Ok(w) => match fields(ds, parents, rest, at + w) {
+            Err(e) => Err(e)
+            Ok(pair) => Ok(
+              #(
+                pair.fst,
+                Cons(Field { label: f.name, offset: at, ty: f.ty, storage: f.indirect, row: no_row() }, pair.snd)
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fn variants(
+    ds: List(NData),
+    parents: List(NTy),
+    cs: List(NCtor),
+    params: List(Text),
+    args: List(NTy),
+    first: u64
+  ): Result(u64 × List(Variant), Text) ! {div, overflow} {
+    match cs {
+      Nil => Ok(#(first, Nil))
+      Cons(c, rest) => match fields(ds, parents, l_subst_fields(c.fields, params, args), first) {
+        Err(e) => Err(e)
+        Ok(row) => match variants(ds, parents, rest, params, args, first) {
+          Err(e) => Err(e)
+          Ok(tail) => Ok(
+            #(
+              if row.fst > tail.fst { row.fst } else { tail.fst },
+              Cons(Variant { name: l_short(c.name), fields: row.snd }, tail.snd)
+            )
+          )
+        }
+      }
+    }
+  }
+
+  fn aggregate(
+    ds: List(NData),
+    parents: List(NTy),
+    t: NTy,
+    cs: List(NCtor),
+    ps: List(Text),
+    args: List(NTy),
+    first: u64
+  ): Result(Descriptor, Text) ! {div, overflow} {
+    match variants(ds, Cons(t, parents), cs, ps, args, first) {
+      Err(e) => Err(e)
+      Ok(row) => Ok(Descriptor { ty: t, plain_row: false, words: row.fst, variants: row.snd, id: no_row() })
+    }
+  }
+
+  fn layout(
+    ds: List(NData),
+    parents: List(NTy),
+    t: NTy
+  ): Result(Descriptor, Text) ! {div, overflow} {
+    match layout_refusal(t) {
+      Some(reason) => Err(reason)
+      None => if parents_contain(
+        parents,
+        t
+      ) { Err(Text::concat_all(["直接再帰する型 ", type_name(t)])) } else {
+        match t {
+          NData(n, args) => match l_find_data(ds, n) {
+            None => Err(Text::concat_all(["配置が決まっていない型 ", type_name(t), "（NIR に data 定義がない）"]))
+            Some(d) => if d.is_host || d.is_linear {
+              Err(Text::concat_all(["配置が決まっていない型 ", type_name(t), "（host 型または linear 型）"]))
+            } else if List::length(args) == List::length(d.generics) {
+              aggregate(ds, parents, t, d.ctors, d.generics, args, 1)
+            } else { Err(Text::concat_all(["型引数の個数が違う ", type_name(t)])) }
+          }
+          NOption(a) => aggregate(
+            ds,
+            parents,
+            t,
+            [NCtor { name: "None", fields: Nil }, NCtor { name: "Some", fields: [field(None, a)] }],
+            Nil,
+            Nil,
+            1
+          )
+          NResult(a, b) => aggregate(
+            ds,
+            parents,
+            t,
+            [
+              NCtor { name: "Ok", fields: [field(None, a)] },
+              NCtor { name: "Err", fields: [field(None, b)] }
+            ],
+            Nil,
+            Nil,
+            1
+          )
+          NPair(a, b) => aggregate(
+            ds,
+            parents,
+            t,
+            [NCtor { name: "Mk", fields: [field(Some("fst"), a), field(Some("snd"), b)] }],
+            Nil,
+            Nil,
+            0
+          )
+          _ => Ok(
+            Descriptor { ty: t, plain_row: false, words: match t { NUnit => 0, NNever => 0, _ => 1 }, variants: Nil, id: no_row() }
+          )
+        }
+      }
+    }
+  }
+}
+
+pub fn describe(
+  ds: List(NData),
+  t: NTy
+): Result(Descriptor, Text) ! {div, overflow} { layout(ds, Nil, t) }

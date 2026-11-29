@@ -1,0 +1,84 @@
+// Two declared things, one (Id 1, Val 1) and two (Id 2, Val 2). `script`
+// runs in the primary only, one step per tick:
+// - tick 0: updates one's Val to 10, then to 20, in the same run;
+// - tick 1: updates two's Val to 30 and removes one's Val, in the same run;
+// - tick 2: despawns two.
+// `on_added` adds the number of entities of each Added(Val) to Adds;
+// `on_changed`, over Or(Updated(Val), Removed(Val)), keeps in Seen the values
+// before of each side (two digits each, -1 for a side that did not fire)
+// and which sides fired (1 Updated, 2 Removed, 3 both); `fired` counts its
+// calls.
+import std::base
+import std::list
+import macros::system { system }
+import macros::world { namespace }
+import macros::entity { entity }
+import macros::component { component }
+import macros::trigger { trigger }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Added, Updated, Removed, Before, Or, primary_only, query, update, remove, despawn, world_state_get, world_state_set, System }
+import api::worlds { Main, NamespaceDeclaration, namespace_registration }
+
+@namespace!(#(Main::world, "before::a", primary)) => fn SideA::namespace
+pub struct SideA {}
+@namespace!(#(Main::world, "before::b")) => fn SideB::namespace
+pub struct SideB {}
+
+@component!("before::val") => instance Component
+pub(open) struct Val { n: i64 }
+@component!("before::id") => instance Component
+pub(open) struct Id { n: i64 }
+
+fn thing(id: i64, n: i64): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: [init(Id { n: id }), init(Val { n: n })] },
+    update: KeepDirty,
+  }
+}
+
+@entity!("before::one") => fn one::registration
+pub fn one(): EntitySpec { thing(1, 1) }
+@entity!("before::two") => fn two::registration
+pub fn two(): EntitySpec { thing(2, 2) }
+
+pub(open) struct Adds { n: i64 }
+pub(open) struct Seen { ub: i64, rb: i64, kinds: i64, fired: i64 }
+pub(open) struct Step { n: i64 }
+pub(open) struct Ids { entity: Entity, id: &Id }
+
+fn count(es: List(Entity)): i64 ! {overflow} { match es { Nil => 0, Cons(_, rest) => count(rest) + 1 } }
+fn digits(acc: i64, bs: List(Before(Val))): i64 ! {overflow} { match bs { Nil => acc, Cons(b, rest) => digits(acc * 100 + b.value.n, rest) } }
+
+@trigger!("on_added") => fn on_added::trigger
+pub fn on_added(event: Added(Val)): Unit ! {world_state_get(Adds), world_state_set(Adds), overflow} {
+  perform world_state_set(Adds { n: perform world_state_get(Adds { n: 0 }).n + count(event.entities) })
+}
+
+@trigger!("on_changed") => fn on_changed::trigger
+pub fn on_changed(event: Or(Updated(Val), Removed(Val))): Unit ! {world_state_get(Seen), world_state_set(Seen), overflow} {
+  let ub := match event.left { Some(u) => digits(0, u.before), None => -1 }
+  let rb := match event.right { Some(r) => digits(0, r.before), None => -1 }
+  let kinds := match event.left { Some(_) => 1, None => 0 } + match event.right { Some(_) => 2, None => 0 }
+  let fired := perform world_state_get(Seen { ub: 0, rb: 0, kinds: 0, fired: 0 }).fired
+  perform world_state_set(Seen { ub: ub, rb: rb, kinds: kinds, fired: fired + 1 })
+}
+
+fn act(step: i64, r: Ids): Unit ! {update(Val), remove(Val), despawn, System} {
+  if step == 0 && r.id.n == 1 {
+    perform update(r.entity, Val { n: 10 })
+    perform update(r.entity, Val { n: 20 })
+  } else if step == 1 && r.id.n == 2 {
+    perform update(r.entity, Val { n: 30 })
+  } else if step == 1 && r.id.n == 1 {
+    perform remove(<T: Val>, r.entity)
+  } else if step == 2 && r.id.n == 2 {
+    perform despawn(r.entity)
+  }
+}
+
+@system!("script") => fn script::system
+pub fn script(): Unit ! {^primary_only, query(Ids), world_state_get(Step), world_state_set(Step), update(Val), remove(Val), despawn, System} {
+  let step := perform world_state_get(Step { n: 0 }).n
+  each(perform query(<T: Ids>).iter(), (r: Ids) => act(step, r))
+  perform world_state_set(Step { n: step + 1 })
+}

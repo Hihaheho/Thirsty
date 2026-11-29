@@ -1,0 +1,264 @@
+import "storable.taut" { check_storable }
+import std::text_ops
+import api::entity_spec { ComponentType }
+import nir::model {
+  NCtor, NData, NField, NIndirect, NKindWord, NTy, NUnionDef,
+  n_ty_form, n_ty_parts, n_ty_word,
+}
+import nir::read { nir_read }
+import nir::syntax
+import std::base
+import std::list
+
+struct SchemaGraph {
+  datas: List(NData),
+  unions: List(NUnionDef),
+}
+
+pub struct ComponentSchema {
+  id: Text,
+  root: NData,
+  graph: SchemaGraph,
+}
+
+struct SchemaPair { previous: SchemaGraph, next: SchemaGraph }
+
+enum Seen {
+  ComparedData(Text, Text),
+  ComparedUnion(Nat, Nat),
+}
+
+fn data_by_name(datas: List(NData), name: Text): Option(NData) {
+  match datas {
+    Nil => None
+    Cons(data, rest) => if data.name == name { Some(data) } else { data_by_name(rest, name) }
+  }
+}
+
+fn shown_types(datas: List(NData), name: Text): List(NData) {
+  match datas {
+    Nil => Nil
+    Cons(data, rest) => {
+      let matches := shown_types(rest, name)
+      if data.shown == name { Cons(data, matches) } else { matches }
+    }
+  }
+}
+
+fn component_root(graph: SchemaGraph, component: ComponentType): Result(NData, Text) {
+  match data_by_name(graph.datas, component.type_name) {
+    Some(shape) => Ok(shape)
+    None => match shown_types(graph.datas, component.type_name) {
+      Cons(shape, Nil) => Ok(shape)
+      Nil => Err(concat("no compiled data definition for ", component.id))
+      _ => Err(concat("ambiguous compiled data definition for ", component.id))
+    }
+  }
+}
+
+fn union_by_id(unions: List(NUnionDef), id: Nat): Option(NUnionDef) {
+  match unions {
+    Nil => None
+    Cons(u, rest) => if Nat::eq(u.id, id) { Some(u) } else { union_by_id(rest, id) }
+  }
+}
+
+fn seen_data(seen: List(Seen), a: Text, b: Text): Bool {
+  match seen {
+    Nil => false
+    Cons(ComparedData(x, y), rest) => if a == x && b == y { true } else { seen_data(rest, a, b) }
+    Cons(_, rest) => seen_data(rest, a, b)
+  }
+}
+
+fn seen_union(seen: List(Seen), a: Nat, b: Nat): Bool {
+  match seen {
+    Nil => false
+    Cons(ComparedUnion(x, y), rest) => if Nat::eq(a, x) && Nat::eq(b, y) { true } else { seen_union(rest, a, b) }
+    Cons(_, rest) => seen_union(rest, a, b)
+  }
+}
+
+fn labels_equal(a: Option(Text), b: Option(Text)): Bool {
+  match #(a, b) {
+    #(None, None) => true
+    #(Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn storage_equal(a: NIndirect, b: NIndirect): Bool {
+  match #(a, b) {
+    #(NDirect, NDirect) => true
+    #(NShared, NShared) => true
+    #(NUnique, NUnique) => true
+    _ => false
+  }
+}
+
+fn kind_equal(a: NKindWord, b: NKindWord): Bool {
+  match #(a, b) {
+    #(NKCopy, NKCopy) => true
+    #(NKShared, NKShared) => true
+    #(NKAffine, NKAffine) => true
+    #(NKLinear, NKLinear) => true
+    _ => false
+  }
+}
+
+fn constructor_name(owner: Text, name: Text): Text ! {div} {
+  let prefix := concat(owner, "::")
+  if Text::starts_with(name, prefix) { Text::slice_or_empty(name, Text::len(prefix), Text::len(name)) } else { name }
+}
+
+fn declaration_name(data: NData): Text {
+  if data.shown == "" { data.name } else { data.shown }
+}
+
+fn parameter_position(names: List(Text), name: Text, index: Nat): Option(Nat) {
+  match names {
+    Nil => None
+    Cons(n, rest) => if n == name { Some(index) } else { parameter_position(rest, name, Succ(index)) }
+  }
+}
+
+fn parameters_equal(a: Text, b: Text, roots: NData × NData): Bool {
+  match #(parameter_position(roots.fst.generics, a, Zero), parameter_position(roots.snd.generics, b, Zero)) {
+    #(Some(x), Some(y)) => Nat::eq(x, y)
+    _ => false
+  }
+}
+
+// Compare definitions by walking only the types reachable from this component.
+// A union ordinal and a backend symbol name are local to one compiled image.
+mutual {
+  fn same_data(graph: SchemaPair, a: NData, b: NData, seen: List(Seen)): Bool ! {div} {
+    if seen_data(seen, a.name, b.name) {
+      true
+    } else {
+      Nat::eq(List::length(a.generics), List::length(b.generics)) &&
+      kind_equal(a.kind, b.kind) &&
+      a.is_struct == b.is_struct && a.is_clone == b.is_clone && a.is_copy == b.is_copy &&
+      a.is_linear == b.is_linear && a.is_view == b.is_view && a.is_host == b.is_host &&
+      same_constructors(graph, #(a, b), a.ctors, b.ctors, Cons(ComparedData(a.name, b.name), seen))
+    }
+  }
+
+  fn same_constructors(
+    graph: SchemaPair, roots: NData × NData, a: List(NCtor), b: List(NCtor), seen: List(Seen)
+  ): Bool ! {div} {
+    match #(a, b) {
+      #(Nil, Nil) => true
+      #(Cons(x, xs), Cons(y, ys)) =>
+        constructor_name(roots.fst.name, x.name) == constructor_name(roots.snd.name, y.name) &&
+        same_fields(graph, roots, x.fields, y.fields, seen) &&
+        same_constructors(graph, roots, xs, ys, seen)
+      _ => false
+    }
+  }
+
+  fn same_fields(
+    graph: SchemaPair, roots: NData × NData, a: List(NField), b: List(NField), seen: List(Seen)
+  ): Bool ! {div} {
+    match #(a, b) {
+      #(Nil, Nil) => true
+      #(Cons(x, xs), Cons(y, ys)) =>
+        labels_equal(x.name, y.name) && storage_equal(x.indirect, y.indirect) &&
+        same_type(graph, roots, x.ty, y.ty, seen) && same_fields(graph, roots, xs, ys, seen)
+      _ => false
+    }
+  }
+
+  fn same_types(
+    graph: SchemaPair, roots: NData × NData, a: List(NTy), b: List(NTy), seen: List(Seen)
+  ): Bool ! {div} {
+    match #(a, b) {
+      #(Nil, Nil) => true
+      #(Cons(x, xs), Cons(y, ys)) => same_type(graph, roots, x, y, seen) && same_types(graph, roots, xs, ys, seen)
+      _ => false
+    }
+  }
+
+  fn same_type(graph: SchemaPair, roots: NData × NData, a: NTy, b: NTy, seen: List(Seen)): Bool ! {div} {
+    match #(a, b) {
+      #(NData(x, xs), NData(y, ys)) => {
+        if same_types(graph, roots, xs, ys, seen) {
+          match #(data_by_name(graph.previous.datas, x), data_by_name(graph.next.datas, y)) {
+            #(Some(dx), Some(dy)) =>
+              (seen_data(seen, x, y) || declaration_name(dx) == declaration_name(dy)) &&
+              same_data(graph, dx, dy, seen)
+            _ => false
+          }
+        } else { false }
+      }
+      #(NUnion(x), NUnion(y)) => if seen_union(seen, x, y) {
+        true
+      } else {
+        match #(union_by_id(graph.previous.unions, x), union_by_id(graph.next.unions, y)) {
+          #(Some(dx), Some(dy)) =>
+            kind_equal(dx.kind, dy.kind) && same_types(graph, roots, dx.members, dy.members, Cons(ComparedUnion(x, y), seen))
+          _ => false
+        }
+      }
+      #(NParam(x), NParam(y)) => parameters_equal(x, y, roots)
+      _ => Nat::eq(n_ty_form(a), n_ty_form(b)) && n_ty_word(a) == n_ty_word(b) &&
+        same_types(graph, roots, n_ty_parts(a), n_ty_parts(b), seen)
+    }
+  }
+}
+
+fn update_schema(
+  schemas: List(ComponentSchema), next: ComponentSchema
+): Result(List(ComponentSchema), Text) ! {div} {
+  match schemas {
+    Nil => Ok([next])
+    Cons(old, rest) => if old.id == next.id {
+      let graph := SchemaPair { previous: old.graph, next: next.graph }
+      if same_data(graph, old.root, next.root, Nil) {
+        Ok(Cons(next, rest))
+      } else {
+        Err(concat("component schema changed and requires migration: ", next.id))
+      }
+    } else {
+      match update_schema(rest, next) {
+        Err(reason) => Err(reason)
+        Ok(new_rest) => Ok(Cons(old, new_rest))
+      }
+    }
+  }
+}
+
+fn include_components(
+  graph: SchemaGraph, components: List(ComponentType), schemas: List(ComponentSchema)
+): Result(List(ComponentSchema), Text) ! {div} {
+  match components {
+    Nil => Ok(schemas)
+    Cons(component, rest) => match component_root(graph, component) {
+      Err(reason) => Err(reason)
+      Ok(root) => {
+        let next := ComponentSchema { id: component.id, root: root, graph: graph }
+        match update_schema(schemas, next) {
+          Err(reason) => Err(reason)
+          Ok(updated) => include_components(graph, rest, updated)
+        }
+      }
+    }
+  }
+}
+
+// Keep the previous schema for disabled components: values may survive in the
+// world after the declaration has been removed.
+pub fn check_schemas(
+  source: Text, components: List(ComponentType), previous: List(ComponentSchema)
+): Result(List(ComponentSchema), Text) ! {div} {
+  match nir::parse(source) {
+    Err(d) => Err(d.message)
+    Ok(tree) => match nir_read(tree) {
+      Err(reason) => Err(reason)
+      Ok(pkg) => match check_storable(&pkg.datas, &pkg.ops, pkg.fns, components) {
+        Err(reason) => Err(reason)
+        Ok(_) => include_components(SchemaGraph { datas: pkg.datas, unions: pkg.unions }, components, previous)
+      }
+    }
+  }
+}

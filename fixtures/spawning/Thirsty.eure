@@ -1,0 +1,12 @@
+// Fixture for cases/spawning.taut: spawn and despawn from content
+// (declarations.md 「mutation」), the Spawned and Despawned triggers, and a
+// spawn in another world.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: spawning.systems::primary::Go
+
+@ content
+mods = ["spawning"]

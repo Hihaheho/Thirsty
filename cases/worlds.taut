@@ -1,0 +1,389 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Run from thirsty/ with read access to fixtures/ and permission to invoke
+// the compiler. fixtures/follow: main counts Ticks in phase Tick; Tock has
+// no node in main; the shadow world's trigger `follow` subscribes to
+// PhaseDone(main, Tock), counts Seen, commits, then counts After.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import std::base
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine, here_id, is_paused }
+import "../src/content.taut" { Availability, ReadDef, TriggerDef, build_error, check_trigger_phases, check_world_graph }
+import "../src/program.taut" { placement_of }
+import "../src/readers.taut" { Target, install_error }
+import api::worlds { PhaseSubscription, WorldRead }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "../src/project.taut" { parse_project }
+import "harness.taut" { dump_of, observing, parked_in, planned_ahead, started, step, stepped, synced, with_paused, worlds_text }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(root: Text): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read(Text::join("", [root, "/Thirsty.eure"]))))
+    result(started(project, result(compile_content_cached(root, project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn namespace(world: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match world {
+    Nil => perform scenario_failed(concat("missing namespace: ", name))
+    Cons(ns, rest) => if ns.name == name { ns } else { namespace(rest, name) }
+  }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `name` of WorldState `ty` in namespace `ns` of world `world`; -9 if unset.
+fn state_field(e: &Engine, world: Text, ns: Text, ty: Text, name: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := namespace(observe_world_of(e, world), ns)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, name)
+    Nil => -9
+  }
+}
+
+// The count of WorldState `ty` in namespace `ns` of world `world`; 0 if unset.
+fn count(e: &Engine, world: Text, ns: Text, ty: Text): i64 ! {scenario_failed, div, overflow} {
+  let n := state_field(e, world, ns, ty, "count")
+  if n == -9 { 0 } else { n }
+}
+
+// What a shadow reader saw of main's Clock, as #(tick, late).
+fn seen(e: &Engine, ty: Text): i64 × i64 ! {scenario_failed, div, overflow} {
+  #(state_field(e, "follow::shadow", "follow::shade", ty, "tick"), state_field(e, "follow::shadow", "follow::shade", ty, "late"))
+}
+
+fn worlds_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a second world follows main by PhaseDone, also of a phase with no node in main", () => {
+  handle {
+    let two := result(stepped(result(stepped(boot("fixtures/follow")))))
+    expect(here_id(&two) == "main", "advance ends with main in focus")
+    expect(count(&two, "main", "main::main", "Ticks") == 2, "main ticked twice")
+    expect(count(&two, "follow::shadow", "follow::shade", "Seen") == 2, "the trigger ran once per main tick, on the empty Tock")
+    expect(count(&two, "follow::shadow", "follow::shade", "After") == 2, "the part after the first commit ran at the shadow world's step")
+    expect(count(&two, "main", "main::main", "Seen") == 0, "the trigger wrote its own world, not main")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a paused world neither runs nor fires; resuming it continues", () => {
+  handle {
+    let one := result(stepped(boot("fixtures/follow")))
+    let paused := result(stepped(result(stepped(with_paused(one, "follow::shadow", true)))))
+    expect(count(&paused, "main", "main::main", "Ticks") == 3, "main kept ticking")
+    expect(count(&paused, "follow::shadow", "follow::shade", "Seen") == 1, "the paused world's trigger did not run")
+    let resumed := result(stepped(with_paused(paused, "follow::shadow", false)))
+    expect(count(&resumed, "follow::shadow", "follow::shade", "Seen") == 2, "it runs again once resumed")
+    expect(count(&resumed, "follow::shadow", "follow::shade", "After") == 2, "and its remainder too")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a failing trigger drops only its own transaction and is reported by name", () => {
+  handle {
+    let two := result(stepped(result(stepped(boot("fixtures/follow")))))
+    expect(count(&two, "main", "main::main", "Ticks") == 2, "main was not rolled back and went on")
+    expect(count(&two, "follow::shadow", "follow::shade", "Seen") == 2, "flaky's write of Seen was dropped")
+    expect(two.diagnostics == ["trigger follow.systems::flaky failed: overflow"], Text::join(" | ", two.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn phases_ok(e: &Engine, phase: Text): Result(Unit, Text) {
+  let ts := [TriggerDef { name: "t", subscription: PhaseSubscription { world: "main", phase: phase, while_paused: false } }]
+  handle { Ok(check_trigger_phases(&ts, &e.program.schedule.phases)) } with { build_error(m) => Err(m) }
+}
+
+fn worlds_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a subscription to a phase that can never fire is rejected", () => {
+  handle {
+    let e := boot("fixtures/follow")
+    expect(phases_ok(&e, "Tock") == Ok(#()), "a top-level phase is accepted")
+    expect(phases_ok(&e, "Never") == Err("trigger t subscribes to phase Never, which is not a phase of the top-level schedule; only those fire PhaseDone"), "an unknown phase is rejected")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_5(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a trigger holds main at the end of the phase until its first commit, and keeps that version after it", () => {
+  handle {
+    let two := result(stepped(result(stepped(boot("fixtures/follow")))))
+    // Main's Clock is (2, 1) while main is held at the end of Tock in tick 2
+    // and (2, 2) once main has finished the tick (`late` runs in Tack).
+    expect(seen(&two, "SeenClock") == #(2, 1), "before its commit, follow read main as it ended Tock: Tack had not run")
+    expect(seen(&two, "AfterClock") == #(2, 1), "after its commit, follow still read the version that fired it, though main had finished the tick")
+    expect(seen(&two, "LookA") == #(2, 2), "a shadow system reads main as it is when the shadow world's run starts")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a trigger that commits first does not hold main and still reads the version that fired it", () => {
+  handle {
+    let one := result(stepped(boot("fixtures/follow")))
+    expect(seen(&one, "EarlyClock") == #(1, 0), "early read main as it ended Tock")
+    expect(count(&one, "follow::shadow", "follow::shade", "EarlySeen") == 1,
+      "early ran at the shadow world's step, after follow's part before its commit (Seen 1), not when main ended Tock")
+    let two := result(stepped(one))
+    expect(seen(&two, "EarlyClock") == #(2, 1), "and again in the next tick")
+    expect(count(&two, "follow::shadow", "follow::shade", "EarlySeen") == 2, "after follow's second part before its commit")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_7(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::all systems of one schedule run of the reader see the same version", () => {
+  handle {
+    let three := result(stepped(result(stepped(result(stepped(boot("fixtures/follow")))))))
+    expect(seen(&three, "LookA") == #(3, 3), "look_a read main's latest committed version")
+    expect(seen(&three, "LookA") == seen(&three, "LookB"), "look_b read the same version")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn named_target(ns: Text): Target { OnNamed(ns) }
+fn primary_target(): Target { OnPrimary }
+
+fn placement_world(e: &Engine, xs: List(Target)): Result(Text, Text) {
+  handle { Ok(placement_of("x", &e.program.registered, xs).world) } with { install_error(m) => Err(m) }
+}
+
+fn worlds_test_8(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a placement names namespaces of one world; unplaced content is a candidate in every world", () => {
+  handle {
+    let e := boot("fixtures/follow")
+    expect(placement_world(&e, [named_target("follow::shade")]) == Ok("follow::shadow"), "placed in the shadow world")
+    expect(placement_world(&e, Nil) == Ok(""), "no placement names no world")
+    expect(placement_world(&e, [primary_target(), named_target("follow::shade")]) == Ok("follow::shadow"),
+      "Primary next to a named namespace is the primary of that namespace's world")
+    expect(placement_world(&e, [named_target("follow::shade"), named_target("follow::ahead_ns")]) ==
+      Err("placement of x names namespaces of two worlds; content runs in one world"), "a placement naming two worlds is rejected")
+    let two := result(stepped(result(stepped(e))))
+    expect(count(&two, "main", "main::main", "Ticks") == 2, "unplaced count (runs_with(Clock)) ran in main, which has the Clock")
+    expect(count(&two, "follow::shadow", "follow::shade", "Ticks") == 0, "and not in the empty shadow world")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+fn graph_ok(e: &Engine, ts: List(TriggerDef), rs: List(ReadDef), ps: List(Availability)): Result(Unit, Text) ! {div} {
+  handle { Ok(check_world_graph(&e.program.registered, &ts, &rs, &ps)) } with { build_error(m) => Err(m) }
+}
+
+fn worlds_test_9(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::worlds that would wait on each other are rejected, by subscription or by read", () => {
+  handle {
+    let e := boot("fixtures/follow")
+    let shadow_watches_main := TriggerDef { name: "w", subscription: PhaseSubscription { world: "main", phase: "Tock", while_paused: false } }
+    let in_shadow := Availability { name: "w", world: "follow::shadow", primary: false, targets: Nil }
+    expect(graph_ok(&e, [shadow_watches_main], Nil, [in_shadow]) == Ok(#()), "one way is accepted")
+    let main_watches_shadow := TriggerDef { name: "m", subscription: PhaseSubscription { world: "follow::shadow", phase: "Tock", while_paused: false } }
+    let cycle := Err("worlds would wait on each other; reads and subscriptions go one way: main -> follow::shadow -> main")
+    expect(graph_ok(&e, [shadow_watches_main, main_watches_shadow], Nil, [in_shadow]) == cycle, "a subscription back is rejected")
+    let main_reads_shadow := ReadDef { name: "r", read: WorldRead { world: "follow::shadow", name: "Shadow" } }
+    expect(graph_ok(&e, [shadow_watches_main], [main_reads_shadow], [in_shadow]) == cycle, "a read back is rejected")
+    let shadow_reads_main := ReadDef { name: "w", read: WorldRead { world: "main", name: "Main" } }
+    expect(graph_ok(&e, Nil, [main_reads_shadow, shadow_reads_main], [in_shadow]) == cycle, "two reads in opposite directions are rejected")
+    let main_reads_main := ReadDef { name: "r", read: WorldRead { world: "main", name: "Main" } }
+    expect(graph_ok(&e, Nil, [main_reads_main], Nil) != Ok(#()), "a world reading itself is rejected")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn naps(e: &Engine, world: Text, ns: Text): i64 × i64 ! {scenario_failed, div, overflow} {
+  #(state_field(e, world, ns, "Naps", "started"), state_field(e, world, ns, "Naps", "woke"))
+}
+
+fn worlds_test_10(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a world synced while a system waits carries the continuation; both copies resume on their own", () => {
+  handle {
+    // Tick 0: count makes Ticks 1, then nap keeps 1 in a local and waits two ticks.
+    let one := result(stepped(boot("fixtures/follow")))
+    expect(Nat::eq(parked_in(&one, "main"), Succ(Zero)), "nap is parked in main")
+    expect(Nat::eq(parked_in(&one, "follow::shadow"), Zero), "the shadow world has nothing parked")
+    let copied := result(synced(one, "follow::shadow", "main"))
+    expect(Nat::eq(parked_in(&copied, "follow::shadow"), Succ(Zero)), "the sync carried nap's continuation")
+    expect(Nat::eq(parked_in(&copied, "main"), Succ(Zero)), "main keeps its own")
+    expect(count(&copied, "follow::shadow", "follow::shade", "Ticks") == 1, "the shadow world took main's version")
+    let two := result(stepped(copied))
+    expect(naps(&two, "main", "main::main") == #(-9, -9) && naps(&two, "follow::shadow", "follow::shade") == #(-9, -9), "neither copy is due at tick 1")
+    let three := result(stepped(two))
+    expect(naps(&three, "main", "main::main") == #(1, 2), "main's copy woke at tick 2 with its local and main's Ticks")
+    expect(naps(&three, "follow::shadow", "follow::shade") == #(1, 2),
+      "the shadow copy woke at its own tick 2 with the same local; the sync brought the Clock, so count (^query(Clocks)) ran there at tick 1 and its Ticks went from 1 to 2")
+    expect(Nat::eq(parked_in(&three, "follow::shadow"), Zero), "the shadow copy finished")
+    expect(Nat::eq(parked_in(&three, "main"), Zero), "main's copy finished; nap is scheduled again next tick")
+    expect(match synced(three, "main", "main") { Err(m) => m == "a world cannot sync from itself", Ok(_) => false }, "a world does not sync from itself")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_11(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::content syncs its world from another with sync_world, applied when its world's step ends", () => {
+  handle {
+    let one := result(stepped(boot("fixtures/follow")))
+    expect(count(&one, "follow::ahead", "follow::ahead_ns", "Ticks") == 1, "the ahead world took main's version of this step")
+    expect(Nat::eq(parked_in(&one, "follow::ahead"), Succ(Zero)), "and main's parked nap")
+    let two := result(stepped(one))
+    expect(count(&two, "follow::ahead", "follow::ahead_ns", "Ticks") == 2, "each step takes main again; the earlier copy is dropped")
+    expect(Nat::eq(parked_in(&two, "follow::ahead"), Succ(Zero)), "one continuation, not one per sync")
+    expect(not(List::any((d: &Text) => Text::starts_with(d, "sync failed"), &two.diagnostics)), Text::join(" | ", two.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn heard(e: &Engine, name: Text): i64 ! {scenario_failed, div, overflow} { state_field(e, "main", "main::main", "Heard", name) }
+
+fn worlds_test_12(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::a value sent to a world arrives at its next tick boundary and is read for that step only, in send order", () => {
+  handle {
+    // Advance 1: main steps first and hears nothing; then the shadow world
+    // reads main's Clock (1) and sends two Echoes.
+    let one := result(stepped(boot("fixtures/follow")))
+    expect(heard(&one, "count") == 0, "nothing had been sent when main stepped")
+    // Advance 2: they were applied when main's step started; the shadow
+    // world sends again after main's step, for the next one.
+    let two := result(stepped(one))
+    expect(heard(&two, "count") == 2 && heard(&two, "tick") == 1, "main read both Echoes the shadow world sent in the step before")
+    expect(heard(&two, "order") == 12, "in send order")
+    // Pausing the sender: nothing arrives for main's next step.
+    let quiet := result(stepped(with_paused(two, "follow::shadow", true)))
+    expect(heard(&quiet, "count") == 2 && heard(&quiet, "tick") == 2, "main read what was sent before the pause")
+    let four := result(stepped(quiet))
+    expect(heard(&four, "count") == 0, "an arrival is read for one step only")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_13(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::content pauses its own world with pause_world, when its step ends", () => {
+  handle {
+    let e := boot("fixtures/follow")
+    let five := result(stepped(result(stepped(result(stepped(result(stepped(result(stepped(e))))))))))
+    // echo pauses the shadow world in the step that reads main's Clock at 5.
+    expect(is_paused(&five, "follow::shadow"), "the shadow world paused itself")
+    let seen := count(&five, "follow::shadow", "follow::shade", "Seen")
+    let six := result(stepped(five))
+    expect(count(&six, "follow::shadow", "follow::shade", "Seen") == seen, "a paused world's trigger does not run")
+    expect(heard(&six, "count") == 2 && heard(&six, "tick") == 5, "what it sent before pausing still arrives")
+    let resumed := result(stepped(with_paused(six, "follow::shadow", false)))
+    expect(count(&resumed, "follow::shadow", "follow::shade", "Seen") == seen + 1, "resumed from outside, it runs again")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn stepped_times(e: &mut Engine, left: i64): Unit ! {scenario_failed, div, overflow} {
+  if left <= 0 { #() } else { result(step(&mut e)); stepped_times(&mut e, left - 1) }
+}
+
+fn worlds_test_14(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::an engine that is not observing builds no text of what world_inbox read, and its worlds are the same", () => {
+  handle {
+    // fixtures/sleeper: `listen` reads a Ping with world_inbox from its second step on.
+    var shown := boot("fixtures/sleeper")
+    var quiet := boot("fixtures/sleeper")
+    observing(&mut quiet, false)
+    stepped_times(&mut shown, 4)
+    stepped_times(&mut quiet, 4)
+    let with_reads := result(dump_of(&shown))
+    let worlds := result(worlds_text(&shown))
+    expect(Text::ends_with(with_reads, " world_inbox world=sleeper::nap slot=0 tick=2\n  Ping::Mk(n=1)\n") || Text::ends_with(with_reads, " world_inbox world=sleeper::nap slot=0 tick=1\n  Ping::Mk(n=1)\n"), "an observing engine shows what world_inbox read, one row per line")
+    expect(Text::len(with_reads) > Text::len(worlds), "the dump of an observing engine ends with what was read")
+    expect(result(dump_of(&quiet)) == worlds, "not observing: the dump is the worlds alone, and they are the same worlds")
+    // Turned on again, the next step is shown as in an engine that always observed.
+    observing(&mut quiet, true)
+    stepped_times(&mut shown, 1)
+    stepped_times(&mut quiet, 1)
+    expect(result(dump_of(&quiet)) == result(dump_of(&shown)), "observing again: the same dump")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+fn worlds_test_15(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("worlds.taut::the plans made ahead are those the first steps of the worlds use, and the worlds run the same", () => {
+  handle {
+    var ahead := boot("fixtures/follow")
+    var plain := boot("fixtures/follow")
+    let before := result(dump_of(&ahead))
+    expect(List::length(ahead.planned.plans) == Zero, "a new engine has planned nothing")
+    planned_ahead(&mut ahead)
+    let made := List::length(ahead.planned.plans)
+    expect(made != Zero, "planning ahead keeps plans")
+    expect(here_id(&ahead) == "main", "planning ahead leaves main in focus")
+    expect(result(dump_of(&ahead)) == before, "planning ahead changes nothing of the worlds")
+    stepped_times(&mut ahead, 1)
+    expect(List::length(ahead.planned.plans) == made, "the first step found its plans already made")
+    stepped_times(&mut ahead, 2)
+    stepped_times(&mut plain, 3)
+    // Later ticks with other systems awake still plan in their step; both
+    // engines end with the same plans.
+    expect(List::length(ahead.planned.plans) == List::length(plain.planned.plans), "an engine that did not plan ahead made the same plans in its steps")
+    expect(result(dump_of(&ahead)) == result(dump_of(&plain)), "the worlds are the same with and without planning ahead")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn worlds_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  worlds_test_1()
+  worlds_test_2()
+  worlds_test_3()
+  worlds_test_4()
+  worlds_test_5()
+  worlds_test_6()
+  worlds_test_7()
+  worlds_test_8()
+  worlds_test_9()
+  worlds_test_10()
+  worlds_test_11()
+  worlds_test_12()
+  worlds_test_13()
+  worlds_test_14()
+  worlds_test_15()
+}

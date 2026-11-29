@@ -1,0 +1,9 @@
+// One phase, Show: `show`. The side world's triggers run when main ends it.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("spoiling.systems::primary::Show")],
+    systems: [SystemPlacement { phase: phase("spoiling.systems::primary::Show"), body: system("spoiling.systems::show") }],
+  }
+}

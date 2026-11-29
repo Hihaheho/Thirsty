@@ -1,0 +1,135 @@
+import std::base
+import "../src/pages.taut" { Heap, heap }
+import "../src/pool.taut" { Pool, store_pool }
+import "../src/host.taut" { Entry, Host, Ticket, host_new, install_generation, release_ticket }
+import "drive.taut" { Stop, Val, drive_registered, drive_resume, park_in, wake_ticket }
+import "../src/parked.taut" { ParkedSet, Parked, parked_empty, entries, park_after, take_due, drop_namespace, branch_namespace, sync_parked, switch_primary }
+
+fn source(): Text {
+  "op 0 wait(i64): i64 resume 1\nfn sys@0(n#0: i64): i64 S = { let x#1 := perform wait(1i64) resume 1: i64; add<i64>(x#1, n#0) }"
+}
+fn installed(): Result(Host, Text) ! {div, overflow} {
+  var host := host_new()
+  match install_generation(&mut host, source(), [Entry { registration: "sys", function: 0 }]) {
+    Err(e) => Err(e)
+    Ok(_) => Ok(host)
+  }
+}
+fn stopped(h: &mut Heap, p: &mut Pool, host: &mut Host, n: i64): Result(Ticket, Text) ! {div, overflow, divzero} {
+  match drive_registered(&mut h, &mut p, &mut host, "sys", [VInt(n)], 8) {
+    Waiting(1, t) => Ok(t)
+    _ => Err("system did not wait")
+  }
+}
+fn entry(system: Text, ns: u64, due: i64, primary: Bool, t: Ticket): Parked {
+  Parked { system: system, namespace: ns, due: due, primary: primary, ticket: t }
+}
+fn wake(h: &mut Heap, p: &mut Pool, host: &mut Host, xs: List(Parked), want: i64): Bool ! {div, overflow, divzero} {
+  match xs {
+    Cons(e, Nil) => {
+      let result := wake_ticket(&mut h, &mut p, &mut host, e.ticket)
+      let freed := release_ticket(&mut h, &mut p, &mut host, e.ticket)
+      freed && match result { Finished(VInt(n)) => n == want, _ => false }
+    }
+    _ => false
+  }
+}
+
+perform test("branch copies a one-shot fiber, both copies wake at their tick", () => {
+  let ok := handle {
+    var h := heap(true)
+    var pool := store_pool()
+    var waits := parked_empty()
+    match installed() {
+      Err(_) => false
+      Ok(initial) => {
+        var host := initial
+        match stopped(&mut h, &mut pool, &mut host, 5) {
+          Err(_) => false
+          Ok(ticket) => {
+            let event := entry("a::sys", 0, 3, true, ticket)
+            let wrong := park_in(&mut h, &mut pool, &mut host, &mut waits, event, VUnit)
+            let a := park_in(&mut h, &mut pool, &mut host, &mut waits, event, VInt(10))
+            let b := branch_namespace(&mut h, &mut pool, &mut host, &mut waits, 0, 1)
+            let early := take_due(&mut waits, Some(1), 2)
+            let branches := take_due(&mut waits, Some(1), 3)
+            let primary := take_due(&mut waits, Some(0), 3)
+            let branched := match branches {
+              Cons(p, Nil) => {
+                let v := drive_resume(&mut h, &mut pool, &mut host, p.ticket, VInt(20))
+                let freed := release_ticket(&mut h, &mut pool, &mut host, p.ticket)
+                freed && match v { Finished(VInt(25)) => true, _ => false }
+              }
+              _ => false
+            }
+            match #(wrong, a, b, early, entries(&waits)) {
+              #(Err("wake value: expected i64, got Unit"), Ok(_), Ok(_), Nil, Nil) => branched && wake(&mut h, &mut pool, &mut host, primary, 15)
+              _ => false
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "i64 wait rejects a Unit wake and copied one-shots are independent")
+})
+
+perform test("world sync replaces the target's earlier waits and preserves source ownership", () => {
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var source_set := parked_empty()
+    var target := parked_empty()
+    match installed() { Err(_) => false, Ok(initial) => {
+      var host := initial
+      let a := stopped(&mut h, &mut p, &mut host, 1)
+      let b := stopped(&mut h, &mut p, &mut host, 100)
+      match #(a, b) {
+        #(Ok(one), Ok(other)) => {
+          let bound_a := park_in(&mut h, &mut p, &mut host, &mut source_set, entry("source", 0, 4, true, one), VInt(1))
+          let bound_b := park_in(&mut h, &mut p, &mut host, &mut target, entry("old", 0, 9, true, other), VInt(1))
+          let synced := sync_parked(&mut h, &mut p, &mut host, &source_set, &mut target)
+          let released := drive_resume(&mut h, &mut p, &mut host, other, VInt(4))
+          match #(bound_a, bound_b, synced, released) {
+            #(Ok(_), Ok(_), Ok(_), Failed("released fiber")) => wake(&mut h, &mut p, &mut host, take_due(&mut source_set, Some(0), 4), 2) &&
+              wake(&mut h, &mut p, &mut host, take_due(&mut target, Some(0), 4), 2)
+            _ => false
+          }
+        }
+        _ => false
+      }
+    } }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "both copies wake independently and the replaced ticket is dead")
+})
+
+perform test("primary changes move only primary waits and singleton collisions are atomic", () => {
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var waits := parked_empty()
+    match installed() { Err(_) => false, Ok(initial) => {
+      var host := initial
+      match stopped(&mut h, &mut p, &mut host, 2) {
+        Err(_) => false
+        Ok(k) => {
+          let a := park_in(&mut h, &mut p, &mut host, &mut waits, entry("follow", 0, 3, true, k), VInt(1))
+          let b := park_in(&mut h, &mut p, &mut host, &mut waits, entry("fixed", 0, 3, false, k), VInt(2))
+          let duplicate := park_in(&mut h, &mut p, &mut host, &mut waits, entry("follow", 0, 5, true, k), VInt(9))
+          let clash := park_in(&mut h, &mut p, &mut host, &mut waits, entry("follow", 2, 3, true, k), VInt(3))
+          let refused := switch_primary(&mut waits, 0, 2)
+          drop_namespace(&mut h, &mut p, &mut host, &mut waits, 2)
+          let moved := switch_primary(&mut waits, 0, 2)
+          let old := take_due(&mut waits, Some(0), 3)
+          let followed := take_due(&mut waits, Some(2), 3)
+          match #(a, b, duplicate, clash, refused, moved) {
+            #(Ok(_), Ok(_), Err("already waiting: follow"), Ok(_), Err("already waiting: follow"), Ok(_)) =>
+              wake(&mut h, &mut p, &mut host, old, 4) && wake(&mut h, &mut p, &mut host, followed, 3)
+            _ => false
+          }
+        }
+      }
+    } }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "fixed stays, primary moves and deletion frees only its namespace")
+})

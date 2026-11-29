@@ -1,0 +1,260 @@
+import std::base
+import std::list
+import std::map
+import std::text_ops
+import api::text { split_text }
+
+// The engine's profile (docs/users-guide/running.md 「profile」, jit.md 「計測」).
+//
+// Off, it is one `Bool` the engine looks at; nothing is timed or kept. On,
+// the engine says at every boundary what it is doing now — whose code
+// (`owner`: a registered system, trigger or action name, or `engine`) and
+// in which part (`bucket`: `vm`, `host query`, `judge`, `commit`,
+// `schedule`, …) — and the time since the previous boundary goes to the
+// previous pair. The parts therefore never overlap and add up to the tick.
+// Phases are timed apart, as spans that contain everything run in them.
+//
+// The instruction counts come from the interpreter (`repr::host` `run_ops`);
+// an entry is a function's start (a registration) or the position a perform
+// resumes at, and the instructions from it to the next stop are its.
+
+// The current time in nanoseconds. `advance` answers 0 (the profile is off
+// there and never asks); `advance_profiled` answers with the monotonic clock.
+pub(open) effect prof_clock(): i64
+
+// `a`, `b`, `c`: the parts of the key (owner and bucket; owner and entry;
+// world, namespace and phase).
+pub(open) struct Acc { a: Text, b: Text, c: Text, ns: i64, count: i64, rows: i64, ops: i64 }
+
+pub(open) struct Prof {
+  on: Bool,
+  owner: Text,
+  bucket: Text,
+  since: i64,
+  // The entry the next VM stop is attributed to.
+  entry: Text,
+  parts: Ordmap(Text, Acc),
+  entries: Ordmap(Text, Acc),
+  spans: Ordmap(Text, Acc),
+}
+
+pub fn prof_new(on: Bool): Prof {
+  Prof { on: on, owner: "engine", bucket: "other", since: 0, entry: "", parts: Ordmap::empty(), entries: Ordmap::empty(), spans: Ordmap::empty() }
+}
+
+// An empty profile that is on and times from `now`.
+pub fn prof_from(now: i64): Prof {
+  Prof { on: true, owner: "engine", bucket: "other", since: now, entry: "", parts: Ordmap::empty(), entries: Ordmap::empty(), spans: Ordmap::empty() }
+}
+
+fn plus(a: i64, b: i64): i64 { handle { a + b } with { overflow() => a } }
+fn minus(a: i64, b: i64): i64 { handle { a - b } with { overflow() => 0 } }
+
+fn key3(a: Text, b: Text, c: Text): Text ! {div} { Text::join("\t", [a, b, c]) }
+
+fn acc_add(m: Ordmap(Text, Acc), a: Text, b: Text, c: Text, ns: i64, count: i64, rows: i64, ops: i64): Ordmap(Text, Acc) ! {div} {
+  let key := key3(a, b, c)
+  let old := match Ordmap::get(m, key, Ordmap::compare_text) { Some(x) => x, None => Acc { a: a, b: b, c: c, ns: 0, count: 0, rows: 0, ops: 0 } }
+  Ordmap::insert(m, key, Acc { a: a, b: b, c: c, ns: plus(old.ns, ns), count: plus(old.count, count), rows: plus(old.rows, rows), ops: plus(old.ops, ops) }, Ordmap::compare_text)
+}
+
+fn moved(p: Prof, owner: Text, bucket: Text, now: i64, stays: i64): Prof ! {div} {
+  Prof { on: true, owner: owner, bucket: bucket, since: now, entry: p.entry,
+    parts: acc_add(p.parts, p.owner, p.bucket, "", minus(now, p.since), stays, 0, 0), entries: p.entries, spans: p.spans }
+}
+
+// From now on the time goes to (`owner`, `bucket`); the time since the
+// previous boundary goes to the previous pair, which counts one more stay.
+pub fn prof_switch(p: Prof, owner: Text, bucket: Text): Prof ! {prof_clock, div} {
+  if not(p.on) { p } else { moved(p, owner, bucket, perform prof_clock(), 1) }
+}
+
+// The same, without counting a stay of the previous pair (going back to a
+// part that was interrupted, such as a judgement after an inherit trigger).
+pub fn prof_back(p: Prof, owner: Text, bucket: Text): Prof ! {prof_clock, div} {
+  if not(p.on) { p } else { moved(p, owner, bucket, perform prof_clock(), 0) }
+}
+
+// The VM runs `owner` from `entry` until its next stop.
+pub fn prof_vm(p: Prof, owner: Text, entry: Text): Prof ! {prof_clock, div} {
+  if not(p.on) { p } else {
+    let q := moved(p, owner, "vm", perform prof_clock(), 1)
+    Prof { on: true, owner: q.owner, bucket: q.bucket, since: q.since, entry: entry, parts: q.parts, entries: q.entries, spans: q.spans }
+  }
+}
+
+// The VM stopped after `ops` instructions from the pending entry of `owner`.
+pub fn prof_ops(p: Prof, owner: Text, ops: i64): Prof ! {div} {
+  if not(p.on) { p } else {
+    Prof { on: true, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+      parts: acc_add(p.parts, owner, "vm", "", 0, 0, 0, ops), entries: acc_add(p.entries, owner, p.entry, "", 0, 1, 0, ops), spans: p.spans }
+  }
+}
+
+// `rows` rows handed over by the current part.
+pub fn prof_rows(p: Prof, rows: i64): Prof ! {div} {
+  if not(p.on) { p } else {
+    Prof { on: true, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+      parts: acc_add(p.parts, p.owner, p.bucket, "", 0, 0, rows, 0), entries: p.entries, spans: p.spans }
+  }
+}
+
+// One run of `owner` started.
+pub fn prof_run(p: Prof, owner: Text): Prof ! {div} {
+  if not(p.on) { p } else {
+    Prof { on: true, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+      parts: acc_add(p.parts, owner, " runs", "", 0, 1, 0, 0), entries: p.entries, spans: p.spans }
+  }
+}
+
+pub fn prof_now(p: &Prof): i64 ! {prof_clock} { if p.on { perform prof_clock() } else { 0 } }
+
+// Phase `phase` of namespace `ns_name` of `world` ran from `start` until now.
+pub fn prof_span(p: Prof, world: Text, ns_name: Text, phase: Text, start: i64): Prof ! {prof_clock, div} {
+  if not(p.on) { p } else {
+    let now := perform prof_clock()
+    Prof { on: true, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+      parts: p.parts, entries: p.entries, spans: acc_add(p.spans, world, ns_name, phase, minus(now, start), 1, 0, 0) }
+  }
+}
+
+// The kind of a host operation, for the bucket of its bridge time:
+// `thirsty::rows_iter` → `query`, `insert@Candidate` → `insert`.
+pub fn op_kind(name: Text): Text ! {div} {
+  handle {
+    let leaf := match List::last(split_text(name, "::")) { Some(l) => l, None => name }
+    let base := match split_text(leaf, "@") { Cons(h, _) => h, Nil => leaf }
+    if base == "rows_iter" || base == "world_rows_iter" { "query" } else { base }
+  } with { overflow() => name }
+}
+
+// ---- totals and the report
+
+fn merge_map(into: Ordmap(Text, Acc), xs: List(Text × Acc)): Ordmap(Text, Acc) ! {div} {
+  match xs { Nil => into, Cons(kv, rest) => merge_map(acc_add(into, kv.snd.a, kv.snd.b, kv.snd.c, kv.snd.ns, kv.snd.count, kv.snd.rows, kv.snd.ops), rest) }
+}
+
+// `total` with the counts of `tick` added.
+pub fn prof_merge(total: Prof, tick: &Prof): Prof ! {div} {
+  Prof { on: total.on, owner: total.owner, bucket: total.bucket, since: total.since, entry: total.entry,
+    parts: merge_map(total.parts, Ordmap::entries(tick.parts)), entries: merge_map(total.entries, Ordmap::entries(tick.entries)),
+    spans: merge_map(total.spans, Ordmap::entries(tick.spans)) }
+}
+
+// The same profile with nothing counted, still timing the current part.
+pub fn prof_cleared(p: Prof): Prof {
+  Prof { on: p.on, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry, parts: Ordmap::empty(), entries: Ordmap::empty(), spans: Ordmap::empty() }
+}
+
+// "12.3" for 12 345 678 ns.
+pub fn ms(ns: i64): Text ! {div} {
+  handle {
+    let tenths := div(ns, 100000)
+    Text::join("", [Text::of_i64(div(tenths, 10)), ".", Text::of_i64(mod(tenths, 10))])
+  } with { overflow() => "?", divzero() => "?" }
+}
+
+fn pad_left(t: Text, width: u64): Text ! {div} {
+  if Text::len(t) >= width { t } else { pad_left(concat(" ", t), width) }
+}
+fn pad_right(t: Text, width: u64): Text ! {div} {
+  if Text::len(t) >= width { t } else { pad_right(concat(t, " "), width) }
+}
+
+fn values(xs: List(Text × Acc)): List(Acc) {
+  match xs { Nil => Nil, Cons(kv, rest) => Cons(kv.snd, values(rest)) }
+}
+
+fn sum_ns(xs: List(Acc), n: i64): i64 { match xs { Nil => n, Cons(x, rest) => sum_ns(rest, plus(n, x.ns)) } }
+fn sum_ops(xs: List(Acc), n: i64): i64 { match xs { Nil => n, Cons(x, rest) => sum_ops(rest, plus(n, x.ops)) } }
+fn vm_ns(xs: List(Acc), n: i64): i64 { match xs { Nil => n, Cons(x, rest) => vm_ns(rest, if x.b == "vm" { plus(n, x.ns) } else { n }) } }
+fn runs_of(xs: List(Acc), n: i64): i64 { match xs { Nil => n, Cons(x, rest) => runs_of(rest, if x.b == " runs" { plus(n, x.count) } else { n }) } }
+
+// The rows of the first owner of `xs` and the rest (`xs` is in key order, so
+// an owner's rows are together).
+fn owner_rows(xs: List(Acc), owner: Text): List(Acc) × List(Acc) {
+  match xs {
+    Nil => #(Nil, Nil)
+    Cons(x, rest) => if x.a == owner {
+      let more := owner_rows(rest, owner)
+      #(Cons(x, more.fst), more.snd)
+    } else { #(Nil, xs) }
+  }
+}
+
+fn part_lines(xs: List(Acc)): Text ! {div} {
+  match xs {
+    Nil => ""
+    Cons(x, rest) => if x.b == " runs" { part_lines(rest) } else {
+      let extra := if x.b == "vm" { concat("  ops ", Text::of_i64(x.ops)) } else if x.rows > 0 { concat("  rows ", Text::of_i64(x.rows)) } else { "" }
+      Text::join("", ["      ", pad_right(x.b, 24), pad_left(ms(x.ns), 10), " ms  n ", Text::of_i64(x.count), extra, "\n", part_lines(rest)])
+    }
+  }
+}
+
+fn owner_blocks(xs: List(Acc)): Text ! {div} {
+  match xs {
+    Nil => ""
+    Cons(x, _) => {
+      let split := owner_rows(xs, x.a)
+      let mine := split.fst
+      Text::join("", [
+        "    ", pad_right(x.a, 46), pad_left(ms(sum_ns(mine, 0)), 10), " ms  runs ", Text::of_i64(runs_of(mine, 0)), "  ops ", Text::of_i64(sum_ops(mine, 0)), "\n",
+        part_lines(mine), owner_blocks(split.snd),
+      ])
+    }
+  }
+}
+
+fn take_n(xs: List(Acc), n: Nat): List(Acc) {
+  match n { Zero => Nil, Succ(m) => match xs { Nil => Nil, Cons(h, t) => Cons(h, take_n(t, m)) } }
+}
+// Inserts into a list sorted by instructions, most first (ties keep key
+// order); keeps `n`.
+fn top_insert(xs: List(Acc), x: Acc, n: Nat): List(Acc) {
+  match n {
+    Zero => Nil
+    Succ(m) => match xs {
+      Nil => [x]
+      Cons(h, t) => if x.ops > h.ops { Cons(x, take_n(xs, m)) } else { Cons(h, top_insert(t, x, m)) }
+    }
+  }
+}
+fn tops(xs: List(Acc), acc: List(Acc), n: Nat): List(Acc) {
+  match xs { Nil => acc, Cons(x, rest) => tops(rest, top_insert(acc, x, n), n) }
+}
+fn nat_of(n: i64): Nat ! {div} { if n <= 0 { Zero } else { Succ(nat_of(minus(n, 1))) } }
+
+fn entry_lines(xs: List(Acc)): Text ! {div} {
+  match xs {
+    Nil => ""
+    Cons(x, rest) => Text::join("", ["    ", pad_left(Text::of_i64(x.ops), 12), pad_left(Text::of_i64(x.count), 9), "  ", x.a, "  ", x.b, "\n", entry_lines(rest)])
+  }
+}
+
+fn span_lines(xs: List(Acc)): Text ! {div} {
+  match xs {
+    Nil => ""
+    Cons(x, rest) => Text::join("", ["    ", pad_right(Text::join(" ", [x.a, x.b, x.c]), 70), pad_left(ms(x.ns), 10), " ms\n", span_lines(rest)])
+  }
+}
+
+// The report of `p` under the heading `title`: the phases, then every owner
+// with its parts (`engine` is the engine's own work outside runs), then the
+// `top` entries by instructions. Sorted by key (the entries by their
+// instruction counts), so the order does not depend on the times.
+pub fn prof_report(p: &Prof, title: Text, top: i64): Text ! {div} {
+  let parts := values(Ordmap::entries(p.parts))
+  let total := sum_ns(parts, 0)
+  let vm := vm_ns(parts, 0)
+  let share := handle { Text::of_i64(div(vm * 100, if total > 0 { total } else { 1 })) } with { overflow() => "?", divzero() => "?" }
+  Text::join("", [
+    "profile ", title, ": ", ms(total), " ms, interpreter ", ms(vm), " ms (", share, " %), ", Text::of_i64(sum_ops(parts, 0)), " instructions\n",
+    "  phases (inclusive: world namespace phase)\n",
+    span_lines(values(Ordmap::entries(p.spans))),
+    "  owners (exclusive)\n",
+    owner_blocks(parts),
+    "  entries (instructions, entries, owner, entry)\n",
+    entry_lines(tops(values(Ordmap::entries(p.entries)), Nil, nat_of(top))),
+  ])
+}

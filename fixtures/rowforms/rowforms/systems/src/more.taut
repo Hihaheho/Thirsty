@@ -1,0 +1,34 @@
+// The record of src/records.taut's Vitals rows written again, its fields in
+// another order: one record type, one query. And two records with the same
+// field name `v` and different component types: two queries.
+import std::base
+import std::list
+import macros::system { system }
+import api::world { Entity, query, world_state_set, System }
+import "rowforms.taut" { Spot, Name, Heat }
+
+pub(open) struct Again { vitals: i64 }
+pub(open) struct SpotV { sum: i64 }
+pub(open) struct HeatV { sum: i64 }
+
+fn vitals(xs: List({ name: Option(&Name), spot: &Spot, entity: Entity })): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 } + vitals(rest) }
+}
+
+@system!("again") => fn again::system
+pub fn again(): Unit ! {query({ name: Option(&Name), spot: &Spot, entity: Entity }), world_state_set(Again), overflow} {
+  perform world_state_set(Again { vitals: vitals(perform query(<T: { name: Option(&Name), spot: &Spot, entity: Entity }>).iter()) })
+}
+
+fn spots_v(xs: List({ v: &Spot })): i64 ! {overflow} { match xs { Nil => 0, Cons(r, rest) => r.v.x + spots_v(rest) } }
+fn heats_v(xs: List({ v: &Heat })): i64 ! {overflow} { match xs { Nil => 0, Cons(r, rest) => r.v.h + heats_v(rest) } }
+
+@system!("spot_v") => fn spot_v::system
+pub fn spot_v(): Unit ! {query({ v: &Spot }), world_state_set(SpotV), overflow} {
+  perform world_state_set(SpotV { sum: spots_v(perform query(<T: { v: &Spot }>).iter()) })
+}
+
+@system!("heat_v") => fn heat_v::system
+pub fn heat_v(): Unit ! {query({ v: &Heat }), world_state_set(HeatV), overflow} {
+  perform world_state_set(HeatV { sum: heats_v(perform query(<T: { v: &Heat }>).iter()) })
+}

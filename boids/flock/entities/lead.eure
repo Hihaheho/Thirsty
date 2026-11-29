@@ -1,0 +1,15 @@
+$variant: entity
+id: flock::lead
+$world.update: keep_dirty
+
+inherits[]: flock::boid
+
+components {
+  @ "flock::position"
+  x = 0
+  y = 0
+
+  @ "flock::velocity"
+  x = 20
+  y = 0
+}

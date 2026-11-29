@@ -1,0 +1,156 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Reload (src/engine.taut `reload_engine`) against the reference files of
+// tests/references/reload/, step by step, through the scenarios of
+// cases/reload_games.taut: the candidates the reference says are installed
+// or refused (a refusal with the same reason), with the dump text and the
+// diagnostics of the reference after every reload and every tick, and the
+// engine's heap passes its check each time: the store's audit with the parked
+// fibers' references, and the run area given back whole.
+//
+// The references hold what the engine on `Cell` values gave
+// (cases/references.taut). Run from thirsty/, with read access to the games
+// and permission to invoke the compiler.
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/project.taut" { Project, parse_project, with_packages }
+import "../src/engine.taut" { Engine }
+import "harness.taut" { dump_of, heap_check, io, reload, started, step }
+import "reload_games.taut" { Scenario, Stage, candidate, reference_path, scenarios }
+import "references.taut" { Reference, part, read_reference }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn lines_from(a: List(Text), b: List(Text), n: i64): Option(Text) ! {div, overflow} {
+  match #(a, b) {
+    #(Nil, Nil) => None
+    #(Cons(x, xs), Cons(y, ys)) => if x == y { lines_from(xs, ys, n + 1) } else { Some(Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine `", y, "`"])) }
+    #(Cons(x, _), Nil) => Some(Text::join("", ["line ", Text::of_i64(n), ": reference `", x, "` engine has no such line"]))
+    #(Nil, Cons(y, _)) => Some(Text::join("", ["line ", Text::of_i64(n), ": reference has no such line, engine `", y, "`"]))
+  }
+}
+fn same(what: Text, name: Text, n: i64, wanted: Text, got: Text): Unit ! {scenario_failed, div, overflow} {
+  if wanted == got { #() } else {
+    let d := match lines_from(Text::split_on(wanted, 10), Text::split_on(got, 10), 1) { Some(d) => d, None => "their line breaks only" }
+    perform scenario_failed(Text::join("", [name, " step ", Text::of_i64(n), ": ", what, " differs at ", d]))
+  }
+}
+
+fn expected(r: &Reference, n: i64, what: Text): Option(Text) ! {div} { part(r, n, what) }
+fn written(r: &Reference, name: Text, n: i64, what: Text): Text ! {scenario_failed, div} {
+  match expected(r, n, what) {
+    Some(t) => t
+    None => perform scenario_failed(Text::join("", [name, " step ", Text::of_i64(n), ": ", r.path, " has no `", what, "` of this step"]))
+  }
+}
+
+// The dump, the diagnostics and the heap of the engine after step `n`.
+fn alike(r: &Reference, name: Text, n: i64, next: &Engine): Unit ! {fs_read, scenario_failed, div, overflow} {
+  same("the dump", name, n, written(r, name, n, "dump"), result(dump_of(&next)))
+  same("the diagnostics", name, n, written(r, name, n, "diagnostics"), Text::join("\n", next.diagnostics))
+  match heap_check(&next) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [name, " step ", Text::of_i64(n), ": ", m])) }
+}
+
+// `n`: the number of the next step. `installed`, `refused`: the reloads so far.
+struct At { n: i64, stopped: Bool, project: Project, compiled: Compiled, installed: i64, refused: i64 }
+
+fn stepped(r: &Reference, name: Text, next: &mut Engine, at: At, left: i64): At ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+  if left <= 0 || at.stopped { at } else {
+    let ran := step(&mut next)
+    match ran { Ok(_) => io(&mut next), Err(_) => #() }
+    match expected(r, at.n, "stopped") {
+      Some(reason) => match ran {
+        Ok(_) => perform scenario_failed(Text::join("", [name, " step ", Text::of_i64(at.n), ": the reference stops and the engine goes on: ", reason]))
+        Err(m) => {
+          same("the reason the engine stops", name, at.n, reason, m)
+          match heap_check(&next) { Ok(_) => #(), Err(problem) => perform scenario_failed(Text::join("", [name, " after the failing step ", Text::of_i64(at.n), ": ", problem])) }
+          At { n: at.n + 1, stopped: true, project: at.project, compiled: at.compiled, installed: at.installed, refused: at.refused }
+        }
+      }
+      None => {
+        match ran { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [name, " step ", Text::of_i64(at.n), ": the engine stops and the reference goes on: ", m])) }
+        alike(r, name, at.n, &next)
+        stepped(r, name, &mut next, At { n: at.n + 1, stopped: false, project: at.project, compiled: at.compiled, installed: at.installed, refused: at.refused }, left - 1)
+      }
+    }
+  }
+}
+
+fn staged(r: &Reference, s: &Scenario, authored: Project, next: &mut Engine, at: At, stages: List(Stage)): At ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, scenario_failed, div, overflow, divzero,
+} {
+  match stages {
+    Nil => at
+    Cons(stage, rest) => if at.stopped { at } else {
+      let reloaded := match candidate(s.root, authored, at.project, &at.compiled, stage.edit) {
+        Err(reason) => {
+          same("the reason the candidate could not be made", s.name, at.n, written(r, s.name, at.n, "candidate"), reason)
+          At { n: at.n + 1, stopped: false, project: at.project, compiled: at.compiled, installed: at.installed, refused: at.refused }
+        }
+        Ok(c) => {
+          let wanted := written(r, s.name, at.n, "reload")
+          let after := match reload(&mut next, c.fst, c.snd) {
+            Err(reason) => {
+              same("what the reload gave", s.name, at.n, wanted, concat("refused: ", reason))
+              At { n: at.n + 1, stopped: false, project: at.project, compiled: at.compiled, installed: at.installed, refused: at.refused + 1 }
+            }
+            Ok(_) => {
+              same("what the reload gave", s.name, at.n, wanted, "installed")
+              At { n: at.n + 1, stopped: false, project: c.fst, compiled: c.snd, installed: at.installed + 1, refused: at.refused }
+            }
+          }
+          alike(r, s.name, at.n, &next)
+          after
+        }
+      }
+      let ran := stepped(r, s.name, &mut next, reloaded, stage.ticks)
+      staged(r, s, authored, &mut next, ran, rest)
+    }
+  }
+}
+
+fn compare(s: Scenario): Text ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  let input: Project × Project × Compiled := handle {
+    let authored := result(parse_project(read(concat(s.root, "/Thirsty.eure"))))
+    let project := match s.mods { Nil => authored, _ => with_packages(authored, s.mods) }
+    #(authored, #(project, result(compile_content_cached(s.root, project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+  var next := result(started(input.snd.fst, input.snd.snd))
+  let reference := result(read_reference(reference_path(s.name)))
+  let r := &reference
+  alike_first(r, s.name, &next)
+  let ran := stepped(r, s.name, &mut next, At { n: 1, stopped: false, project: input.snd.fst, compiled: input.snd.snd, installed: 0, refused: 0 }, s.ticks)
+  let done := staged(r, &s, input.fst, &mut next, ran, s.stages)
+  Text::join("", [s.name, ": ", Text::of_i64(done.n), " steps alike, ", Text::of_i64(done.installed), " candidates installed and ", Text::of_i64(done.refused), " refused",
+    if done.stopped { "; stops as in the reference" } else { "" }])
+}
+fn alike_first(r: &Reference, name: Text, next: &Engine): Unit ! {fs_read, scenario_failed, div, overflow} {
+  same("the dump", name, 0, written(r, name, 0, "dump"), result(dump_of(&next)))
+  match heap_check(&next) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [name, " after install: ", m])) }
+}
+
+fn scenario(s: Scenario): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test(Text::join("", ["reload.taut::", s.name, " reloads as its reference says"]), () => {
+  handle {
+    let summary := compare(s)
+    expect(true, summary)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+fn each(xs: List(Scenario)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  match xs { Nil => #(), Cons(s, rest) => { scenario(s); each(rest) } }
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn reload_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  each(scenarios())
+}

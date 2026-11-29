@@ -1,0 +1,226 @@
+// `decode_frame`: frame values built in a repr heap from the types the
+// render MOD declares (boids/render, cells/render: `Rect`, `Camera`,
+// `Frame`) and near misses of them, read where they lie.
+import std::base
+import std::list
+import std::text
+import nir::model { NTy, NWidth }
+import repr::compile { compile }
+import repr::isa { Image }
+import repr::pages { Heap, heap, mark }
+import repr::types { Types }
+import repr::view { Handle }
+import repr::build { Part, construct_labelled, int_value, list_value }
+import "../src/frame.taut" { HostFrame, Camera, Rect, decode_frame }
+
+// The first three are the render MOD's own. The others are near misses, one
+// for each way the decoder refuses a value. `keep` names every type the
+// tests build, so the image has their descriptors.
+fn source(): Text {
+  "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\ndata shared struct Rect clone as \"Rect\" {\n  Rect::Mk(x: i64, y: i64, w: i64, h: i64, rgba: i64, layer: i64),\n}\ndata shared struct Camera clone as \"Camera\" {\n  Camera::Mk(x: i64, y: i64, w: i64, h: i64),\n}\ndata shared struct Frame clone as \"Frame\" {\n  Frame::Mk(camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect)),\n}\ndata shared struct Thin clone as \"Thin\" {\n  Thin::Mk(x: i64, y: i64, w: i64),\n}\ndata shared struct ThinFrame clone as \"ThinFrame\" {\n  ThinFrame::Mk(camera: Thin, width: i64, height: i64, clear: i64, rects: List(Rect)),\n}\ndata shared struct Worded clone as \"Worded\" {\n  Worded::Mk(camera: Camera, width: Text, height: i64, clear: i64, rects: List(Rect)),\n}\ndata shared struct Flat clone as \"Flat\" {\n  Flat::Mk(camera: Camera, width: i64, height: i64, clear: i64, rects: i64),\n}\ndata shared struct Blind clone as \"Blind\" {\n  Blind::Mk(width: i64, height: i64, clear: i64, rects: List(Rect)),\n}\ndata shared struct Bare clone as \"Bare\" {\n  Bare::Mk(x: i64, y: i64, w: i64, h: i64),\n}\ndata shared struct BareFrame clone as \"BareFrame\" {\n  BareFrame::Mk(camera: Camera, width: i64, height: i64, clear: i64, rects: List(Bare)),\n}\ndata shared struct Tinted clone as \"Tinted\" {\n  Tinted::Mk(x: i64, y: i64, w: i64, h: i64, rgba: Text),\n}\ndata shared struct TintedFrame clone as \"TintedFrame\" {\n  TintedFrame::Mk(camera: Camera, width: i64, height: i64, clear: i64, rects: List(Tinted)),\n}\ndata shared struct Narrow clone as \"Narrow\" {\n  Narrow::Mk(x: i64, y: i64, w: u8, h: u8, rgba: u32),\n}\ndata shared struct NarrowFrame clone as \"NarrowFrame\" {\n  NarrowFrame::Mk(camera: Camera, width: u32, height: u32, clear: u32, rects: List(Narrow)),\n}\nfn keep@0(a#0: Frame, b#1: ThinFrame, c#2: Worded, d#3: Flat, e#4: Blind, f#5: BareFrame, g#6: TintedFrame, h#7: NarrowFrame): i64 M = 0i64\n"
+}
+fn data(name: Text): NTy { NData(name, Nil) }
+fn list_of(t: NTy): NTy { NData("List", [t]) }
+
+fn not_a_frame(): Text { "the presented value is not a render Frame (camera, rects)" }
+fn needs_numbers(): Text { "a frame needs camera x, y, w, h and width, height, clear" }
+fn needs_positive(): Text { "a frame needs a positive camera and pixel size" }
+fn needs_rect(): Text { "a frame rectangle needs x, y, w, h, rgba" }
+
+fn check(ok: Bool, why: Text): Result(Unit, Text) { if ok { Ok(()) } else { Err(why) } }
+fn all(xs: List(Result(Unit, Text))): Result(Unit, Text) {
+  match xs { Nil => Ok(()), Cons(Err(e), _) => Err(e), Cons(Ok(_), rest) => all(rest) }
+}
+fn report(r: Result(Unit, Text), what: Text): Unit ! {fail(Text)} {
+  match r { Ok(_) => expect(true, what), Err(e) => expect(false, e) }
+}
+
+fn same_rects(a: List(Rect), b: List(Rect)): Bool {
+  match #(a, b) {
+    #(Nil, Nil) => true
+    #(Cons(x, r), Cons(y, s)) => x.x == y.x && x.y == y.y && x.w == y.w && x.h == y.h && x.rgba == y.rgba && same_rects(r, s)
+    _ => false
+  }
+}
+fn same_frame(a: &HostFrame, b: &HostFrame): Bool {
+  a.camera.x == b.camera.x && a.camera.y == b.camera.y && a.camera.w == b.camera.w && a.camera.h == b.camera.h && a.width == b.width && a.height == b.height && a.clear == b.clear && same_rects(a.rects, b.rects)
+}
+fn same(a: &Result(HostFrame, Text), b: &Result(HostFrame, Text)): Bool {
+  match #(a, b) {
+    #(Ok(x), Ok(y)) => same_frame(x, y)
+    #(Err(x), Err(y)) => x == y
+    _ => false
+  }
+}
+fn shown(r: &Result(HostFrame, Text)): Text ! {div} {
+  match r {
+    Err(m) => concat("Err: ", m)
+    Ok(f) => Text::concat_all(["Ok: ", Text::of_i64(f.width), "x", Text::of_i64(f.height), ", ", Text::of_u64(U64::of_nat(List::length(f.rects))), " rects"])
+  }
+}
+
+// The decoder on a built value: it gives `wanted` and allocates nothing.
+fn agree(h: &Heap, ts: &Types, built: Result(Handle, Text), wanted: Result(HostFrame, Text), what: Text): Result(Unit, Text) ! {div, overflow} {
+  match built {
+    Err(e) => Err(Text::concat_all([what, ": not built: ", e]))
+    Ok(x) => {
+      let before := mark(&h)
+      let got := decode_frame(&h, &ts, x)
+      let after := mark(&h)
+      all([
+        check(same(&got, &wanted), Text::concat_all([what, ": got ", shown(&got), ", wanted ", shown(&wanted)])),
+        check(before.cursor == after.cursor && before.spans == after.spans, concat(what, ": decoding moved the run cursor"))
+      ])
+    }
+  }
+}
+
+fn ints(names: List(Text), values: List(i64)): List(Text × Part) ! {div} {
+  match #(names, values) { #(Cons(n, ns), Cons(v, vs)) => Cons(#(n, PInt(v)), ints(ns, vs)), _ => Nil }
+}
+fn rect(h: &mut Heap, ts: &Types, x: i64, y: i64, w: i64, height: i64, rgba: i64, layer: i64): Result(Handle, Text) ! {div, overflow, divzero} {
+  construct_labelled(&mut h, &ts, data("Rect"), "Mk", ints(["x", "y", "w", "h", "rgba", "layer"], [x, y, w, height, rgba, layer]))
+}
+fn camera(h: &mut Heap, ts: &Types, x: i64, y: i64, w: i64, height: i64): Result(Handle, Text) ! {div, overflow, divzero} {
+  construct_labelled(&mut h, &ts, data("Camera"), "Mk", ints(["x", "y", "w", "h"], [x, y, w, height]))
+}
+fn gathered(xs: List(Result(Handle, Text))): Result(List(Handle), Text) {
+  match xs {
+    Nil => Ok(Nil)
+    Cons(Err(e), _) => Err(e)
+    Cons(Ok(x), rest) => match gathered(rest) { Ok(more) => Ok(Cons(x, more)), Err(e) => Err(e) }
+  }
+}
+fn listed(h: &mut Heap, ts: &Types, item: NTy, xs: List(Result(Handle, Text))): Result(Handle, Text) ! {div, overflow, divzero} {
+  match gathered(xs) { Err(e) => Err(e), Ok(items) => list_value(&mut h, &ts, list_of(item), items) }
+}
+// A value of the frame-like type `ty`: `cam` under `camera`, `rects` under
+// `rects`, and the three numbers.
+fn framed(h: &mut Heap, ts: &Types, ty: Text, cam: Result(Handle, Text), width: Part, height: i64, clear: i64, rects: Result(Handle, Text)): Result(Handle, Text) ! {div, overflow, divzero} {
+  match #(cam, rects) {
+    #(Ok(c), Ok(rs)) => construct_labelled(&mut h, &ts, data(ty), "Mk", [#("camera", PValue(c)), #("width", width), #("height", PInt(height)), #("clear", PInt(clear)), #("rects", PValue(rs))])
+    #(Err(e), _) => Err(e)
+    #(_, Err(e)) => Err(e)
+  }
+}
+fn two_rects(h: &mut Heap, ts: &Types): Result(Handle, Text) ! {div, overflow, divzero} {
+  let a := rect(&mut h, &ts, 1, 0, 1, 1, 4278190335, 0)
+  let b := rect(&mut h, &ts, -3, 3, 2, 1, 16711935, 7)
+  listed(&mut h, &ts, data("Rect"), [a, b])
+}
+fn no_rects(h: &mut Heap, ts: &Types): Result(Handle, Text) ! {div, overflow, divzero} { listed(&mut h, &ts, data("Rect"), Nil) }
+
+fn accepted(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      let cam := camera(&mut h, &img.types, -2, 5, 8, 4)
+      let rs := two_rects(&mut h, &img.types)
+      let full := framed(&mut h, &img.types, "Frame", cam, PInt(64), 32, 255, rs)
+      let cam_b := camera(&mut h, &img.types, 0, 0, 1, 1)
+      let none := no_rects(&mut h, &img.types)
+      let empty := framed(&mut h, &img.types, "Frame", cam_b, PInt(1), 1, 0, none)
+      let cam_c := camera(&mut h, &img.types, 0, 0, 16, 16)
+      let narrow := construct_labelled(&mut h, &img.types, data("Narrow"), "Mk", [#("x", PInt(-1)), #("y", PInt(2)), #("w", PInt(200)), #("h", PInt(3)), #("rgba", PNat(4294967295))])
+      let narrows := listed(&mut h, &img.types, data("Narrow"), [narrow])
+      let small := match #(cam_c, narrows) {
+        #(Ok(c), Ok(ns)) => construct_labelled(&mut h, &img.types, data("NarrowFrame"), "Mk", [#("camera", PValue(c)), #("width", PInt(640)), #("height", PInt(480)), #("clear", PNat(4278190080)), #("rects", PValue(ns))])
+        #(Err(e), _) => Err(e)
+        #(_, Err(e)) => Err(e)
+      }
+      all([
+        agree(&h, &img.types, full, Ok(HostFrame { camera: Camera { x: -2, y: 5, w: 8, h: 4 }, width: 64, height: 32, clear: 255, rects: [Rect { x: 1, y: 0, w: 1, h: 1, rgba: 4278190335 }, Rect { x: -3, y: 3, w: 2, h: 1, rgba: 16711935 }] }), "a frame of two rectangles"),
+        agree(&h, &img.types, empty, Ok(HostFrame { camera: Camera { x: 0, y: 0, w: 1, h: 1 }, width: 1, height: 1, clear: 0, rects: Nil }), "a frame of no rectangles"),
+        agree(&h, &img.types, small, Ok(HostFrame { camera: Camera { x: 0, y: 0, w: 16, h: 16 }, width: 640, height: 480, clear: 4278190080, rects: [Rect { x: -1, y: 2, w: 200, h: 3, rgba: 4294967295 }] }), "a frame whose integers are u8 and u32")
+      ])
+    }
+  }
+}
+
+perform test("a frame in the heap decodes to its camera, size and rectangles", () => {
+  let r := handle { accepted() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "two rectangles (the layer is not read), no rectangles, and narrow integer fields; reading allocated nothing")
+})
+
+fn refused(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      // Not a frame: no `camera`, no `rects`, or `rects` that is not a List.
+      let number := Ok(int_value(&mut h, 7))
+      let lone := rect(&mut h, &img.types, 0, 0, 1, 1, 1, 0)
+      let lone_camera := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let rs_a := two_rects(&mut h, &img.types)
+      let blind := match rs_a {
+        Ok(rs) => construct_labelled(&mut h, &img.types, data("Blind"), "Mk", [#("width", PInt(64)), #("height", PInt(32)), #("clear", PInt(0)), #("rects", PValue(rs))])
+        Err(e) => Err(e)
+      }
+      let cam_a := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let flat := match cam_a {
+        Ok(c) => construct_labelled(&mut h, &img.types, data("Flat"), "Mk", [#("camera", PValue(c)), #("width", PInt(64)), #("height", PInt(32)), #("clear", PInt(0)), #("rects", PInt(0))])
+        Err(e) => Err(e)
+      }
+      // A camera or a size that is not all integers.
+      let thin_camera := construct_labelled(&mut h, &img.types, data("Thin"), "Mk", ints(["x", "y", "w"], [0, 0, 8]))
+      let rs_b := two_rects(&mut h, &img.types)
+      let thin := framed(&mut h, &img.types, "ThinFrame", thin_camera, PInt(64), 32, 0, rs_b)
+      let cam_b := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let rs_c := two_rects(&mut h, &img.types)
+      let worded := framed(&mut h, &img.types, "Worded", cam_b, PText("64"), 32, 0, rs_c)
+      // Sizes that are not positive.
+      let cam_c := camera(&mut h, &img.types, 0, 0, 0, 4)
+      let rs_d := two_rects(&mut h, &img.types)
+      let no_width := framed(&mut h, &img.types, "Frame", cam_c, PInt(64), 32, 0, rs_d)
+      let cam_d := camera(&mut h, &img.types, 0, 0, 8, -4)
+      let rs_e := two_rects(&mut h, &img.types)
+      let down := framed(&mut h, &img.types, "Frame", cam_d, PInt(64), 32, 0, rs_e)
+      let cam_e := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let rs_f := two_rects(&mut h, &img.types)
+      let no_pixels := framed(&mut h, &img.types, "Frame", cam_e, PInt(0), 32, 0, rs_f)
+      let cam_f := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let rs_g := two_rects(&mut h, &img.types)
+      let no_rows := framed(&mut h, &img.types, "Frame", cam_f, PInt(64), -1, 0, rs_g)
+      // Rectangles that lack a field or hold another kind in it.
+      let bare := construct_labelled(&mut h, &img.types, data("Bare"), "Mk", ints(["x", "y", "w", "h"], [0, 0, 1, 1]))
+      let bares := listed(&mut h, &img.types, data("Bare"), [bare])
+      let cam_g := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let bare_frame := framed(&mut h, &img.types, "BareFrame", cam_g, PInt(64), 32, 0, bares)
+      let no_bares := listed(&mut h, &img.types, data("Bare"), Nil)
+      let cam_h := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let bare_empty := framed(&mut h, &img.types, "BareFrame", cam_h, PInt(64), 32, 9, no_bares)
+      let tinted := construct_labelled(&mut h, &img.types, data("Tinted"), "Mk", [#("x", PInt(0)), #("y", PInt(0)), #("w", PInt(1)), #("h", PInt(1)), #("rgba", PText("red"))])
+      let tinteds := listed(&mut h, &img.types, data("Tinted"), [tinted])
+      let cam_i := camera(&mut h, &img.types, 0, 0, 8, 4)
+      let tinted_frame := framed(&mut h, &img.types, "TintedFrame", cam_i, PInt(64), 32, 0, tinteds)
+      // Which message wins when two things are wrong.
+      let cam_j := camera(&mut h, &img.types, 0, 0, 0, 4)
+      let bare_b := construct_labelled(&mut h, &img.types, data("Bare"), "Mk", ints(["x", "y", "w", "h"], [0, 0, 1, 1]))
+      let bares_b := listed(&mut h, &img.types, data("Bare"), [bare_b])
+      let flat_and_bare := framed(&mut h, &img.types, "BareFrame", cam_j, PInt(64), 32, 0, bares_b)
+      all([
+        agree(&h, &img.types, number, Err(not_a_frame()), "an i64"),
+        agree(&h, &img.types, lone, Err(not_a_frame()), "a Rect"),
+        agree(&h, &img.types, lone_camera, Err(not_a_frame()), "a Camera"),
+        agree(&h, &img.types, blind, Err(not_a_frame()), "a value with rects and no camera"),
+        agree(&h, &img.types, flat, Err(not_a_frame()), "a value whose rects is an i64"),
+        agree(&h, &img.types, thin, Err(needs_numbers()), "a camera with no h"),
+        agree(&h, &img.types, worded, Err(needs_numbers()), "a Text width"),
+        agree(&h, &img.types, no_width, Err(needs_positive()), "a camera of width 0"),
+        agree(&h, &img.types, down, Err(needs_positive()), "a camera of height -4"),
+        agree(&h, &img.types, no_pixels, Err(needs_positive()), "a pixel width of 0"),
+        agree(&h, &img.types, no_rows, Err(needs_positive()), "a pixel height of -1"),
+        agree(&h, &img.types, bare_frame, Err(needs_rect()), "a rectangle with no rgba"),
+        agree(&h, &img.types, tinted_frame, Err(needs_rect()), "a rectangle whose rgba is a Text"),
+        agree(&h, &img.types, bare_empty, Ok(HostFrame { camera: Camera { x: 0, y: 0, w: 8, h: 4 }, width: 64, height: 32, clear: 9, rects: Nil }), "an empty List of another rectangle type"),
+        agree(&h, &img.types, flat_and_bare, Err(needs_positive()), "a camera of width 0 and a rectangle with no rgba")
+      ])
+    }
+  }
+}
+
+perform test("a value that is not a frame is refused, each kind with its message", () => {
+  let r := handle { refused() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "five values that are not frames, two with a field that is not an integer, four with a size that is not positive, two with a wrong rectangle, and the order of the checks")
+})

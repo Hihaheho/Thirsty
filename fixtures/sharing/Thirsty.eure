@@ -1,0 +1,12 @@
+// Fixture for cases/sharing.taut: main with two namespaces, sharing::a
+// (primary) and sharing::b (inactive at the start; the cases branch it from
+// sharing::a and make it active).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: sharing.systems::primary::Tick
+
+@ content
+mods = ["sharing"]

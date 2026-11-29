@@ -1,0 +1,40 @@
+@0.dump 156
+namespace main::main slot=0 tick=0 primary active
+namespace placing::spare_a slot=0 tick=0 primary active
+namespace placing::spare_b slot=1 tick=0 inactive
+
+@0.schedule 361
+node 3 placing.systems::anywhere order=3
+node 7 placing.systems::main_only order=7
+node 11 placing.systems::spare_all order=11
+node 15 placing.systems::spare_primary order=15
+node 19 placing.systems::waker order=19
+phase 0 placing.systems::primary::Go par[3:-/- 7:-/- 11:-/- 15:-/- 19:-/- ]-/-
+members 0: 3,7,11,15,19
+batch 3
+batch 7
+batch 11
+batch 15
+batch 19
+
+@0.rules 334
+rule placing.systems::anywhere everywhere local=0 across=0 cells=
+rule placing.systems::main_only everywhere local=0 across=0 cells=
+rule placing.systems::spare_all everywhere local=0 across=0 cells=
+rule placing.systems::spare_primary everywhere local=0 across=0 cells=
+rule placing.systems::waker everywhere local=0 across=0 cells=
+
+@0.placements 272
+placement placing.systems::main_only world=main slots=0,
+placement placing.systems::spare_all world=placing::spare slots=0,1,
+placement placing.systems::spare_primary world=placing::spare primary slots=
+placement placing.systems::waker world=placing::spare primary slots=
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

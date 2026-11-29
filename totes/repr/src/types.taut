@@ -1,0 +1,489 @@
+import nir::model { NData, NTy, NWidth, NIndirect, n_ty_eq, n_ty_parts }
+import "layout.taut" { type_name }
+import std::base
+import std::list
+import std::text
+import "descriptor.taut" { Descriptor, Field, Variant, describe, no_row }
+import "shape.taut" { shape_hash }
+
+pub(open) struct HostFunction { name: Text, captures: List(NTy), saveable: Bool }
+
+// `order`: the numbers of the rows, sorted by their types (`ty_cmp`), so
+// that a lookup is a binary search that copies nothing. Every walk over a
+// value asks for the descriptor of each field it meets, so this is the
+// cost of most of what the engine does with values.
+// `clones`: for each classified row, whether a value of its type is cloned
+// to be owned twice (`type_needs_clone`); a property of the type, asked for
+// every value handed to a run.
+pub struct Types { rows: Vec(Descriptor), hashes: Vec(Text), captures: Vec(List(NTy)), hosts: Vec(HostFunction), order: Vec(u64), clones: Vec(Bool) }
+
+pub fn types(): Types { Types { rows: Vec::new(), hashes: Vec::new(), captures: Vec::new(), hosts: Vec::new(), order: Vec::new(), clones: Vec::new() } }
+
+fn rank(t: &NTy): i64 {
+  match t {
+    NInt(_) => 0, NBool => 1, NText => 2, NUnit => 3, NNever => 4, NFloat => 5, NFloat32 => 6, NBuf => 7, NShown => 8,
+    NVec(_) => 9, NArray(_) => 10, NSlice(_) => 11, NOption(_) => 12, NInfo(_) => 13, NBudgetAnswer(_) => 14,
+    NResult(_, _) => 16, NPair(_, _) => 17, NSharedVar(_, _) => 18, NStd(_, _) => 19, NUnion(_) => 20,
+    NFn(_, _, _, _) => 21, NRef(_) => 22, NRefMut(_) => 23, NData(_, _) => 24, NParam(_) => 25
+  }
+}
+fn width_rank(w: &NWidth): i64 {
+  match w { NW32 => 0, NW64 => 1, NU8 => 2, NU32 => 3, NU64 => 4, NHost => 5, NNat => 6, NW8 => 7, NW16 => 8, NU16 => 9 }
+}
+fn sign(a: i64, b: i64): i64 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+fn flag(b: Bool): i64 { if b { 1 } else { 0 } }
+
+// A total order of the types: negative, zero or positive as `a` is before,
+// the same as or after `b`. Zero exactly when `n_ty_eq` holds: the same
+// form, the same word (`n_ty_word`) and the same parts.
+mutual {
+  fn ty_cmp(a: &NTy, b: &NTy): i64 ! {div} {
+    let ra := rank(a)
+    let rb := rank(b)
+    if ra != rb { sign(ra, rb) } else {
+      match #(a, b) {
+        #(NInt(x), NInt(y)) => sign(width_rank(x), width_rank(y))
+        #(NVec(x), NVec(y)) => ty_cmp(x, y)
+        #(NArray(x), NArray(y)) => ty_cmp(x, y)
+        #(NSlice(x), NSlice(y)) => ty_cmp(x, y)
+        #(NOption(x), NOption(y)) => ty_cmp(x, y)
+        #(NInfo(x), NInfo(y)) => ty_cmp(x, y)
+        #(NBudgetAnswer(x), NBudgetAnswer(y)) => ty_cmp(x, y)
+        #(NRef(x), NRef(y)) => ty_cmp(x, y)
+        #(NRefMut(x), NRefMut(y)) => ty_cmp(x, y)
+        #(NResult(x, p), NResult(y, q)) => { let c := ty_cmp(x, y); if c != 0 { c } else { ty_cmp(p, q) } }
+        #(NPair(x, p), NPair(y, q)) => { let c := ty_cmp(x, y); if c != 0 { c } else { ty_cmp(p, q) } }
+        #(NSharedVar(c, x), NSharedVar(d, y)) => { let s := sign(flag(c), flag(d)); if s != 0 { s } else { ty_cmp(x, y) } }
+        #(NStd(n, xs), NStd(m, ys)) => { let c := Text::compare(n, m); if c != 0 { c } else { tys_cmp(xs, ys) } }
+        #(NData(n, xs), NData(m, ys)) => { let c := Text::compare(n, m); if c != 0 { c } else { tys_cmp(xs, ys) } }
+        #(NParam(n), NParam(m)) => Text::compare(n, m)
+        #(NUnion(n), NUnion(m)) => Text::compare(&Text::of_nat(n), &Text::of_nat(m))
+        #(NFn(ps, r, k, x), NFn(qs, s, l, y)) => {
+          let c := Text::compare(&Text::concat_all([k, " ", x]), &Text::concat_all([l, " ", y]))
+          if c != 0 { c } else { let d := ty_cmp(r, s); if d != 0 { d } else { tys_cmp(ps, qs) } }
+        }
+        _ => 0
+      }
+    }
+  }
+  fn tys_cmp(xs: &List(NTy), ys: &List(NTy)): i64 ! {div} {
+    match #(xs, ys) {
+      #(Nil, Nil) => 0
+      #(Nil, Cons(_, _)) => -1
+      #(Cons(_, _), Nil) => 1
+      #(Cons(x, xr), Cons(y, yr)) => { let c := ty_cmp(x, y); if c != 0 { c } else { tys_cmp(xr, yr) } }
+    }
+  }
+}
+
+// How `t` compares with the type of the row that is `at` in the order.
+fn against(ts: &Types, t: &NTy, at: u64): i64 ! {div} {
+  match Vec::get(&ts.order, at) {
+    None => -1
+    Some(id) => match Vec::get(&ts.rows, id) { Some(d) => ty_cmp(t, &d.ty), None => -1 }
+  }
+}
+// Where `t` is in the order when it is there (`fst`), and where it belongs.
+fn place(ts: &Types, t: &NTy): Bool × u64 ! {div, overflow} {
+  var lo: u64 := 0
+  var hi := Vec::len(&ts.order)
+  var found := false
+  while lo < hi && not(found) {
+    let mid := lo + U64::shr(hi - lo, 1)
+    let c := against(&ts, t, mid)
+    if c == 0 { found := true; lo := mid } else if c < 0 { hi := mid } else { lo := mid + 1 }
+  }
+  #(found, lo)
+}
+
+pub fn lookup(ts: &Types, t: NTy): Option(u64) ! {div, overflow} {
+  let p := place(&ts, &t)
+  if p.fst { match Vec::get(&ts.order, p.snd) { Some(id) => Some(id), None => None } } else { None }
+}
+
+// The row `d` and its shape hash, at the end. Its type is not among the rows.
+fn add_row(ts: &mut Types, d: Descriptor, hash: Text): Unit ! {div, overflow} {
+  let p := place(&ts, &d.ty)
+  Vec::push(&mut ts.order, Vec::len(&ts.rows))
+  var at := Vec::len(&ts.order) - 1
+  while at > p.snd { let moved := Vec::swap_within(&mut ts.order, at - 1, at); at := at - 1 }
+  Vec::push(&mut ts.hashes, hash)
+  var numbered := d
+  numbered.id := Vec::len(&ts.rows)
+  Vec::push(&mut ts.rows, numbered)
+}
+// The rows from `base` on are taken away, from the order as well.
+fn cut_rows(ts: &mut Types, base: u64): Unit ! {div, overflow} {
+  Vec::truncate(&mut ts.rows, base)
+  Vec::truncate(&mut ts.hashes, base)
+  if Vec::len(&ts.clones) > base { Vec::truncate(&mut ts.clones, base) }
+  var kept: Vec(u64) := Vec::new()
+  var i: u64 := 0
+  while i < Vec::len(&ts.order) {
+    match Vec::get(&ts.order, i) { Some(id) => if id < base { Vec::push(&mut kept, id) }, None => {} }
+    i := i + 1
+  }
+  ts.order := kept
+}
+
+pub fn at(ts: &Types, i: u64): Option(Descriptor) {
+  match Vec::get(&ts.rows, i) { None => None, Some(d) => Some(d) }
+}
+
+fn field_types(fs: List(Field)): List(NTy) {
+  match fs { Nil => Nil, Cons(f, rest) => Cons(f.ty, field_types(rest)) }
+}
+
+fn child_types(cs: List(Variant)): List(NTy) {
+  match cs { Nil => Nil, Cons(c, rest) => List::append(field_types(c.fields), child_types(rest)) }
+}
+
+// Publish a descriptor before following indirections so a List tail finds
+// the same type number. Roll back the entire insertion if any child fails.
+fn visit(ds: List(NData), ts: &mut Types, todo: List(NTy)): Result(Unit, Text) ! {div, overflow} {
+  match todo {
+    Nil => Ok(())
+    Cons(t, rest) => match lookup(&ts, t) {
+      Some(_) => visit(ds, &mut ts, rest)
+      None => match describe(ds, t) {
+        Err(e) => Err(e)
+        Ok(d) => {
+          let children := List::append(n_ty_parts(t), child_types(d.variants))
+          match shape_hash(ds, t) {
+            Err(e) => Err(e)
+            Ok(hash) => {
+              add_row(&mut ts, d, hash)
+              visit(ds, &mut ts, List::append(children, rest))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn intern(ds: List(NData), ts: &mut Types, t: NTy): Result(u64, Text) ! {div, overflow} {
+  match lookup(&ts, t) {
+    Some(i) => Ok(i)
+    None => {
+      let base := Vec::len(&ts.rows)
+      match visit(ds, &mut ts, [t]) {
+        Ok(_) => { classify_rows(&mut ts, base); Ok(base) }
+        Err(e) => { cut_rows(&mut ts, base); Err(e) }
+      }
+    }
+  }
+}
+
+pub fn hash_at(ts: &Types, id: u64): Option(Text) {
+  match Vec::get(&ts.hashes, id) { Some(s) => Some(s), None => None }
+}
+
+pub fn find(ts: &Types, t: NTy): Option(Descriptor) ! {div, overflow} {
+  match lookup(&ts, t) { Some(id) => at(&ts, id), None => None }
+}
+// The descriptor of `t`, which `id` numbers when it is a `Field.row` or a
+// `Descriptor.id` of these types: read at that number, with one comparison
+// of the type and no search. A number that is not known (`no_row()`) or that
+// another `Types` gave is not trusted: then the type is searched for.
+pub fn find_at(ts: &Types, id: u64, t: &NTy): Option(Descriptor) ! {div, overflow} {
+  match Vec::get(&ts.rows, id) {
+    Some(d) => if ty_cmp(t, &d.ty) == 0 { Some(d) } else { searched(&ts, t) }
+    None => searched(&ts, t)
+  }
+}
+fn searched(ts: &Types, t: &NTy): Option(Descriptor) ! {div, overflow} {
+  let p := place(&ts, t)
+  if p.fst { match Vec::get(&ts.order, p.snd) { Some(id) => at(&ts, id), None => None } } else { None }
+}
+// The same as `find_at` and `find`, lending the descriptor instead of copying
+// it: the number of the row (`no_row()` when `t` is not among the rows), read
+// with `row_ref`. A walk over a value asks this for every part it meets.
+pub fn number_at(ts: &Types, id: u64, t: &NTy): u64 ! {div, overflow} {
+  match Vec::get(&ts.rows, id) {
+    Some(d) => if ty_cmp(t, &d.ty) == 0 { id } else { searched_number(&ts, t) }
+    None => searched_number(&ts, t)
+  }
+}
+fn searched_number(ts: &Types, t: &NTy): u64 ! {div, overflow} {
+  let p := place(&ts, t)
+  if p.fst { match Vec::get(&ts.order, p.snd) { Some(id) => id, None => no_row() } } else { no_row() }
+}
+pub fn row_ref(ts: &Types, id: u64): Option(&Descriptor) { Vec::get(&ts.rows, id) }
+pub fn find_ref(ts: &Types, t: NTy): Option(&Descriptor) ! {div, overflow} { row_ref(&ts, searched_number(&ts, &t)) }
+// The same for a field.
+pub fn find_field(ts: &Types, f: &Field): Option(Descriptor) ! {div, overflow} { find_at(&ts, f.row, &f.ty) }
+// The number of `t` among the rows, or `no_row()`.
+pub fn row_of(ts: &Types, t: NTy): u64 ! {div, overflow} { match lookup(&ts, t) { Some(id) => id, None => no_row() } }
+
+pub fn add_capture_types(ts: &mut Types, captures: List(NTy)): Unit {
+  Vec::push(&mut ts.captures, captures)
+}
+pub fn host_base(): u64 { 9223372036854775808 }
+
+pub fn host_function(ts: &Types, id: u64): Option(HostFunction) {
+  if id < host_base() { None } else {
+    match Vec::get(&ts.hosts, handle { id - host_base() } with { overflow() => 0 }) {
+      None => None
+      Some(f) => Some(f)
+    }
+  }
+}
+
+pub fn host_id(ts: &Types, name: Text): Option(u64) ! {div, overflow} {
+  var i: u64 := 0
+  var found: Option(u64) := None
+  while i < Vec::len(&ts.hosts) && found == None {
+    match Vec::get(&ts.hosts, i) {
+      Some(f) => if f.name == name { found := Some(host_base() + i) }
+      None => {}
+    }
+    i := i + 1
+  }
+  found
+}
+
+fn allowed_captures(xs: List(NTy)): Bool {
+  match xs {
+    Nil => true
+    Cons(t, rest) => match t {
+      NInt(_) => allowed_captures(rest)
+      NBool => allowed_captures(rest)
+      NText => allowed_captures(rest)
+      NStd("$type", Nil) => allowed_captures(rest)
+      _ => false
+    }
+  }
+}
+
+pub fn register_host(ts: &mut Types, f: HostFunction): Option(u64) ! {div, overflow} {
+  if not(allowed_captures(f.captures)) { None } else {
+    match host_id(&ts, f.name) {
+      Some(_) => None
+      None => {
+        let id := host_base() + Vec::len(&ts.hosts)
+        Vec::push(&mut ts.hosts, f)
+        Some(id)
+      }
+    }
+  }
+}
+
+pub fn capture_types(ts: &Types, body: u64): Option(List(NTy)) {
+  if body >= host_base() {
+    match host_function(&ts, body) { None => None, Some(f) => Some(f.captures) }
+  } else {
+    match Vec::get(&ts.captures, body) { None => None, Some(xs) => Some(xs) }
+  }
+}
+
+// The fields with the number of each field's type among the rows (`known`),
+// or with no number.
+fn numbered_fields(ts: &Types, fs: List(Field), known: Bool): List(Field) ! {div, overflow} {
+  match fs {
+    Nil => Nil
+    Cons(f, rest) => Cons(
+      Field { label: f.label, offset: f.offset, ty: f.ty, storage: f.storage, row: if known { row_of(&ts, f.ty) } else { no_row() } },
+      numbered_fields(&ts, rest, known)
+    )
+  }
+}
+fn numbered_variants(ts: &Types, vs: List(Variant), known: Bool): List(Variant) ! {div, overflow} {
+  match vs { Nil => Nil, Cons(v, rest) => Cons(Variant { name: v.name, fields: numbered_fields(&ts, v.fields, known) }, numbered_variants(&ts, rest, known)) }
+}
+
+// A saved image carries descriptors in the order used by its instructions.
+pub fn load_descriptor(ts: &mut Types, d: Descriptor, hash: Text): Bool ! {div, overflow} {
+  match lookup(&ts, d.ty) {
+    Some(_) => false
+    None => {
+      var loaded := d
+      loaded.plain_row := false
+      // The numbers of its fields are those of the types it came from.
+      loaded.variants := numbered_variants(&ts, d.variants, false)
+      add_row(&mut ts, loaded, hash)
+      true
+    }
+  }
+}
+
+// A positive result applies to valid, already stored rows. In particular it
+// does not validate a constructor tag or authorize storing a borrowed value.
+fn plain_fields(ts: &Types, fs: List(Field)): Bool ! {div, overflow} {
+  match fs {
+    Nil => true
+    Cons(f, rest) => match f.storage {
+      NDirect => match find(&ts, f.ty) {
+        Some(d) => d.plain_row && plain_fields(&ts, rest)
+        None => false
+      }
+      _ => false
+    }
+  }
+}
+fn plain_variants(ts: &Types, vs: List(Variant)): Bool ! {div, overflow} {
+  match vs {
+    Nil => true
+    Cons(v, rest) => plain_fields(&ts, v.fields) && plain_variants(&ts, rest)
+  }
+}
+pub fn classify_rows(ts: &mut Types, start: u64): Unit ! {div, overflow} {
+  // The fields of the new rows get the numbers of their types: every type a
+  // row is made of is among the rows by now (see below).
+  var n := start
+  while n < Vec::len(&ts.rows) {
+    let vs := match Vec::get(&ts.rows, n) { Some(d) => numbered_variants(&ts, d.variants, true), None => Nil }
+    match Vec::get_mut(&mut ts.rows, n) { Some(slot) => { slot.variants := vs }, None => {} }
+    n := n + 1
+  }
+  // Parents may precede their children. Start conservatively and propagate
+  // only positive proofs; an indirect recursive edge never qualifies.
+  var changed := true
+  while changed {
+    changed := false
+    var end := Vec::len(&ts.rows)
+    while end > start {
+      end := end - 1
+      match at(&ts, end) {
+        Some(d) => if not(d.plain_row) {
+          let plain := match d.ty {
+            NInt(_) | NBool | NUnit | NFloat => true
+            NPair(_, _) | NData(_, _) | NOption(_) | NResult(_, _) => match d.variants {
+              Nil => false
+              Cons(_, _) => plain_variants(&ts, d.variants)
+            }
+            _ => false
+          }
+          if plain {
+            match Vec::get_mut(&mut ts.rows, end) {
+              Some(slot) => { slot.plain_row := true; changed := true }
+              None => {}
+            }
+          }
+        }
+        None => {}
+      }
+    }
+  }
+  // Every row has its parts among the rows by now (an intern and an adoption
+  // add a type with all it is made of, a loaded image is whole).
+  while Vec::len(&ts.clones) < Vec::len(&ts.rows) {
+    let needs := match at(&ts, Vec::len(&ts.clones)) { Some(d) => clones_type(&ts, d.ty), None => false }
+    Vec::push(&mut ts.clones, needs)
+  }
+}
+
+// Whether a value of `ty` has to be cloned to be owned twice: it holds a Vec
+// or a uniquely owned box, in itself or in a field stored in it.
+mutual {
+  fn clones_type(ts: &Types, ty: NTy): Bool ! {div, overflow} {
+    match ty {
+      NVec(_) => true
+      _ => match find(&ts, ty) { None => false, Some(d) => clones_variants(&ts, d.variants) }
+    }
+  }
+  fn clones_variants(ts: &Types, vs: List(Variant)): Bool ! {div, overflow} {
+    match vs { Nil => false, Cons(v, rest) => clones_fields(&ts, v.fields) || clones_variants(&ts, rest) }
+  }
+  fn clones_fields(ts: &Types, fs: List(Field)): Bool ! {div, overflow} {
+    match fs {
+      Nil => false
+      Cons(f, rest) => match f.storage {
+        NUnique => true
+        NShared => clones_fields(&ts, rest)
+        NDirect => clones_type(&ts, f.ty) || clones_fields(&ts, rest)
+      }
+    }
+  }
+}
+// The same, read from the row of the type when it is classified.
+pub fn type_needs_clone(ts: &Types, ty: NTy): Bool ! {div, overflow} {
+  match ty {
+    NVec(_) => true
+    _ => match lookup(&ts, ty) {
+      None => false
+      Some(id) => match Vec::get(&ts.clones, id) { Some(known) => known, None => clones_type(&ts, ty) }
+    }
+  }
+}
+
+// Type references in host captures are local ordinals in memory. Save files
+// identify the concrete type and its complete shape across generations.
+pub fn saved_type_id(ts: &Types, name: Text, hash: Text): Option(u64) ! {div, overflow} {
+  var i: u64 := 0
+  var found: Option(u64) := None
+  while i < Vec::len(&ts.rows) && found == None {
+    match Vec::get(&ts.rows, i) {
+      Some(d) => if hash_at(&ts, i) == Some(hash) && type_name(d.ty) == name { found := Some(i) }
+      None => {}
+    }
+    i := i + 1
+  }
+  found
+}
+
+// ---- Keeping a type across generations -----------------------------------
+// A world may hold values of a type that the content no longer has. The next
+// image then takes the descriptor over from the image that described it, so
+// that those values can still be walked, saved and released.
+
+fn described_already(found: &List(Descriptor × Text), t: NTy): Bool ! {div} {
+  match found { Nil => false, Cons(x, rest) => n_ty_eq(x.fst.ty, t) || described_already(rest, t) }
+}
+// The descriptor of `t` and of every type it is made of, each with its shape
+// hash, `t` first.
+pub fn described(source: &Types, t: NTy): Result(List(Descriptor × Text), Text) ! {div, overflow} {
+  var todo := [t]
+  var found: List(Descriptor × Text) := Nil
+  var problem: Option(Text) := None
+  var more := true
+  while more && problem == None {
+    match todo {
+      Nil => { more := false }
+      Cons(next, rest) => {
+        todo := rest
+        if not(described_already(&found, next)) {
+          match lookup(&source, next) {
+            None => { problem := Some(concat("no descriptor for ", type_name(next))) }
+            Some(i) => match #(at(&source, i), hash_at(&source, i)) {
+              #(Some(d), Some(hash)) => {
+                found := Cons(#(d, hash), found)
+                todo := List::append(List::append(n_ty_parts(next), child_types(d.variants)), todo)
+              }
+              _ => { problem := Some(concat("no descriptor for ", type_name(next))) }
+            }
+          }
+        }
+      }
+    }
+  }
+  match problem { Some(e) => Err(e), None => Ok(List::reverse(found)) }
+}
+
+fn fits_in(ts: &Types, items: &List(Descriptor × Text)): Bool ! {div, overflow} {
+  match items {
+    Nil => true
+    Cons(x, rest) => match lookup(&ts, x.fst.ty) {
+      None => fits_in(&ts, rest)
+      Some(i) => hash_at(&ts, i) == Some(x.snd) && fits_in(&ts, rest)
+    }
+  }
+}
+// Take over what `described` gave for one type. A type `ts` already has
+// stays as it is; when one of them has another shape there, nothing is taken
+// (the values could not be read through it) and the result is false.
+pub fn adopt(ts: &mut Types, items: List(Descriptor × Text)): Bool ! {div, overflow} {
+  if not(fits_in(&ts, &items)) { false } else {
+    let base := Vec::len(&ts.rows)
+    var rest := items
+    var more := true
+    while more {
+      match rest {
+        Nil => { more := false }
+        Cons(x, tail) => { let added := load_descriptor(&mut ts, x.fst, x.snd); rest := tail }
+      }
+    }
+    classify_rows(&mut ts, base)
+    true
+  }
+}

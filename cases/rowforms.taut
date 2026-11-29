@@ -1,0 +1,184 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// The three ways of writing a row type (declarations.md 「行の型の書き方」):
+// a named struct, a record written in place and a `def` that names a record
+// read the same rows and start their systems by the same rule. Run from
+// thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler. fixtures/rowforms/rowforms/systems/src/rowforms.taut says what
+// each system keeps.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import std::base
+import std::text
+import std::sort
+import nir::model { NData, NTy }
+import "../src/stores/worlds.taut" { Filters, RowFilter, FilterTerm, filter_terms, filters_items }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/program.taut" { RunGate, RunRule }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "../src/play.taut" { starts_in }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/rowforms/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/rowforms", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn steps(e: Engine, n: i64): Engine ! {scenario_failed, div, overflow} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): Option(ObservedNamespace) ! {div} {
+  match xs { Nil => None, Cons(ns, rest) => if ns.name == name { Some(ns) } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `field` of the WorldState `ty` in namespace `ns` of world `world`;
+// None when that namespace keeps no such state.
+fn state_in(e: &Engine, world: Text, ns: Text, ty: Text, field: Text): Option(i64) ! {scenario_failed, div, overflow} {
+  match find(observe_world_of(e, world), ns) {
+    None => perform scenario_failed(concat("missing namespace: ", ns))
+    Some(found) => match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &found.states) {
+      Cons(p, _) => Some(int_field(p.value.fields, field))
+      Nil => None
+    }
+  }
+}
+fn seen(e: &Engine, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} {
+  match state_in(e, "main", "rowforms::here", ty, field) { Some(v) => v, None => perform scenario_failed(concat("main keeps no ", ty)) }
+}
+
+fn shown(n: i64): Text { Text::of_i64(n) }
+
+fn starts(e: &mut Engine, ns: Text, name: Text): Bool ! {scenario_failed, div, overflow} {
+  result(starts_in(&mut e, "main", ns, concat("rowforms.systems::", name)))
+}
+
+fn clause_text(c: &FilterTerm): Text ! {div} {
+  match c {
+    NeedsType(k) => concat("req ", Text::of_u64(k)), MayHaveType(k) => concat("opt ", Text::of_u64(k)), WithType(k) => concat("with ", Text::of_u64(k)),
+    WithoutType(k) => concat("without ", Text::of_u64(k)), HasType(k) => concat("has ", Text::of_u64(k)), WithAnyType(_) => "any"
+  }
+}
+// A filter is a set of clauses, and a rule's filters a set: a record lists its
+// fields by name, a struct in its order. They are shown sorted.
+fn sorted(xs: List(Text)): List(Text) { List::sort((a: &Text, b: &Text) => Text::ordering(a, b), xs) }
+fn clauses_text(cs: &List(FilterTerm)): List(Text) ! {div} { match cs { Nil => Nil, Cons(c, rest) => Cons(clause_text(c), clauses_text(rest)) } }
+fn filter_text(f: &RowFilter): Text ! {div} { Text::join(",", sorted(clauses_text(&filter_terms(f)))) }
+fn filters_text(fs: &Filters): List(Text) ! {div} { sorted(filters_list(&filters_items(fs))) }
+fn filters_list(fs: &List(RowFilter)): List(Text) ! {div} { match fs { Nil => Nil, Cons(f, rest) => Cons(filter_text(f), filters_list(rest)) } }
+fn numbers_text(ks: &List(u64)): List(Text) { sorted(numbers_list(ks)) }
+fn numbers_list(ks: &List(u64)): List(Text) { match ks { Nil => Nil, Cons(k, rest) => Cons(Text::of_u64(k), numbers_list(rest)) } }
+fn gate_text(g: RunGate): Text { match g { QueryBound => "query", ByCells => "cells", Everywhere => "everywhere" } }
+// A rule without its name: its gate, its filters and its components.
+fn rule_shape(r: &RunRule): Text ! {div} {
+  Text::join("", [gate_text(r.gate), " local=", Text::join(" | ", filters_text(&r.local)),
+    " across=", Text::join(" | ", filters_text(&r.across)),
+    " components=", Text::join(",", numbers_text(&r.components))])
+}
+fn rule_named(rs: &List(RunRule), name: Text): Option(&RunRule) {
+  match rs { Nil => None, Cons(r, rest) => if r.name == name { Some(r) } else { rule_named(rest, name) } }
+}
+fn shape_of(e: &Engine, name: Text): Text ! {scenario_failed, div} {
+  match rule_named(&e.program.rules, concat("rowforms.systems::", name)) { Some(r) => rule_shape(r), None => perform scenario_failed(concat("no rule for ", name)) }
+}
+
+fn datas_named(xs: &List(NData), name: Text): u64 ! {overflow} {
+  match xs { Nil => 0, Cons(d, rest) => if d.name == name { 1 + datas_named(rest, name) } else { datas_named(rest, name) } }
+}
+
+fn rowforms_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("rowforms.taut::a struct, a record in place and a def read the same rows with query and get", () => {
+  handle {
+    let e := steps(boot(), 3)
+    expect(e.diagnostics == Nil, Text::join(" | ", e.diagnostics))
+    expect(seen(&e, "ByStruct", "vitals") == 608, concat("the Vitals rows of a struct: ", shown(seen(&e, "ByStruct", "vitals"))))
+    expect(seen(&e, "ByRecord", "vitals") == 608, concat("of a record: ", shown(seen(&e, "ByRecord", "vitals"))))
+    expect(seen(&e, "ByDef", "vitals") == 608, concat("of a def: ", shown(seen(&e, "ByDef", "vitals"))))
+    expect(seen(&e, "Again", "vitals") == 608, concat("the record again, in another file and order: ", shown(seen(&e, "Again", "vitals"))))
+    expect(seen(&e, "ByStruct", "marked") == 35, concat("by value, Option by value and a product filter, struct: ", shown(seen(&e, "ByStruct", "marked"))))
+    expect(seen(&e, "ByRecord", "marked") == 35, concat("record: ", shown(seen(&e, "ByRecord", "marked"))))
+    expect(seen(&e, "ByDef", "marked") == 35, concat("def: ", shown(seen(&e, "ByDef", "marked"))))
+    expect(seen(&e, "ByStruct", "got") == 110, concat("get of a, struct: ", shown(seen(&e, "ByStruct", "got"))))
+    expect(seen(&e, "ByRecord", "got") == 110, concat("get of a, record: ", shown(seen(&e, "ByRecord", "got"))))
+    expect(seen(&e, "ByDef", "got") == 110, concat("get of a, def: ", shown(seen(&e, "ByDef", "got"))))
+    expect(seen(&e, "SpotV", "sum") == 6, concat("{ v: &Spot }: ", shown(seen(&e, "SpotV", "sum"))))
+    expect(seen(&e, "HeatV", "sum") == 5, concat("{ v: &Heat }, the same field name: ", shown(seen(&e, "HeatV", "sum"))))
+    expect(datas_named(&e.generation.datas, "@record.entity.name.spot") == 1, "the record written in two files is one type")
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn rowforms_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("rowforms.taut::query_across and query_in_world take each form", () => {
+  handle {
+    let e := steps(boot(), 3)
+    expect(seen(&e, "AcrossStruct", "spots") == 56, concat("across main's namespaces, struct: ", shown(seen(&e, "AcrossStruct", "spots"))))
+    expect(seen(&e, "AcrossRecord", "spots") == 56, concat("record: ", shown(seen(&e, "AcrossRecord", "spots"))))
+    expect(seen(&e, "AcrossDef", "spots") == 56, concat("def: ", shown(seen(&e, "AcrossDef", "spots"))))
+    match #(state_in(&e, "rowforms::far", "rowforms::far_ns", "FarSeen", "record"), state_in(&e, "rowforms::far", "rowforms::far_ns", "FarSeen", "by_def")) {
+      #(Some(r), Some(d)) => {
+        expect(r == 16, concat("query_in_world of a record: ", shown(r)))
+        expect(d == 6, concat("query_in_world of a def: ", shown(d)))
+      }
+      _ => expect(false, "far keeps no FarSeen")
+    }
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn rowforms_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("rowforms.taut::the three forms of a row give the same start rule, ^query included", () => {
+  handle {
+    var e := steps(boot(), 3)
+    let by_struct := shape_of(&e, "by_struct")
+    expect(Text::starts_with(by_struct, "query local="), by_struct)
+    expect(shape_of(&e, "by_record") == by_struct, Text::join("", ["record ", shape_of(&e, "by_record"), " struct ", by_struct]))
+    expect(shape_of(&e, "by_def") == by_struct, Text::join("", ["def ", shape_of(&e, "by_def"), " struct ", by_struct]))
+    let across := shape_of(&e, "across_record")
+    expect(shape_of(&e, "across_struct") == across, Text::join("", ["across struct ", shape_of(&e, "across_struct"), " record ", across]))
+    expect(shape_of(&e, "across_def") == across, Text::join("", ["across def ", shape_of(&e, "across_def"), " record ", across]))
+    let hat := shape_of(&e, "hat_struct")
+    expect(Text::starts_with(hat, "query local="), concat("^query is a start condition: ", hat))
+    expect(shape_of(&e, "hat_record") == hat, Text::join("", ["^ record ", shape_of(&e, "hat_record"), " struct ", hat]))
+    expect(shape_of(&e, "hat_def") == hat, Text::join("", ["^ def ", shape_of(&e, "hat_def"), " struct ", hat]))
+    expect(shape_of(&e, "spot_v") != shape_of(&e, "heat_v"), concat("{ v: &Spot } and { v: &Heat } are two queries: ", shape_of(&e, "spot_v")))
+    expect(seen(&e, "HatStruct", "runs") == 3, concat("hat_struct ran each tick in main: ", shown(seen(&e, "HatStruct", "runs"))))
+    expect(seen(&e, "HatRecord", "runs") == 3, concat("hat_record: ", shown(seen(&e, "HatRecord", "runs"))))
+    expect(seen(&e, "HatDef", "runs") == 3, concat("hat_def: ", shown(seen(&e, "HatDef", "runs"))))
+    expect(state_in(&e, "main", "rowforms::side", "HatRecord", "runs") == None, "side has no Marked row: hat_record does not start there")
+    expect(state_in(&e, "main", "rowforms::side", "HatDef", "runs") == None, "nor hat_def")
+    expect(starts(&mut e, "rowforms::here", "hat_def"), "hat_def starts in main")
+    expect(not(starts(&mut e, "rowforms::side", "hat_def")), "and not in side")
+    expect(starts(&mut e, "rowforms::side", "by_def"), "by_def starts in side, which has a Vitals row")
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn rowforms_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  rowforms_test_1()
+  rowforms_test_2()
+  rowforms_test_3()
+}

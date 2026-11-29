@@ -1,0 +1,22 @@
+// The action `heal`: raises a Health up to its maximum and appends 1 to the Trace.
+import api::world { Entity, System, get, update, world_state_get, world_state_set }
+import macros::effect { r#effect }
+import arena::arena { Health, Trace }
+
+pub(open) struct HealArg { target: Entity, amount: i64 }
+
+pub struct Healths { entity: Entity, health: &Health }
+
+@effect!("heal") => replace fn heal, fn heal_body, module heal_sealed, enum heal_sealed::Execution, effect heal_sealed::heal, fn heal_sealed::heal_run, fn thirsty_action_heal
+pub fn heal(arg: HealArg): Unit ! {
+  get(Healths), System, update(Health), world_state_get(Trace), world_state_set(Trace), overflow,
+} {
+  let target := perform get(<T: Healths>, arg.target)
+  let sum := target.health.current + arg.amount
+  perform update(target.entity, Health {
+    current: if sum > target.health.maximum { target.health.maximum } else { sum },
+    maximum: target.health.maximum,
+  })
+  let seen := perform world_state_get(Trace { digits: 0 })
+  perform world_state_set(Trace { digits: seen.digits * 10 + 1 })
+}

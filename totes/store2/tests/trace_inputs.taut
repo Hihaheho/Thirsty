@@ -1,0 +1,65 @@
+import std::text_ops
+
+import std::base
+
+pub(open) enum Action {
+  Spawn, Despawn(u64), Insert(u64, u64), InsertTyped(u64,u64,u64), ChunkAt(u64,u64), Update(u64, u64), Remove(u64),
+  StateGet(u64), StateSet(u64), StateRead, OtherStateSet(u64), OtherStateRead, Bump, QueryAll, QueryRequired,
+  Chunk, Save, Publish, Abort, Branch, Primary, Cross(u64)
+}
+pub(open) struct Turn { actions: List(Action) }
+pub fn line(tag: Text, args: List(u64)): Text {
+  match args {
+    Nil => tag,
+    Cons(v, more) => line(Text::join("", [tag, "/", Text::of_u64(v)]), more)
+  }
+}
+pub fn label(a: Action): Text {
+  match a { Spawn => "spawn", Despawn(id) => line("despawn", [id]), Insert(id, v) => line(
+    "insert",
+    [id, v]
+  ),
+    Update(id, v) => line("update", [id, v]), Remove(id) => line("remove", [id]), StateGet(v) => line(
+      "get",
+      [v]
+    ),
+    OtherStateSet(v) => line("other State set",[v]), OtherStateRead => "other State read",StateSet(v) => line("set", [v]), StateRead => "state read", QueryAll => "query(all)", QueryRequired => "query(required)",
+    ChunkAt(a,t) => line("chunk",[a,t]), InsertTyped(id,t,v) => line("insert",[id,t,v]), Chunk => "chunk", Save => "save", Publish => "commit", Abort => "abort", Branch => "branch", Primary => "primary", Cross(v) => line("cross", [v]), Bump => "tick" }
+}
+fn draw(s: u64): u64 ! {overflow} { U64::and(s * 25173 + 13849, 65535) }
+pub fn sequence(seed: u64, rounds: u64): List(Turn) ! {div, overflow} {
+  var result: List(Turn) := Nil
+  var s := seed
+  var i: u64 := 0
+  while i < rounds {
+    s := draw(s)
+    let id := U64::and(U64::shr(s, 8), 7)
+    let v := U64::and(s, 255)
+    let tail := match U64::and(i, 7) { 2 => Abort, other => Publish }
+    let extra := match U64::and(i, 7) { 5 => Branch, 7 => Primary, other => Save }
+    result := Cons(
+      Turn {
+        actions: [
+          if U64::and(i, 4) != 0 { Spawn } else { QueryAll },
+          Insert(id, v),
+          Update(id, v + 1),
+          StateGet(v),
+          StateSet(v + 2),
+          StateRead,
+          Bump,
+          QueryAll,
+          QueryRequired,
+          if U64::and(i, 4) == 0 { Cross(v) } else { Save },
+          Remove(id),
+          Despawn(U64::and(id + 1, 7)),
+          tail,
+          Save,
+          extra
+        ]
+      },
+      result
+    )
+    i := i + 1
+  }
+  List::reverse(result)
+}

@@ -1,0 +1,22 @@
+@0.dump 50
+namespace main::main slot=0 tick=0 primary active
+
+@0.schedule 101
+node 2 nap.systems::sit order=2
+phase 0 nap.systems::primary::Go par[2:-/- ]-/-
+members 0: 2
+batch 2
+
+@0.rules 57
+rule nap.systems::sit everywhere local=0 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

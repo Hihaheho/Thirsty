@@ -1,0 +1,297 @@
+import std::base
+import nir::model { NTy, NWidth }
+import "../src/compile.taut" { compile }
+import "../src/pages.taut" { Heap, Mark, heap, allocate, mark, rewind }
+import "../src/memory.taut" { read_word, write_word }
+import "../src/types.taut" { Types, find }
+import "../src/descriptor.taut" { Field }
+import "../src/view.taut" { Handle, handle_at, field, as_text, equals, show }
+import "../src/build.taut" { Part, construct, construct_labelled, int_value, text_value, some_value, none_value, list_value }
+import "../src/value_io.taut" { Flat, box_tag, run_count, to_flat_of, from_flat_of, from_flat_into_of, flat_words }
+
+// `keep` names every type the tests build, so the image has their descriptors.
+fn source(): Text {
+  "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\ndata shared struct Pos clone as \"Pos\" {\n  Pos::Mk(x: i64, y: i64),\n}\ndata shared enum Shape clone {\n  Shape::Dot,\n  Shape::At(Pos, Text),\n  Shape::Path(shared List(Pos), Option(Text)),\n}\ndata shared struct Many clone as \"Many\" {\n  Many::Mk(a: Text, shared b: Pos, c: List(Text), shared d: Pos),\n}\nfn keep@0(s#0: Shape, o#1: Option(Shape), xs#2: List(Shape), t#3: Text, m#4: Many, l#5: List(List(i64)), lt#6: List(Text), li#7: List(i64), oi#8: Option(i64), n#9: i64): i64 M = 0i64\n"
+}
+fn i64t(): NTy { NInt(NW64) }
+fn pos(): NTy { NData("Pos", Nil) }
+fn shape(): NTy { NData("Shape", Nil) }
+fn many(): NTy { NData("Many", Nil) }
+fn list_of(t: NTy): NTy { NData("List", [t]) }
+
+fn check(ok: Bool, why: Text): Result(Unit, Text) { if ok { Ok(()) } else { Err(why) } }
+fn all(xs: List(Result(Unit, Text))): Result(Unit, Text) {
+  match xs { Nil => Ok(()), Cons(Err(e), _) => Err(e), Cons(Ok(_), rest) => all(rest) }
+}
+fn report(r: Result(Unit, Text), what: Text): Unit ! {fail(Text)} {
+  match r { Ok(_) => expect(true, what), Err(e) => expect(false, e) }
+}
+fn word(h: &Heap, at: u64): u64 { match read_word(&h.mem, at) { Some(w) => w, None => 0 } }
+fn row_of(ts: &Types, t: NTy): u64 ! {div, overflow} { match find(&ts, t) { Some(d) => d.id, None => 0 } }
+fn words_of(ts: &Types, t: NTy): u64 ! {div, overflow} { match find(&ts, t) { Some(d) => d.words, None => 0 } }
+
+// The value `x`, built since `start`: flattened, its words in the run area
+// overwritten, then loaded again; it must show as it did.
+fn trip(h: &mut Heap, ts: &Types, start: Mark, x: Handle, name: Text): Result(Unit, Text) ! {div, overflow} {
+  let before := show(&h, &ts, x)
+  match to_flat_of(&h, &ts, x.ty, row_of(&ts, x.ty), x.addr) {
+    Err(e) => Err(concat(name, concat(": ", e)))
+    Ok(f) => {
+      let upto := mark(&h)
+      var i := start.cursor
+      while i < upto.cursor { let ok := write_word(&mut h.mem, i, 16045690984833335023); i := i + 1 }
+      match from_flat_of(&mut h, &ts, x.ty, row_of(&ts, x.ty), &f) {
+        Err(e) => Err(concat(name, concat(": load: ", e)))
+        Ok(at) => {
+          let after := show(&h, &ts, handle_at(x.ty, at))
+          check(before != None && before == after, concat(name, ": the loaded value shows differently"))
+        }
+      }
+    }
+  }
+}
+fn built(h: &mut Heap, ts: &Types, name: Text, r: Result(Handle, Text), start: Mark): Result(Unit, Text) ! {div, overflow} {
+  match r { Err(e) => Err(concat(name, concat(": build: ", e))), Ok(x) => trip(&mut h, &ts, start, x, name) }
+}
+fn ok_handle(x: Handle): Result(Handle, Text) { Ok(x) }
+fn repeat(t: Text, n: u64): Text ! {div, overflow} {
+  var out := ""
+  var i: u64 := 0
+  while i < n { out := concat(out, t); i := i + 1 }
+  out
+}
+fn at_shape(h: &mut Heap, ts: &Types, x: i64, y: i64, name: Text): Result(Handle, Text) ! {div, overflow, divzero} {
+  match construct_labelled(&mut h, &ts, pos(), "Mk", [#("y", PInt(y)), #("x", PInt(x))]) {
+    Err(e) => Err(e)
+    Ok(p) => construct(&mut h, &ts, shape(), "At", [PValue(p), PText(name)])
+  }
+}
+fn path_shape(h: &mut Heap, ts: &Types): Result(Handle, Text) ! {div, overflow, divzero} {
+  match #(construct(&mut h, &ts, pos(), "Mk", [PInt(1), PInt(2)]), construct(&mut h, &ts, pos(), "Mk", [PInt(3), PInt(-4)]), some_value(&mut h, &ts, NOption(NText), PText("p"))) {
+    #(Ok(a), Ok(b), Ok(tag)) => match list_value(&mut h, &ts, list_of(pos()), [a, b]) {
+      Err(e) => Err(e)
+      Ok(points) => construct(&mut h, &ts, shape(), "Path", [PValue(points), PValue(tag)])
+    }
+    _ => Err("path parts")
+  }
+}
+fn ints(h: &mut Heap, ts: &Types, xs: List(i64)): Result(Handle, Text) ! {div, overflow, divzero} {
+  var hs: List(Handle) := Nil
+  var rest := List::reverse(xs)
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { hs := Cons(int_value(&mut h, x), hs); rest := tail } } }
+  list_value(&mut h, &ts, list_of(i64t()), hs)
+}
+fn texts(h: &mut Heap, ts: &Types, xs: List(Text)): Result(Handle, Text) ! {div, overflow, divzero} {
+  var hs: List(Handle) := Nil
+  var rest := List::reverse(xs)
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(x, tail) => { hs := Cons(text_value(&mut h, x), hs); rest := tail } } }
+  list_value(&mut h, &ts, list_of(NText), hs)
+}
+fn many_value(h: &mut Heap, ts: &Types): Result(Handle, Text) ! {div, overflow, divzero} {
+  match #(construct(&mut h, &ts, pos(), "Mk", [PInt(5), PInt(6)]), construct(&mut h, &ts, pos(), "Mk", [PInt(7), PInt(8)]), texts(&mut h, &ts, ["x", "yy", repeat("z", 9)])) {
+    #(Ok(b), Ok(d), Ok(c)) => construct(&mut h, &ts, many(), "Mk", [PText("名前"), PValue(b), PValue(c), PValue(d)])
+    _ => Err("many parts")
+  }
+}
+fn nested_lists(h: &mut Heap, ts: &Types): Result(Handle, Text) ! {div, overflow, divzero} {
+  match #(ints(&mut h, &ts, [1, 2]), ints(&mut h, &ts, Nil), ints(&mut h, &ts, [3])) {
+    #(Ok(a), Ok(b), Ok(c)) => list_value(&mut h, &ts, list_of(list_of(i64t())), [a, b, c])
+    _ => Err("inner lists")
+  }
+}
+fn shapes(h: &mut Heap, ts: &Types): Result(Handle, Text) ! {div, overflow, divzero} {
+  match #(at_shape(&mut h, &ts, 1, 2, "a"), path_shape(&mut h, &ts), construct(&mut h, &ts, shape(), "Dot", Nil)) {
+    #(Ok(a), Ok(b), Ok(c)) => list_value(&mut h, &ts, list_of(shape()), [a, b, c])
+    _ => Err("shapes")
+  }
+}
+
+fn round_trips(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      let ts := img.types
+      let start := mark(&h)
+      var results: List(Result(Unit, Text)) := Nil
+      let m0 := mark(&h); let r0 := ok_handle(int_value(&mut h, -42)); results := Cons(built(&mut h, &ts, "i64", r0, m0), results)
+      let m1 := mark(&h); let r1 := construct(&mut h, &ts, pos(), "Mk", [PInt(3), PInt(-4)]); results := Cons(built(&mut h, &ts, "Pos", r1, m1), results)
+      let m2 := mark(&h); let r2 := at_shape(&mut h, &ts, 3, 4, "名前"); results := Cons(built(&mut h, &ts, "Shape.At", r2, m2), results)
+      let m3 := mark(&h); let r3 := path_shape(&mut h, &ts); results := Cons(built(&mut h, &ts, "Shape.Path", r3, m3), results)
+      let m4 := mark(&h); let r4 := construct(&mut h, &ts, shape(), "Dot", Nil); results := Cons(built(&mut h, &ts, "Shape.Dot", r4, m4), results)
+      let m5 := mark(&h)
+      let r5 := match at_shape(&mut h, &ts, 9, 9, "o") { Ok(s) => some_value(&mut h, &ts, NOption(shape()), PValue(s)), Err(e) => Err(e) }
+      results := Cons(built(&mut h, &ts, "Option(Shape) Some", r5, m5), results)
+      let m6 := mark(&h); let r6 := none_value(&mut h, &ts, NOption(shape())); results := Cons(built(&mut h, &ts, "Option(Shape) None", r6, m6), results)
+      let m7 := mark(&h); let r7 := some_value(&mut h, &ts, NOption(i64t()), PInt(7)); results := Cons(built(&mut h, &ts, "Option(i64)", r7, m7), results)
+      var lengths: List(u64) := [0, 1, 8, 9, 513]
+      var more := true
+      while more { match lengths { Nil => { more := false }, Cons(n, rest) => {
+        let m := mark(&h)
+        let r := ok_handle(text_value(&mut h, repeat("t", n)))
+        results := Cons(built(&mut h, &ts, concat("Text of ", Text::of_u64(n)), r, m), results)
+        lengths := rest
+      } } }
+      let m8 := mark(&h); let r8 := ints(&mut h, &ts, [1, 2, 3]); results := Cons(built(&mut h, &ts, "List(i64)", r8, m8), results)
+      let m9 := mark(&h); let r9 := ints(&mut h, &ts, Nil); results := Cons(built(&mut h, &ts, "empty List(i64)", r9, m9), results)
+      let m10 := mark(&h); let r10 := shapes(&mut h, &ts); results := Cons(built(&mut h, &ts, "List(Shape)", r10, m10), results)
+      let m11 := mark(&h); let r11 := texts(&mut h, &ts, ["", "a", "12345678", "123456789"]); results := Cons(built(&mut h, &ts, "List(Text)", r11, m11), results)
+      let m12 := mark(&h); let r12 := nested_lists(&mut h, &ts); results := Cons(built(&mut h, &ts, "List(List(i64))", r12, m12), results)
+      let m13 := mark(&h); let r13 := many_value(&mut h, &ts); results := Cons(built(&mut h, &ts, "Many", r13, m13), results)
+      rewind(&mut h, start)
+      results := Cons(check(h.used == 0, "pages left after the round trips"), results)
+      all(List::reverse(results))
+    }
+  }
+}
+
+perform test("values round-trip through a Flat after their source words are overwritten", () => {
+  let r := handle { round_trips() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "scalars, structs, enums, Option, Text 0/1/8/9/513, Lists of scalars, structs, Text and Lists, a struct of several boxes")
+})
+
+fn offset_in(fs: List(Field), label: Text): u64 {
+  match fs { Nil => 0, Cons(f, rest) => if f.label == Some(label) { f.offset } else { offset_in(rest, label) } }
+}
+fn field_offset(ts: &Types, t: NTy, label: Text): u64 ! {div, overflow} {
+  match find(&ts, t) { Some(d) => match d.variants { Cons(v, Nil) => offset_in(v.fields, label), _ => 0 }, None => 0 }
+}
+fn flat_of(h: &Heap, ts: &Types, x: Handle): Result(Flat, Text) ! {div, overflow} { to_flat_of(&h, &ts, x.ty, row_of(&ts, x.ty), x.addr) }
+fn load(h: &mut Heap, ts: &Types, t: NTy, f: &Flat): Result(Handle, Text) ! {div, overflow} {
+  match from_flat_of(&mut h, &ts, t, row_of(&ts, t), &f) { Ok(a) => Ok(handle_at(t, a)), Err(e) => Err(e) }
+}
+fn text_at(h: &Heap, ts: &Types, x: Handle, label: Text): Option(Text) ! {div, overflow} {
+  match field(&h, &ts, x, label) { Ok(t) => match as_text(&h, t) { Ok(s) => Some(s), Err(_) => None }, Err(_) => None }
+}
+
+fn sharing(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      let ts := img.types
+      match #(many_value(&mut h, &ts), many_value(&mut h, &ts)) {
+        #(Ok(plain), Ok(twice)) => {
+          let b := twice.addr + field_offset(&ts, many(), "b")
+          let d := twice.addr + field_offset(&ts, many(), "d")
+          let linked := write_word(&mut h.mem, d, word(&h, b))
+          match #(flat_of(&h, &ts, plain), flat_of(&h, &ts, twice)) {
+            #(Ok(fp), Ok(ft)) => {
+              let pos_box := 1 + words_of(&ts, pos())
+              match load(&mut h, &ts, many(), &ft) {
+                Err(e) => Err(e)
+                Ok(x) => all([
+                  check(linked, "could not share the box"),
+                  check(Vec::len(&fp.blob) == Vec::len(&ft.blob) + pos_box, "a box held twice is copied once"),
+                  check(word(&h, x.addr + field_offset(&ts, many(), "b")) == word(&h, x.addr + field_offset(&ts, many(), "d")), "the loaded value holds one box twice"),
+                  check(word(&h, word(&h, x.addr + field_offset(&ts, many(), "b"))) == run_count(), "the loaded box carries the run mark"),
+                  check(show(&h, &ts, x) == show(&h, &ts, twice) && equals(&h, &ts, x, twice), "the loaded value equals the shared one"),
+                  check(flat_words(&ft) == Vec::len(&ft.words) + Vec::len(&ft.blob), "flat_words")
+                ])
+              }
+            }
+            _ => Err("flatten")
+          }
+        }
+        _ => Err("build")
+      }
+    }
+  }
+}
+
+perform test("a box held twice is flattened once and loaded as one box", () => {
+  let r := handle { sharing() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "shared box")
+})
+
+fn independent(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      let ts := img.types
+      match many_value(&mut h, &ts) {
+        Err(e) => Err(e)
+        Ok(v) => match flat_of(&h, &ts, v) {
+          Err(e) => Err(e)
+          Ok(f) => {
+            let before := mark(&h)
+            match #(load(&mut h, &ts, many(), &f), load(&mut h, &ts, many(), &f)) {
+              #(Ok(a), Ok(b)) => {
+                let same := equals(&h, &ts, a, b) && equals(&h, &ts, a, v)
+                // Overwrite the first bytes of `a`'s Text: `b` keeps its own.
+                let text_box := word(&h, a.addr + field_offset(&ts, many(), "a"))
+                let scribbled := write_word(&mut h.mem, text_box + 2, 4702111234474983745)
+                let apart := text_at(&h, &ts, b, "a") == Some("名前") && text_at(&h, &ts, a, "a") != Some("名前")
+                let into := allocate(&mut h, words_of(&ts, many()))
+                let placed := match from_flat_into_of(&mut h, &ts, many(), row_of(&ts, many()), &f, into) { Ok(_) => equals(&h, &ts, handle_at(many(), into), v), Err(_) => false }
+                rewind(&mut h, before)
+                let back := mark(&h)
+                all([
+                  check(same, "two loads equal the source"),
+                  check(a.addr != b.addr && scribbled && apart, "the two loads share a box"),
+                  check(placed, "loading into a given place"),
+                  check(back.cursor == before.cursor && back.used == before.used && back.spans == before.spans, "the run area is not back after rewinding the loads")
+                ])
+              }
+              _ => Err("load")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+perform test("two loads of one Flat are independent values and rewind with the run area", () => {
+  let r := handle { independent() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "independent loads")
+})
+
+fn flat(words: List(u64), blob: List(u64)): Flat ! {div} {
+  var w: Vec(u64) := Vec::new()
+  var b: Vec(u64) := Vec::new()
+  var xs := words
+  var more := true
+  while more { match xs { Nil => { more := false }, Cons(x, rest) => { Vec::push(&mut w, x); xs := rest } } }
+  xs := blob
+  more := true
+  while more { match xs { Nil => { more := false }, Cons(x, rest) => { Vec::push(&mut b, x); xs := rest } } }
+  Flat { words: w, blob: b }
+}
+fn refused(h: &mut Heap, ts: &Types, t: NTy, f: Flat, why: Text): Result(Unit, Text) ! {div, overflow} {
+  match load(&mut h, &ts, t, &f) { Ok(_) => Err(concat("accepted: ", why)), Err(_) => Ok(()) }
+}
+
+fn errors(): Result(Unit, Text) ! {div, overflow, divzero} {
+  match compile(source()) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      var h := heap(true)
+      let ts := img.types
+      let before := mark(&h)
+      let good := match load(&mut h, &ts, NText, &flat([box_tag()], [0, 1, 65])) { Ok(x) => as_text(&h, x) == Ok("A"), Err(_) => false }
+      rewind(&mut h, before)
+      let results := [
+        check(good, "a hand-made Text loads"),
+        refused(&mut h, &ts, NText, flat([box_tag() + 100], [0, 1, 65]), "an offset past the blob"),
+        refused(&mut h, &ts, NText, flat([box_tag() + 1], [0, 1, 65]), "a Text running past the blob"),
+        refused(&mut h, &ts, NText, flat([box_tag()], [0, 1000, 65]), "a Text longer than the blob"),
+        refused(&mut h, &ts, NText, flat([5], [0, 1, 65]), "an untagged box word"),
+        refused(&mut h, &ts, NText, flat([box_tag()], [7, 1, 65]), "a count word that is neither 0 nor the run mark"),
+        refused(&mut h, &ts, NText, flat([box_tag(), 0], [0, 1, 65]), "too many row words"),
+        refused(&mut h, &ts, list_of(i64t()), flat([1, 3, box_tag() + 2], [0, 0, 0]), "a List tail past the blob"),
+        refused(&mut h, &ts, list_of(i64t()), flat([4, 0, 0], Nil), "an invalid constructor")
+      ]
+      let after := mark(&h)
+      all(Cons(check(after.cursor == before.cursor && after.used == before.used, "a refused load left words in the run area"), results))
+    }
+  }
+}
+
+perform test("a Flat whose offsets or words do not fit is refused and leaves the run area as it was", () => {
+  let r := handle { errors() } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  report(r, "refusals")
+})

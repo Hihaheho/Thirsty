@@ -1,0 +1,110 @@
+// What a run of the engine starts from: the flags of the run loop and the
+// content compiled from the game's sources, for the run loop (src/run.taut).
+// Nothing here knows the engine.
+import std::text_ops { Text }
+import api::text { parse_dec }
+import std::base { List }
+import std::list { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run }
+import "compiler.taut" { Compiled, SourceFile, compile_content_reused, same_source_snapshot, source_snapshot }
+import "project.taut" { Project, parse_project, render_settings, with_packages }
+
+// `dump` prints the whole world as text to stdout before the first tick and
+// after each one; without it the engine prints nothing about the world
+// (docs/users-guide/running.md).
+// `trace`: whether the engine writes every interaction with the content's runs
+// to stderr after each tick (src/trace.taut, src/run.taut).
+// `share`: whether one execution of a system may serve several namespaces
+// (docs/design/namespaces.md 「namespace 間での実行の共有」); `--no-share` turns it off.
+// `save_after`: after that many ticks, the engine saves its worlds to
+// `DIR/world.save` (as a `save` from content would, at that boundary; the
+// directory is given so that the temporary file next to the save is inside
+// what the run may write). `load`: the engine loads `DIR/world.save` before
+// the first tick.
+// `compiler`: the `tauto` binary that compiles the content (`--compiler PATH`,
+// which src/cli.taut gives as the `tauto` found on PATH); the compiled content
+// is reused while nothing it is made from changed (src/compiler.taut
+// `compile_content_reused`); without it, content is compiled at every start.
+// `fresh` (`--fresh-content`): no kept content is used; what is compiled is kept.
+pub(open) struct Options { root: Text, ticks: Option(u64), trace: Bool, save_after: Option(u64 × Text), load: Option(Text), dump: Bool, profile: Bool, realtime: Bool, share: Bool, compiler: Option(Text), fresh: Bool }
+// The content of one reading of the sources. `Moved`: the sources changed
+// while it was compiled, so it is not what the files say now.
+pub(open) struct Candidate { project: Project, compiled: Compiled, reused: Bool }
+pub(open) enum CandidateRead {
+  Moved
+  Stable(Result(Candidate, Text))
+}
+
+fn flags(o: Options, args: List(Text)): Option(Options) ! {div} {
+  match args {
+    Nil => Some(o)
+    Cons("--ticks", Cons(value, rest)) => match handle { parse_dec(value) } with { overflow() => None } {
+      Some(n) => flags(Options { root: o.root, ticks: Some(n), trace: o.trace, save_after: o.save_after, load: o.load, dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+      None => None
+    }
+    Cons("--realtime", rest) => { var paced := o; paced.realtime := true; flags(paced, rest) }
+    Cons("--no-share", rest) => { var alone := o; alone.share := false; flags(alone, rest) }
+    Cons("--fresh-content", rest) => { var anew := o; anew.fresh := true; flags(anew, rest) }
+    Cons("--compiler", Cons(path, rest)) => { var chosen := o; chosen.compiler := Some(path); flags(chosen, rest) }
+    Cons("--profile", rest) => flags(Options { root: o.root, ticks: o.ticks, trace: o.trace, save_after: o.save_after, load: o.load, dump: o.dump, profile: true, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+    Cons("--dump", rest) => flags(Options { root: o.root, ticks: o.ticks, trace: o.trace, save_after: o.save_after, load: o.load, dump: true, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+    Cons("--trace", rest) => flags(Options { root: o.root, ticks: o.ticks, trace: true, save_after: o.save_after, load: o.load, dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+    Cons("--save-after", Cons(value, Cons(path, rest))) => match handle { parse_dec(value) } with { overflow() => None } {
+      Some(n) => flags(Options { root: o.root, ticks: o.ticks, trace: o.trace, save_after: Some(#(n, path)), load: o.load, dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+      None => None
+    }
+    Cons("--load", Cons(path, rest)) => flags(Options { root: o.root, ticks: o.ticks, trace: o.trace, save_after: o.save_after, load: Some(path), dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+    _ => None
+  }
+}
+
+pub fn options(args: List(Text)): Option(Options) ! {div} {
+  match args {
+    Cons(root, rest) => flags(Options { root: root, ticks: None, trace: false, save_after: None, load: None, dump: false, profile: false, realtime: false, share: true, compiler: None, fresh: false }, rest)
+    Nil => None
+  }
+}
+
+pub fn run_usage(): Text { "usage: thirsty PROJECT_DIRECTORY [--ticks COUNT] [--dump] [--trace] [--save-after COUNT DIR] [--load DIR] [--profile] [--realtime] [--no-share] [--fresh-content] [--compiler PATH]" }
+
+fn captured(path: Text, files: List(SourceFile)): Option(Text) {
+  match files {
+    Nil => None
+    Cons(file, tail) => if file.path == path { Some(file.contents) } else { captured(path, tail) }
+  }
+}
+
+fn with_view(project: Project, source: Text, view: Bool): Result(Project, Text) ! {div, overflow} {
+  if view {
+    match render_settings(source) {
+      Err(reason) => Err(reason)
+      Ok(r) => Ok(with_packages(project, List::append(project.packages, r.mods)))
+    }
+  } else { Ok(project) }
+}
+
+fn build_candidate(root: Text, files: List(SourceFile), view: Bool, compiler: Option(Text), fresh: Bool): Result(Candidate, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+} {
+  let manifest := Text::join("", [root, "/Thirsty.eure"])
+  match captured(manifest, files) {
+    None => Err(concat("missing ", manifest))
+    Some(source) => match match parse_project(source) { Err(reason) => Err(reason), Ok(p) => with_view(p, source, view) } {
+      Err(reason) => Err(Text::join("", [manifest, ": ", reason]))
+      Ok(project) => match compile_content_reused(root, project.packages, compiler, fresh) {
+        Err(reason) => Err(reason)
+        Ok(#(compiled, reused)) => Ok(Candidate { project: project, compiled: compiled, reused: reused })
+      }
+    }
+  }
+}
+
+pub fn verify_candidate(root: Text, before: List(SourceFile), view: Bool, compiler: Option(Text), fresh: Bool): CandidateRead ! {
+  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, div, overflow,
+} {
+  let candidate := build_candidate(root, before, view, compiler, fresh)
+  match source_snapshot(root) {
+    Ok(after) => if same_source_snapshot(before, after) { Stable(candidate) } else { Moved }
+    Err(_) => Moved
+  }
+}

@@ -1,0 +1,44 @@
+// The lit end already burns, so the next fire phase can ignite beam-mid.
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import macros::entity { entity }
+import fire::fire { Flammable, Burning }
+
+@entity!("wood::beam-lit") => fn fire_beam_lit::registration
+pub fn fire_beam_lit(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Flammable::Dry),
+        init(Burning::Flame)
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("wood::beam-mid") => fn fire_beam_mid::registration
+pub fn fire_beam_mid(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Flammable::Dry)
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("wood::beam-end") => fn fire_beam_end::registration
+pub fn fire_beam_end(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Flammable::Dry)
+      ],
+    },
+    update: KeepDirty,
+  }
+}

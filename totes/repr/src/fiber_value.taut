@@ -1,0 +1,279 @@
+// Values in a parked frame are serialized by descriptor. Runtime addresses,
+// capacities and reference counts have no representation in the file.
+import std::base
+import nir::model { NTy, NIndirect }
+import api::codec { Tok, take_nat, take_text, expect_tag }
+import "pages.taut" { Heap, allocate }
+import "memory.taut" { read_word, write_word }
+import "types.taut" { Types, at, saved_type_id, find, lookup, hash_at, host_base, host_function, host_id, capture_types }
+import "descriptor.taut" { Descriptor, Field, Variant }
+import "text.taut" { text_words, write_text, get_text }
+import "layout.taut" { type_name }
+
+fn word(h: &Heap, p: u64): u64 { match read_word(&h.mem, p) { Some(v) => v, None => 0 } }
+fn put(h: &mut Heap, p: u64, v: u64): Unit { let wrote := write_word(&mut h.mem, p, v) }
+pub fn shape(ts: &Types, ty: NTy): Option(Text) ! {div, overflow} {
+  match lookup(&ts, ty) { Some(id) => hash_at(&ts, id), None => None }
+}
+fn label(x: Option(Text)): Tok { match x { None => TK("unlabelled"), Some(s) => TT(s) } }
+
+fn saved_function(ts: &Types, xs: List(Tok)): Option(u64 × List(Tok)) ! {div, overflow} {
+  match xs {
+    Cons(TK("host"), Cons(TT(name), rest)) => match host_id(&ts, name) {
+      Some(id) => match host_function(&ts, id) {
+        Some(f) => if f.saveable { Some(#(id, rest)) } else { None }
+        None => None
+      }
+      None => None
+    }
+    _ => match take_nat(xs) {
+      Some(g) => {
+        let id := U64::of_nat(g.value)
+        if id < host_base() { Some(#(id, g.rest)) } else { None }
+      }
+      None => None
+    }
+  }
+}
+
+fn encode_borrow(h: &Heap, slot: u64, acc: &mut List(Tok)): Bool ! {overflow} {
+  let link := word(&h, slot)
+  *acc := Cons(TN(Nat::of_u64(word(&h, link + 2))), Cons(TN(Nat::of_u64(word(&h, link + 1))), Cons(TN(Nat::of_u64(word(&h, link))), Cons(TK("borrow"), acc))))
+  true
+}
+fn decode_borrow(h: &mut Heap, dst: u64, xs: List(Tok)): Option(List(Tok)) ! {div, overflow} {
+  match xs {
+    Cons(TK("borrow"), Cons(TN(depth), Cons(TN(local), Cons(TN(offset), more)))) => {
+      let link := allocate(&mut h, 3)
+      put(&mut h, link, U64::of_nat(depth))
+      put(&mut h, link + 1, U64::of_nat(local))
+      put(&mut h, link + 2, U64::of_nat(offset))
+      put(&mut h, dst, link)
+      Some(more)
+    }
+    _ => None
+  }
+}
+
+mutual {
+  pub fn encode_value(h: &Heap, ts: &Types, d: Descriptor, src: u64, acc: &mut List(Tok)): Bool ! {div, overflow} {
+    match d.ty {
+      NRef(_) => encode_borrow(&h, src, &mut acc)
+      NRefMut(_) => encode_borrow(&h, src, &mut acc)
+      NStd("$type", Nil) => {
+        let id := word(&h, src)
+        match #(at(&ts, id), hash_at(&ts, id)) {
+          #(Some(target), Some(hash)) => {
+            *acc := Cons(TT(hash), Cons(TT(type_name(target.ty)), Cons(TK("type"), acc)))
+            true
+          }
+          _ => false
+        }
+      }
+      NStd("$continuation", _) => { let node := word(&h, src); *acc := Cons(TN(Nat::of_u64(word(&h, node + 1))), Cons(TK("continuation"), acc)); node != 0 }
+      NInt(_) => { *acc := Cons(TN(Nat::of_u64(word(&h, src))), acc); true }
+      NFloat => { *acc := Cons(TN(Nat::of_u64(word(&h, src))), acc); true }
+      NBool => { *acc := Cons(TN(Nat::of_u64(word(&h, src))), acc); true }
+      NUnit => { *acc := Cons(TK("unit"), acc); true }
+      NText => match get_text(&h.mem, word(&h, src)) {
+        Some(t) => { *acc := Cons(TT(t), acc); true }
+        None => false
+      }
+      NVec(t) => match find(&ts, t) {
+        None => false
+        Some(elem) => {
+          let vec := word(&h, src)
+          let len := word(&h, vec + 1)
+          let buf := word(&h, vec)
+          *acc := Cons(TN(Nat::of_u64(len)), acc)
+          var i: u64 := 0
+          var ok := true
+          while i < len && ok { ok := encode_value(&h, &ts, elem, buf + i * elem.words, &mut acc); i := i + 1 }
+          ok
+        }
+      }
+      NFn(_, _, _, _) => {
+        let env := word(&h, src)
+        let id := word(&h, env + 1)
+        let valid := if id >= host_base() {
+          match host_function(&ts, id) {
+            Some(f) => if f.saveable { *acc := Cons(TT(f.name), Cons(TK("host"), acc)); true } else { false }
+            None => false
+          }
+        } else { *acc := Cons(TN(Nat::of_u64(id)), acc); true }
+        valid && match capture_types(&ts, id) {
+          None => false
+          Some(xs) => encode_captures(&h, &ts, xs, env + 2, &mut acc)
+        }
+      }
+      _ => {
+        let tag := match d.ty { NPair(_, _) => 0, _ => word(&h, src) }
+        match List::nth(&d.variants, Nat::of_u64(tag)) {
+          None => false
+          Some(v) => {
+            *acc := Cons(TT(v.name), Cons(TT(type_name(d.ty)), acc))
+            encode_fields(&h, &ts, v.fields, src, &mut acc)
+          }
+        }
+      }
+    }
+  }
+  fn encode_fields(h: &Heap, ts: &Types, fields: List(Field), src: u64, acc: &mut List(Tok)): Bool ! {div, overflow} {
+    match fields {
+      Nil => true
+      Cons(f, rest) => match find(&ts, f.ty) {
+        None => false
+        Some(d) => {
+          *acc := Cons(label(f.label), acc)
+          let at := match f.storage { NDirect => src + f.offset, _ => word(&h, src + f.offset) + 1 }
+          encode_value(&h, &ts, d, at, &mut acc) && encode_fields(&h, &ts, rest, src, &mut acc)
+        }
+      }
+    }
+  }
+  fn encode_captures(h: &Heap, ts: &Types, xs: List(NTy), addr: u64, acc: &mut List(Tok)): Bool ! {div, overflow} {
+    match xs {
+      Nil => true
+      Cons(t, rest) => match find(&ts, t) {
+        None => false
+        Some(d) => encode_value(&h, &ts, d, addr, &mut acc) && encode_captures(&h, &ts, rest, addr + d.words, &mut acc)
+      }
+    }
+  }
+}
+
+fn capture_words(ts: &Types, xs: List(NTy)): Option(u64) ! {div, overflow} {
+  match xs {
+    Nil => Some(0)
+    Cons(t, rest) => match #(find(&ts, t), capture_words(&ts, rest)) { #(Some(d), Some(n)) => Some(d.words + n), _ => None }
+  }
+}
+fn variant(vs: List(Variant), name: Text, index: u64): Option(u64 × Variant) ! {div, overflow} {
+  match vs {
+    Nil => None
+    Cons(v, rest) => if v.name == name { Some(#(index, v)) } else { variant(rest, name, index + 1) }
+  }
+}
+fn consume_label(xs: List(Tok), expected: Option(Text)): Option(List(Tok)) {
+  match expected {
+    None => expect_tag(xs, "unlabelled")
+    Some(l) => match take_text(xs) { Some(t) => if t.value == l { Some(t.rest) } else { None }, None => None }
+  }
+}
+fn scalar(h: &mut Heap, dst: u64, xs: List(Tok), max: u64): Option(List(Tok)) {
+  match take_nat(xs) {
+    None => None
+    Some(g) => if g.value <= Nat::of_u64(max) && write_word(&mut h.mem, dst, U64::of_nat(g.value)) { Some(g.rest) } else { None }
+  }
+}
+
+mutual {
+  pub fn decode_value(h: &mut Heap, ts: &Types, d: Descriptor, dst: u64, xs: List(Tok)): Option(List(Tok)) ! {div, overflow, divzero} {
+    match d.ty {
+      NRef(_) => decode_borrow(&mut h, dst, xs)
+      NRefMut(_) => decode_borrow(&mut h, dst, xs)
+      NStd("$type", Nil) => match xs {
+        Cons(TK("type"), Cons(TT(name), Cons(TT(hash), rest))) => match saved_type_id(&ts, name, hash) {
+          Some(id) => { put(&mut h, dst, id); Some(rest) }, None => None
+        }
+        _ => None
+      }
+      NStd("$continuation", _) => match xs { Cons(TK("continuation"), rest) => scalar(&mut h, dst, rest, 18446744073709551615), _ => None }
+      NInt(_) => scalar(&mut h, dst, xs, 18446744073709551615)
+      NFloat => scalar(&mut h, dst, xs, 18446744073709551615)
+      NBool => scalar(&mut h, dst, xs, 1)
+      NUnit => expect_tag(xs, "unit")
+      NText => match take_text(xs) {
+        None => None
+        Some(t) => {
+          let at := allocate(&mut h, text_words(&t.value))
+          let base := write_text(&mut h.mem, at, 18446744073709551615, &t.value)
+          put(&mut h, dst, base)
+          Some(t.rest)
+        }
+      }
+      NVec(t) => match #(find(&ts, t), take_nat(xs)) {
+        #(Some(elem), Some(g)) => if g.value > List::length(g.rest) { None } else {
+          let n := U64::of_nat(g.value)
+          let header := allocate(&mut h, 3)
+          let buf := allocate(&mut h, n * elem.words)
+          put(&mut h, dst, header)
+          put(&mut h, header, buf)
+          put(&mut h, header + 1, n)
+          put(&mut h, header + 2, n)
+          var tail := Some(g.rest)
+          var i: u64 := 0
+          while i < n {
+            match tail { None => { i := n }, Some(tokens) => { tail := decode_value(&mut h, &ts, elem, buf + i * elem.words, tokens); i := i + 1 } }
+          }
+          tail
+        }
+        _ => None
+      }
+      NFn(_, _, _, _) => match saved_function(&ts, xs) {
+        None => None
+        Some(g) => {
+          let id := g.fst
+          match capture_types(&ts, id) {
+            None => None
+            Some(caps) => match capture_words(&ts, caps) {
+              None => None
+              Some(n) => {
+                let env := allocate(&mut h, 2 + n)
+                put(&mut h, dst, env)
+                put(&mut h, env, 18446744073709551615)
+                put(&mut h, env + 1, id)
+                decode_captures(&mut h, &ts, caps, env + 2, g.snd)
+              }
+            }
+          }
+        }
+      }
+      _ => match xs {
+        Cons(TT(name), Cons(TT(ctor), rest)) => if name != type_name(d.ty) { None } else {
+          match variant(d.variants, ctor, 0) {
+            None => None
+            Some(v) => {
+              match d.ty { NPair(_, _) => {}, _ => put(&mut h, dst, v.fst) }
+              decode_fields(&mut h, &ts, v.snd.fields, dst, rest)
+            }
+          }
+        }
+        _ => None
+      }
+    }
+  }
+  fn decode_fields(h: &mut Heap, ts: &Types, fields: List(Field), dst: u64, xs: List(Tok)): Option(List(Tok)) ! {div, overflow, divzero} {
+    match fields {
+      Nil => Some(xs)
+      Cons(f, more) => match #(find(&ts, f.ty), consume_label(xs, f.label)) {
+        #(Some(d), Some(tail)) => {
+          let slot := dst + f.offset
+          let addr := match f.storage {
+            NDirect => slot
+            _ => {
+              let base := allocate(&mut h, 1 + d.words)
+              put(&mut h, base, 18446744073709551615)
+              put(&mut h, slot, base)
+              base + 1
+            }
+          }
+          match decode_value(&mut h, &ts, d, addr, tail) { None => None, Some(rest) => decode_fields(&mut h, &ts, more, dst, rest) }
+        }
+        _ => None
+      }
+    }
+  }
+  fn decode_captures(h: &mut Heap, ts: &Types, caps: List(NTy), addr: u64, xs: List(Tok)): Option(List(Tok)) ! {div, overflow, divzero} {
+    match caps {
+      Nil => Some(xs)
+      Cons(t, rest) => match find(&ts, t) {
+        None => None
+        Some(d) => match decode_value(&mut h, &ts, d, addr, xs) {
+          None => None
+          Some(tail) => decode_captures(&mut h, &ts, rest, addr + d.words, tail)
+        }
+      }
+    }
+  }
+}

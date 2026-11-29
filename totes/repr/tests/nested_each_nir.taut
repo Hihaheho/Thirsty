@@ -1,0 +1,19 @@
+// Fixture for both the host and the interpreter tests. In a tote named api,
+// build src/world.taut with:
+// tauto build --backend llvm --emit nir --export 'api::*' -o world.nir src/world.taut
+// The fixture retains the emitted List declaration, operations and two functions.
+//
+// pub(open) effect wait(n: i64): Unit resume ω
+// pub(open) effect visit(n:i64): Unit resume ω
+// fn each(xs: List(i64), f: &((i64) -> Unit ! {wait, visit, overflow})): Unit ! {wait, visit, overflow} {
+//   match xs { Nil => #(), Cons(x, rest) => { f(x); each(rest, f) } }
+// }
+// pub fn entry(): Unit ! {wait, visit, overflow} {
+//   each([1, 2], (x: i64) => {
+//     each([3, 4], (y: i64) => { perform visit(x * 10 + y); perform wait(3) })
+//   })
+// }
+// #()
+pub fn nested_each_nir(): Text {
+  "data shared enum List<'A> clone {\n  List::Nil,\n  List::Cons('A, shared List('A)),\n}\n\nop 2 visit(i64): Unit resume ω\nop 3 api::src::world::wait(i64): Unit resume ω\n\nfn entry@1(): Unit M = {\n  let anf#7 := List::Nil: List(i64);\n  let anf#8 := List::Cons(2i64, move anf#7): List(i64);\n  let anf#16 := List::Cons(1i64, move anf#8): List(i64);\n  let anf#15 := closure pure(x#1: i64) -> Unit as fn(i64) -> Unit copy M => {\n    let anf#9 := List::Nil: List(i64);\n    let anf#10 := List::Cons(4i64, move anf#9): List(i64);\n    let anf#14 := List::Cons(3i64, move anf#10): List(i64);\n    let anf#13 := closure(y#2: i64) -> Unit as fn(i64) -> Unit copy M => {\n      {\n        let anf#11 := mul<i64>(copy x#1, 10i64);\n        let anf#12 := add<i64>(move anf#11, copy y#2);\n        perform visit(move anf#12) resume ω instance(i64) -> Unit legacy: Unit\n      };\n      perform api::src::world::wait(3i64) resume ω instance(i64) -> Unit legacy: Unit\n    };\n    {\n      let temporary#4294967295 := move anf#13;\n      {\n        let dropped_after#4294967294 := api::src::world::each@2(move anf#14, &temporary#4294967295) tier M unwind {\n          builtin drop(move temporary#4294967295): Unit;\n        }: Unit;\n        builtin drop(move temporary#4294967295): Unit;\n        move dropped_after#4294967294\n      }\n    }\n  };\n  {\n    let temporary#4294967293 := move anf#15;\n    {\n      let dropped_after#4294967292 := api::src::world::each@2(move anf#16, &temporary#4294967293) tier M unwind {\n        builtin drop(move temporary#4294967293): Unit;\n      }: Unit;\n      builtin drop(move temporary#4294967293): Unit;\n      move dropped_after#4294967292\n    }\n  }\n}\n\nfn api::src::world::each@2(xs#3: List(i64), fnref f#4: &fn(i64) -> Unit shared M): Unit M = match xs#3 {\n  List::Nil => {\n    let dropped_after#4294967291 := ();\n    builtin drop(move xs#3): Unit;\n    move dropped_after#4294967291\n  },\n  List::Cons(x#5: i64, rest#6: List(i64)) => {\n    f#4(copy x#5) tier M unwind {\n      builtin drop(move rest#6): Unit;\n    }: Unit;\n    api::src::world::each@2(move rest#6, &f#4) tier M: Unit\n  },\n}\n\n"
+}

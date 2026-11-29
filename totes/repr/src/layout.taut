@@ -1,0 +1,80 @@
+import llvm::layout { l_any_borrow_ty }
+import std::text
+import nir::model { NTy, n_ty_parts, n_ty_word }
+import std::text_ops
+
+fn type_head(t: NTy): Text {
+  match t {
+    NInt(_) => n_ty_word(t)
+    NBool => "Bool"
+    NText => "Text"
+    NUnit => "Unit"
+    NNever => "Never"
+    NFloat => "Float"
+    NFloat32 => "Float32"
+    NBuf => "Buf"
+    NShown => "Shown"
+    NVec(_) => "Vec"
+    NArray(_) => "Array"
+    NSlice(_) => "Slice"
+    NOption(_) => "Option"
+    NInfo(_) => "Info"
+    NBudgetAnswer(_) => "BudgetAnswer"
+    NResult(_, _) => "Result"
+    NPair(_, _) => "Pair"
+    NSharedVar(_, _) => "SharedVar"
+    NStd(name, _) => name
+    NUnion(id) => concat("union ", Text::of_nat(id))
+    NFn(_, _, _, _) => "fn"
+    NRef(_) => "&"
+    NRefMut(_) => "&mut"
+    NData(name, _) => name
+    NParam(name) => name
+  }
+}
+
+mutual {
+  pub fn type_name(t: NTy): Text ! {div} {
+    match n_ty_parts(t) {
+      Nil => type_head(t)
+      Cons(x, xs) => Text::concat_all([type_head(t), "(", type_name(x), remaining_names(xs), ")"])
+    }
+  }
+
+  fn remaining_names(xs: List(NTy)): Text ! {div} {
+    match xs {
+      Nil => ""
+      Cons(x, rest) => Text::concat_all([", ", type_name(x), remaining_names(rest)])
+    }
+  }
+}
+
+fn missing(t: NTy, reason: Text): Option(Text) ! {div} {
+  Some(Text::concat_all(["配置が決まっていない型 ", type_name(t), "（", reason, "）"]))
+}
+
+pub fn layout_refusal(t: NTy): Option(Text) ! {div} {
+  match t {
+    NShown => missing(t, "Values は Shown の幅だけを定め、参照先の配置を定めていない")
+    NFloat32 => missing(t, "Float32 のビット配置が文書にない")
+    NArray(_) => missing(t, "LLVM backend の Values に Array の配置がない")
+    NSlice(_) => missing(t, "LLVM backend の Values に Slice の配置がない")
+    NBuf => missing(t, "LLVM backend の Values に Buf の配置がない")
+    NUnion(_) => missing(t, "LLVM backend は union の配置に対応していない")
+    NInfo(_) => missing(t, "LLVM backend は budget の配置に対応していない")
+    NBudgetAnswer(_) => missing(t, "LLVM backend は budget の配置に対応していない")
+    NSharedVar(_, _) => missing(t, "closure と共有する var の配置がない")
+    NParam(_) => missing(t, "型引数が具体化されていない")
+    NVec(NRef(_)) => missing(t, "LLVM backend は借用を要素とする Vec に対応していない")
+    NVec(NRefMut(_)) => missing(t, "LLVM backend は借用を要素とする Vec に対応していない")
+    NStd("$type", Nil) => None
+    NStd("$continuation", Cons(_, Cons(_, Nil))) => None
+    NStd(name, args) => if name == "Slots" {
+      match args {
+        Cons(_, Cons(_, Cons(_, Nil))) => if l_any_borrow_ty(args) { missing(t, "LLVM backend は借用を含む Slots に対応していない") } else { None }
+        _ => missing(t, "Slots は state・mark・element の三つの型を必要とする")
+      }
+    } else { missing(t, "この組み込み型固有の配置がない") }
+    _ => None
+  }
+}

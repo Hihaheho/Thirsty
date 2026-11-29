@@ -1,0 +1,10 @@
+import "trigger.taut" { trigger }
+
+pub struct AddedHealth { entity: i64 }
+
+@trigger!("clamp") => fn clamp::trigger
+pub fn clamp(event: AddedHealth): Unit {
+  if event.entity == 0 { #() } else { #() }
+}
+
+fn fired(event: AddedHealth): Unit { (clamp::trigger().run)(event) }

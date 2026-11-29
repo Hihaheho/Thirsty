@@ -1,0 +1,399 @@
+import api::codec { Tok, read_tokens, render }
+
+import nir::model { NTy, NWidth }
+import "../src/compile.taut" { compile }
+import "../src/isa.taut" { Image, Argument }
+import "../src/interpreter.taut" { Machine, start, drive, Halt }
+import "../src/fiber.taut" { Fiber, LoadedFiber, CodeOrigin, code_origin, park_registered, park, save_call, save_fiber, load_fiber, resume_fiber, resume_loaded, loaded_image, release_fiber, release_loaded }
+import "../src/pages.taut" { Heap, heap, mark, rewind, allocate }
+import "../src/pool.taut" { Pool, store_pool, live }
+import "../src/memory.taut" { read_word, write_word }
+import "../src/view.taut" { ctor_name, handle_at }
+import "../src/build.taut" { int_value }
+import "../src/types.taut" { find }
+import "../src/fuel.taut" { current }
+
+fn save_source(): Text {
+  "data shared enum Save clone { Save::Saved, Save::Loaded, }\nop 0 save(Text): Save resume ω\nfn request@0(): Save M = perform save(\"world\") resume ω instance(Text) -> Save legacy: Save"
+}
+fn returns_variant(h: &mut Heap, img: &Image, machine: Machine, tag: Text): Bool ! {div, overflow, divzero} {
+  var m := machine
+  match drive(&mut h, &img, &mut m).halt {
+    Value(addr) => ctor_name(&h, &img.types, handle_at(NData("Save", Nil), addr)) == Ok(tag)
+    _ => false
+  }
+}
+
+fn saved_text(h: &mut Heap, img: &Image, store: &mut Pool): Result(Text, Text) ! {div, overflow, divzero} {
+  let dst := allocate(&mut h, 1)
+  match start(&mut h, &img, 0, Nil, 0, dst, 8) {
+    Err(e) => Err(e)
+    Ok(initial) => {
+      var m := initial
+      match drive(&mut h, &img, &mut m).halt {
+        Performed(_) => match park(&mut h, &mut store, &img, &m, 1) {
+          Err(e) => Err(e)
+          Ok(f) => {
+            var fiber := f
+            match save_call(&mut h, &img, save_source(), &mut fiber, dst) {
+              Err(e) => Err(e)
+              Ok(pair) => {
+                let ok := returns_variant(&mut h, &img, pair.snd, "Saved")
+                let freed := release_fiber(&mut h, &mut store, &img, &mut fiber)
+                if ok && freed { Ok(pair.fst) } else { Err("did not resume with Saved") }
+              }
+            }
+          }
+        }
+        _ => Err("save did not stop")
+      }
+    }
+  }
+}
+
+perform test("save returns Saved and its file loads into a fresh heap with Loaded", () => {
+  let result := handle {
+    var h := heap(true)
+    var p := store_pool()
+    match compile(save_source()) {
+      Err(e) => Err(e)
+      Ok(img) => match saved_text(&mut h, &img, &mut p) {
+        Err(e) => Err(e)
+        Ok(file) => {
+          var fresh := heap(true)
+          var store := store_pool()
+          match load_fiber(&mut fresh, &mut store, 9, file) {
+            Err(e) => Err(e)
+            Ok(saved) => {
+              var loaded := saved
+              let dst := allocate(&mut fresh, 1)
+              match resume_loaded(&mut fresh, &mut loaded, dst) {
+                Err(e) => Err(e)
+                Ok(m) => {
+                  let ok := returns_variant(&mut fresh, loaded_image(&loaded), m, "Loaded")
+                  let freed := release_loaded(&mut fresh, &mut store, &mut loaded)
+                  if ok && freed { Ok(()) } else { Err("did not resume with Loaded") }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match result { Err(e) => expect(false, e), Ok(_) => expect(true, "typed save and load") }
+})
+
+fn second_wait(h: &mut Heap, img: &Image, p: &mut Pool, f: &mut Fiber): Result(Fiber, Text) ! {div, overflow, divzero} {
+  let tmp := allocate(&mut h, 1)
+  let wrote := write_word(&mut h.mem, tmp, 11)
+  let dst := allocate(&mut h, 1)
+  match resume_fiber(&mut h, &img, &mut f, NInt(NW64), tmp, dst) {
+    Err(e) => Err(e)
+    Ok(restored) => {
+      var m := restored
+      match drive(&mut h, &img, &mut m).halt {
+        Performed(_) => park(&mut h, &mut p, &img, &m, 2)
+        _ => Err("did not stop again")
+      }
+    }
+  }
+}
+
+fn two_waits(img: &Image): Result(Unit, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  var p := store_pool()
+  let checkpoint := mark(&h)
+  let n := allocate(&mut h, 1)
+  let wrote := write_word(&mut h.mem, n, 3)
+  let dst := allocate(&mut h, 1)
+  match start(&mut h, &img, 0, [Argument { src: n, words: 1 }], 0, dst, 8) {
+    Err(e) => Err(e)
+    Ok(initial) => {
+      var m := initial
+      match drive(&mut h, &img, &mut m).halt {
+        Performed(_) => match park(&mut h, &mut p, &img, &m, 1) {
+          Err(e) => Err(e)
+          Ok(first) => {
+            var a := first
+            rewind(&mut h, checkpoint)
+            match second_wait(&mut h, &img, &mut p, &mut a) {
+              Err(e) => Err(e)
+              Ok(second) => {
+                var b := second
+                rewind(&mut h, checkpoint)
+                let freed := release_fiber(&mut h, &mut p, &img, &mut a)
+                let tmp := allocate(&mut h, 1)
+                let wrote := write_word(&mut h.mem, tmp, 5)
+                let dest := allocate(&mut h, 1)
+                match resume_fiber(&mut h, &img, &mut b, NInt(NW64), tmp, dest) {
+                  Err(e) => Err(e)
+                  Ok(next) => {
+                    var running := next
+                    let ok := match drive(&mut h, &img, &mut running).halt {
+                      Value(addr) => read_word(&h.mem, addr) == Some(19)
+                      _ => false
+                    }
+                    let dropped := release_fiber(&mut h, &mut p, &img, &mut b)
+                    if ok && dropped && freed { Ok(()) } else { Err("wrong typed wait result") }
+                  }
+                }
+              }
+            }
+          }
+        }
+        _ => Err("first wait did not stop")
+      }
+    }
+  }
+}
+
+perform test("two waits preserve caller and callee locals after poisoning both old runs", () => {
+  let source := "op 0 wait(i64): i64 resume ω\nfn outer@0(n#0: i64): i64 M = { let x#1 := inner@1(n#0) tier M: i64; add<i64>(n#0, x#1) }\nfn inner@1(n#0: i64): i64 M = { let a#1 := perform wait(n#0) resume ω: i64; let b#2 := perform wait(a#1) resume ω: i64; add<i64>(a#1, b#2) }"
+  let r := handle { match compile(source) { Err(e) => Err(e), Ok(img) => two_waits(&img) } } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Err(e) => expect(false, e), Ok(_) => expect(true, "3 + 11 + 5") }
+})
+
+fn load_returns(h: &mut Heap, p: &mut Pool, file: Text, reused: Bool): Bool ! {div, overflow, divzero} {
+  match load_fiber(&mut h, &mut p, 4, file) {
+    Err(_) => false
+    Ok(saved) => {
+      var loaded := saved
+      let from_isa := match code_origin(&loaded) { ReusedIsa => true, RebuiltNir => false }
+      let dst := allocate(&mut h, 1)
+      let ok := match resume_loaded(&mut h, &mut loaded, dst) {
+        Err(_) => false
+        Ok(m) => returns_variant(&mut h, loaded_image(&loaded), m, "Loaded")
+      }
+      let freed := release_loaded(&mut h, &mut p, &mut loaded)
+      ok && freed && from_isa == reused
+    }
+  }
+}
+
+perform test("each saved code representation can recover the caller independently", () => {
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    match compile(save_source()) {
+      Err(_) => false
+      Ok(img) => match saved_text(&mut h, &img, &mut p) {
+        Err(_) => false
+        Ok(file) => match read_tokens(file) {
+          Some(Cons(version, Cons(source, Cons(code, Cons(hash, tail))))) => {
+            let bad_source := TT("not NIR")
+            let bad_code := TT("not bytecode")
+            let isa_only := render(&Cons(version, Cons(bad_source, Cons(code, Cons(hash, tail)))))
+            let nir_only := render(&Cons(version, Cons(source, Cons(bad_code, Cons(hash, tail)))))
+            let broken := render(&Cons(version, Cons(bad_source, Cons(bad_code, Cons(hash, tail)))))
+            let old := render(&Cons(TK("old fiber"), Cons(source, Cons(code, Cons(hash, tail)))))
+            load_returns(&mut h, &mut p, isa_only, true) && load_returns(&mut h, &mut p, nir_only, false) &&
+              match load_fiber(&mut h, &mut p, 5, broken) { Err(e) => e == "missing continuation code", Ok(_) => false } &&
+              match load_fiber(&mut h, &mut p, 6, old) { Err(e) => e == "fiber save format version", Ok(_) => false }
+          }
+          _ => false
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "load ISA 3 alone, rebuild from NIR alone, diagnose both missing and unknown file versions")
+})
+
+fn integer_file(source: Text, input: i64): Result(Text, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  var store := store_pool()
+  match compile(source) {
+    Err(e) => Err(e)
+    Ok(img) => {
+      let dst := allocate(&mut h, 1)
+      match start(&mut h, &img, 0, Nil, 0, dst, 7) {
+        Err(e) => Err(e)
+        Ok(initial) => {
+          var m := initial
+          match drive(&mut h, &img, &mut m).halt {
+            Performed(_) => match park(&mut h, &mut store, &img, &m, 7) {
+              Err(e) => Err(e)
+              Ok(stopped) => {
+                var fiber := stopped
+                let wake := int_value(&mut h, input)
+                let file := save_fiber(&mut h, &img, source, &fiber, wake)
+                let freed := release_fiber(&mut h, &mut store, &img, &mut fiber)
+                file
+              }
+            }
+            _ => Err("expected host perform")
+          }
+        }
+      }
+    }
+  }
+}
+
+fn loaded_integer(h: &mut Heap, f: &mut LoadedFiber, dst: u64): Result(u64, Text) ! {div, overflow, divzero} {
+  match resume_loaded(&mut h, &mut f, dst) {
+    Err(e) => Err(e)
+    Ok(machine) => {
+      var m := machine
+      match drive(&mut h, loaded_image(&f), &mut m).halt {
+        Value(addr) => match read_word(&h.mem, addr) { Some(v) => Ok(v), None => Err("bad result") }
+        Stuck(e) => Err(e)
+        Trapped(e) => Err(concat("trap: ", e))
+        _ => Err("did not finish")
+      }
+    }
+  }
+}
+perform test("a borrow of a frame local round trips and omega resumes twice", () => {
+  let source := "op 0 ask(): i64 resume ω\nfn read_again@1(): i64 M = { let n#1 := 3i64; let ref borrowed#2 := &n#1; let reply#3 := perform ask() resume ω instance() -> i64 legacy: i64; add<i64>(copy borrowed#2, copy reply#3) }"
+  let r := handle { match integer_file(source, 7) {
+    Err(e) => Err(e)
+    Ok(file) => {
+      var h := heap(true)
+      var store := store_pool()
+      match load_fiber(&mut h, &mut store, 11, file) {
+        Err(e) => Err(e)
+        Ok(saved) => {
+          var f := saved
+          let mark0 := mark(&h)
+          let a := allocate(&mut h, 1)
+          let first := loaded_integer(&mut h, &mut f, a)
+          rewind(&mut h, mark0)
+          let b := allocate(&mut h, 1)
+          let second := loaded_integer(&mut h, &mut f, b)
+          let released := release_loaded(&mut h, &mut store, &mut f)
+          match #(first, second) { #(Ok(10), Ok(10)) => Ok(()), #(Err(e), _) => Err(e), _ => Err("wrong relocated borrow") }
+        }
+      }
+    }
+  } } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(_) => expect(true, "borrow addresses reconstructed per resume"), Err(e) => expect(false, e) }
+})
+perform test("a loaded one-shot continuation rejects a second resume", () => {
+  let source := "op 0 once(): i64 resume 1\nfn once@0(): i64 M = perform once() resume 1: i64"
+  let r := handle { match integer_file(source, 9) {
+    Err(e) => Err(e)
+    Ok(file) => {
+      var h := heap(true)
+      var store := store_pool()
+      match load_fiber(&mut h, &mut store, 2, file) {
+        Err(e) => Err(e)
+        Ok(saved) => {
+          var f := saved
+          let dst := allocate(&mut h, 1)
+          let first := loaded_integer(&mut h, &mut f, dst)
+          let second := loaded_integer(&mut h, &mut f, dst)
+          let released := release_loaded(&mut h, &mut store, &mut f)
+          match #(first, second) { #(Ok(9), Err("resume")) => Ok(()), #(Err(e), _) => Err(e), _ => Err("spent result") }
+        }
+      }
+    }
+  } } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(_) => expect(true, "one-shot spent"), Err(e) => expect(false, e) }
+})
+
+fn saved_result(source: Text, wake: i64, expected: u64): Result(Unit, Text) ! {div, overflow, divzero} {
+  match integer_file(source, wake) {
+    Err(e) => Err(e)
+    Ok(file) => {
+      var h := heap(true)
+      var store := store_pool()
+      match load_fiber(&mut h, &mut store, 73, file) {
+        Err(e) => Err(e)
+        Ok(saved) => {
+          var f := saved
+          let dst := allocate(&mut h, 1)
+          let resumed := loaded_integer(&mut h, &mut f, dst)
+          let released := release_loaded(&mut h, &mut store, &mut f)
+          match resumed { Err(e) => Err(e), Ok(n) => if released && n == expected { Ok(()) } else { Err("wrong resumed value") } }
+        }
+      }
+    }
+  }
+}
+perform test("a local handler installed in an outer frame survives a host wait and load", () => {
+  let source := "op 0 wait(): i64 resume ω\nop 1 caught(i64): i64 resume ω\nfn outer@0(): i64 M = handle 0 M do inner@1() tier M: i64 with { suspend caught(x#1: i64) params(i64) answer i64 => add<i64>(x#1, 2i64), }: i64\nfn inner@1(): i64 M = { let n#0 := perform wait() resume ω: i64; perform caught(n#0) resume ω: i64 }"
+  let r := handle { saved_result(source, 11, 13) } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(_) => expect(true, "reconstructed handler sees the restored outer frame"), Err(e) => expect(false, e) }
+})
+
+perform test("host wait in a handler arm saves its suspended child and resumes it", () => {
+  let source := "op 0 inner(): i64 resume 1\nop 1 wait(): i64 resume ω\nfn main@0(): i64 M = handle 0 M do child@1() tier M: i64 with { suspend inner() params() answer i64 k k#1 => { let value#2 := perform wait() resume ω: i64; let x#3 := resume k#1(value#2): i64; add<i64>(x#3, 3i64) }, }: i64\nfn child@1(): i64 M = { let n#0 := perform inner() resume 1: i64; add<i64>(n#0, 2i64) }"
+  let r := handle { saved_result(source, 5, 10) } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(_) => expect(true, "callee and arm remain linked"), Err(e) => expect(false, e) }
+})
+perform test("host wait in a resumed child restores the return to its suspended arm", () => {
+  let source := "op 0 inner(): i64 resume ω\nop 1 wait(): i64 resume ω\nfn main@0(): i64 M = handle 0 M do child@1() tier M: i64 with { suspend inner() params() answer i64 k k#1 => { let x#3 := resume k#1(4i64): i64; add<i64>(x#3, 3i64) }, }: i64\nfn child@1(): i64 M = { let n#0 := perform inner() resume ω: i64; let reply#1 := perform wait() resume ω: i64; add<i64>(n#0, reply#1) }"
+  let r := handle { saved_result(source, 5, 12) } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(_) => expect(true, "caller receives the resumed child's result"), Err(e) => expect(false, e) }
+})
+
+fn saved_aliases(quantity: Text): Result(u64, Text) ! {div, overflow, divzero} {
+  let source := concat(concat(concat(concat("op 0 wait(): i64 resume ω\nop 1 ask(): i64 resume ", quantity), "\nfn main@0(): i64 A = handle 0 M m kept detached do perform ask() resume "), quantity), ": i64 with { suspend ask() params() answer i64 k k#1 => { let f#2 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(7i64): i64; let g#3 := closure() -> i64 as fn() -> i64 shared S clones(k#1) => resume k#1(8i64): i64; let wake#4 := perform wait() resume ω: i64; let first#5 := f#2() tier S: i64; let second#6 := g#3() tier S: i64; add<i64>(first#5, second#6) }, }: i64")
+  match integer_file(source, 0) {
+    Err(e) => Err(e)
+    Ok(file) => {
+      var h := heap(true)
+      let padding := allocate(&mut h, 29)
+      var store := store_pool()
+      match load_fiber(&mut h, &mut store, 73, file) {
+        Err(e) => Err(e)
+        Ok(saved) => {
+          var f := saved
+          let dst := allocate(&mut h, 1)
+          let result := loaded_integer(&mut h, &mut f, dst)
+          let released := release_loaded(&mut h, &mut store, &mut f)
+          if released { result } else { Err("release") }
+        }
+      }
+    }
+  }
+}
+
+perform test("two saved closures resume the same detached omega continuation", () => {
+  let r := handle { saved_aliases("ω") } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(n) => expect(n == 15, "both results"), Err(e) => expect(false, e) }
+})
+
+perform test("two saved closures share a detached one-shot spent flag", () => {
+  let r := handle { saved_aliases("1") } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Err(e) => expect(e == "trap: resume", e), Ok(_) => expect(false, "resumed twice") }
+})
+
+perform test("a Pair with a borrowed field survives a host wait and load", () => {
+  let source := "op 2 ask(): i64 resume ω\nfn probe@1(): i64 M = {\n  let n#1 := 3i64;\n  let borrowed#2 := Pair::Mk(fst = &n#1, snd = 2i64): Pair(&i64, i64);\n  let reply#3 := perform ask() resume ω instance() -> i64 legacy unwind {\n    builtin drop(move borrowed#2): Unit;\n  }: i64;\n  {\n    let dropped_after#4294967295 := {\n      let anf#4 := copy deref(copy borrowed#2.fst[0]: &i64): i64;\n      let anf#5 := add<i64>(move anf#4, copy borrowed#2.snd[1]: i64);\n      add<i64>(move anf#5, copy reply#3)\n    };\n    builtin drop(move borrowed#2): Unit;\n    move dropped_after#4294967295\n  }\n}\n"
+  let r := handle { saved_result(source, 7, 12) } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match r { Ok(_) => expect(true, "restored Pair"), Err(e) => expect(false, e) }
+})
+
+perform test("one-shot wait refuses a mutable borrow of a Vec element", () => {
+  // Emitted NIR of the callee. Supply the Vec buffer and element borrow as
+  // caller-owned words, as at the boundary after Vec::get_mut succeeds.
+  let source := "op 2 pause(): Unit resume 1\nfn change@1(refmut item#1: &mut i64): i64 O = { perform pause() resume 1 instance() -> Unit legacy: Unit; set item#1 := 9i64; copy deref((item#1: &mut i64)): i64 }"
+  let result := handle {
+    var h := heap(true)
+    var p := store_pool()
+    let header := allocate(&mut h, 3)
+    let data := allocate(&mut h, 1)
+    let arg := allocate(&mut h, 1)
+    let dst := allocate(&mut h, 1)
+    let ready := write_word(&mut h.mem, header, data) && write_word(&mut h.mem, header+1, 1) &&
+      write_word(&mut h.mem, header+2, 1) && write_word(&mut h.mem, data, 7) && write_word(&mut h.mem, arg, data)
+    match compile(source) {
+      Err(e) => e
+      Ok(img) => match start(&mut h, &img, 0, [Argument { src: arg, words: 1 }], 0, dst, 8) {
+        Err(e) => e
+        Ok(initial) => {
+          var m := initial
+          match drive(&mut h, &img, &mut m).halt {
+            Performed(_) => match park_registered(&mut h, &mut p, &img, &m, 1, "game::change") {
+              Err(e) => if ready && read_word(&h.mem, data) == Some(7) { e } else { "changed element" }
+              Ok(_) => "published a dangling borrow"
+            }
+            _ => "did not reach wait"
+          }
+        }
+      }
+    }
+  } with { overflow() => "overflow", divzero() => "division by zero" }
+  expect(result == "game::change: item: box の中や Vec の要素を指す借用は、止まる fiber に持てない", result)
+})

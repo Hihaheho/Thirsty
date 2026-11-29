@@ -1,0 +1,9 @@
+// One phase, Go: `sit`.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("nap.systems::primary::Go")],
+    systems: [SystemPlacement { phase: phase("nap.systems::primary::Go"), body: system("nap.systems::sit") }],
+  }
+}

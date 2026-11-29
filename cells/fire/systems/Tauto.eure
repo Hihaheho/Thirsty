@@ -1,0 +1,18 @@
+package {
+  name = "fire-systems"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../totes/api" }
+  macros { path = "../../../totes/macros" }
+  scheduler { path = "../../../totes/scheduler" }
+  random { path = "../../../totes/random" }
+  world { path = "../../world/components" }
+  fire { path = "../components" }
+  health { path = "../../health/components" }
+  wood { path = "../../wood/components" }
+  water { path = "../../water/components" }
+}

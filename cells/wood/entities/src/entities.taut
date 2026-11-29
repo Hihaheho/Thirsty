@@ -1,0 +1,47 @@
+// The beam: timber plus position. Health and fire add their parts to the same ids.
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import macros::entity { entity }
+import world::position { Position }
+import wood::wood { Wood }
+
+@entity!("wood::beam-lit") => fn beam_lit::registration
+pub fn beam_lit(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 4, y: 0 }),
+        init(Wood::Timber)
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("wood::beam-mid") => fn beam_mid::registration
+pub fn beam_mid(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 5, y: 0 }),
+        init(Wood::Timber)
+      ],
+    },
+    update: KeepDirty,
+  }
+}
+
+@entity!("wood::beam-end") => fn beam_end::registration
+pub fn beam_end(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [
+        init(Position { x: 6, y: 0 }),
+        init(Wood::Timber)
+      ],
+    },
+    update: KeepDirty,
+  }
+}

@@ -1,0 +1,1530 @@
+// Headless planner: declared nodes, a phase tree, and a mode become schedule data
+// for one tick. Nothing here runs a system, performs an effect, or steps a world.
+// A runtime consumes `Schedule`; this tote does not implement that step.
+//
+// Identity is an i64. `Text` labels are stored beside it. Integers are used so
+// registration order is a number.
+// `TriggerTiming::Independent` carries a label so a caller can name a start-after
+// commit policy without this library freezing committed/snapshot/serializable/relaxed.
+// `Node.isolation` is copied onto the node and is not read by planning.
+
+pub(open) enum QueryRw { Read, Write }
+pub(open) enum RowRw { ReadRow, WriteRow }
+pub(open) enum Lattice { LatRead, LatWrite }
+
+pub(open) struct ComponentAccess { component: i64, rw: QueryRw, match_set: Bool }
+pub(open) struct RowAccess { op: i64, rw: RowRw }
+pub(open) struct Slot { slot: i64, rw: Lattice }
+
+pub(open) struct Access {
+  components: List(ComponentAccess),
+  rows: List(RowAccess),
+  world: List(Lattice),
+  named: List(Slot)
+}
+
+pub(open) enum Kind { System, Effect, Trigger, Middleware }
+
+pub(open) enum TriggerTiming { Inherit, Independent(Text) }
+
+pub(open) struct Node {
+  id: i64,
+  label: Text,
+  kind: Kind,
+  reg_order: i64,
+  timing: TriggerTiming,
+  speculative_ok: Option(Bool),
+  listens_to: Option(i64),
+  wraps: Option(i64),
+  access: Access,
+  isolation: Option(Text)
+}
+
+pub(open) enum Tree {
+  Sequence(List(Tree), Option(i64), Option(i64)),
+  Parallel(List(Tree), Option(i64), Option(i64)),
+  Target(i64, Option(i64), Option(i64))
+}
+
+pub(open) struct Phase { id: i64, label: Text, body: Tree }
+
+pub(open) struct ChildSchedule { after: i64, before: i64, phases: List(Phase) }
+
+pub(open) enum Mode { Serial, Scheduled, Speculative }
+pub(open) struct PlanInput {
+  nodes: List(Node),
+  phases: List(Phase),
+  children: List(ChildSchedule),
+  mode: Mode
+}
+
+pub(open) enum PeriodField { EveryField, OffsetField }
+
+pub(open) enum PlanError {
+  Cycle(List(i64)),
+  UnknownTarget(i64),
+  PeriodConflict(i64, PeriodField, i64, i64),
+  NonPositiveEvery(i64, i64),
+  BetweenReversed(i64, i64),
+  UnknownPhase(i64),
+  InheritAfterIndependent(i64, i64),
+  TickOverflow(i64)
+}
+
+pub(open) struct Wave { nodes: List(i64), conflicts: List(i64 × i64), retry_order: List(i64) }
+
+pub(open) enum SchedStep { Batch(List(i64)), Chain(List(i64)) }
+
+pub(open) enum SpecStep { Batch(List(i64)), Chain(List(i64)), Wave(Wave) }
+
+pub(open) enum ScheduleBody {
+  Serial(List(i64)),
+  Scheduled(List(SchedStep)),
+  Speculative(List(SpecStep))
+}
+
+pub(open) struct Schedule { tick: i64, body: ScheduleBody }
+
+pub(open) enum PlanResult { PlanError(PlanError), Plan(Schedule) }
+
+struct Occurrence { id: i64, every: Option(i64), offset: Option(i64) }
+
+struct Resolved {
+  id: i64,
+  reg_order: i64,
+  every: i64,
+  offset: i64,
+  kind: Kind,
+  timing: TriggerTiming,
+  listens_to: Option(i64),
+  spec_ok: Bool,
+  wraps: Option(i64),
+  access: Access
+}
+
+struct Edge { before: i64, after: i64 }
+struct Piece { ids: List(i64), edges: List(Edge) }
+
+enum FieldFold { FieldNone, FieldOne(i64), FieldBad(i64, i64) }
+enum OneNode { OneBad(PlanError), OneOk(Resolved) }
+enum ResolvedBuild { ResolvedBad(PlanError), ResolvedOk(List(Resolved)) }
+enum EdgeBuild { EdgeBad(PlanError), EdgeOk(List(Edge)) }
+enum ClosedBuild { ClosedBad(PlanError), ClosedOk(List(Edge)) }
+enum Wake { Up, Down, Broke }
+enum WakeBuild { WakeBad(i64), WakeOk(List(Resolved)) }
+enum PlaceMode { PlaceSerial, PlaceScheduled, PlaceSpeculative }
+
+fn nat_lt(a: Nat, b: Nat): Bool {
+  match a {
+    Zero => match b { Zero => false, Succ(_) => true }
+    Succ(a2) => match b { Zero => false, Succ(b2) => nat_lt(a2, b2) }
+  }
+}
+
+fn append<A>(xs: List(A), ys: List(A)): List(A) {
+  match xs { Nil => ys, Cons(h, t) => Cons(h, append(t, ys)) }
+}
+
+fn rev_append<A>(xs: List(A), acc: List(A)): List(A) {
+  match xs { Nil => acc, Cons(h, t) => rev_append(t, Cons(h, acc)) }
+}
+
+fn rev<A>(xs: List(A)): List(A) { rev_append(xs, Nil) }
+
+fn ids_has(x: i64, xs: List(i64)): Bool {
+  match xs { Nil => false, Cons(y, t) => if x == y { true } else { ids_has(x, t) } }
+}
+
+fn cons_unique(x: i64, xs: List(i64)): List(i64) {
+  if ids_has(x, xs) { xs } else { Cons(x, xs) }
+}
+
+fn prefer(nearer: Option(i64), outer: Option(i64)): Option(i64) {
+  match nearer { Some(v) => Some(v), None => outer }
+}
+
+pub fn no_access(): Access {
+  Access { components: Nil, rows: Nil, world: Nil, named: Nil }
+}
+
+pub fn component_access(component: i64, rw: QueryRw, match_set: Bool): Access {
+  Access {
+    components: Cons(ComponentAccess { component: component, rw: rw, match_set: match_set }, Nil),
+    rows: Nil,
+    world: Nil,
+    named: Nil
+  }
+}
+
+fn comp_hit(a: ComponentAccess, b: ComponentAccess): Bool {
+  if a.component == b.component {
+    if a.match_set || b.match_set {
+      true
+    } else {
+      match a.rw {
+        Read => match b.rw { Read => false, Write => true }
+        Write => true
+      }
+    }
+  } else {
+    false
+  }
+}
+
+fn any_comp(xs: List(ComponentAccess), ys: List(ComponentAccess)): Bool {
+  match xs {
+    Nil => false
+    Cons(h, t) => if comp_against(h, ys) { true } else { any_comp(t, ys) }
+  }
+}
+
+fn comp_against(h: ComponentAccess, ys: List(ComponentAccess)): Bool {
+  match ys {
+    Nil => false
+    Cons(y, t) => if comp_hit(h, y) { true } else { comp_against(h, t) }
+  }
+}
+
+fn row_hit(a: RowAccess, b: RowAccess): Bool {
+  if a.op == b.op {
+    match a.rw {
+      ReadRow => match b.rw { ReadRow => false, WriteRow => true }
+      WriteRow => true
+    }
+  } else {
+    false
+  }
+}
+
+fn any_row(xs: List(RowAccess), ys: List(RowAccess)): Bool {
+  match xs {
+    Nil => false
+    Cons(h, t) => if row_against(h, ys) { true } else { any_row(t, ys) }
+  }
+}
+
+fn row_against(h: RowAccess, ys: List(RowAccess)): Bool {
+  match ys {
+    Nil => false
+    Cons(y, t) => if row_hit(h, y) { true } else { row_against(h, t) }
+  }
+}
+
+fn lattice_write(xs: List(Lattice)): Bool {
+  match xs {
+    Nil => false
+    Cons(LatWrite, _) => true
+    Cons(LatRead, t) => lattice_write(t)
+  }
+}
+
+fn world_conflict(a: List(Lattice), b: List(Lattice)): Bool {
+  match a {
+    Nil => false
+    Cons(_, _) => match b {
+      Nil => false
+      Cons(_, _) => if lattice_write(a) { true } else { lattice_write(b) }
+    }
+  }
+}
+
+fn slot_hit(a: Slot, b: Slot): Bool {
+  if a.slot == b.slot {
+    match a.rw {
+      LatRead => match b.rw { LatRead => false, LatWrite => true }
+      LatWrite => true
+    }
+  } else {
+    false
+  }
+}
+
+fn any_slot(xs: List(Slot), ys: List(Slot)): Bool {
+  match xs {
+    Nil => false
+    Cons(h, t) => if slot_against(h, ys) { true } else { any_slot(t, ys) }
+  }
+}
+
+fn slot_against(h: Slot, ys: List(Slot)): Bool {
+  match ys {
+    Nil => false
+    Cons(y, t) => if slot_hit(h, y) { true } else { slot_against(h, t) }
+  }
+}
+
+// One lattice for query rows and effect rows. Read/read is allowed. A write
+// conflicts with a read or a write. `match_set` conflicts with every access of
+// that component, including another `match_set`. WorldState and named
+// middleware/effect dependencies use the same read/write rule. Callers declare
+// those edges; this function does not look inside a function body.
+pub fn conflicts(a: Access, b: Access): Bool ! {} {
+  if any_comp(a.components, b.components) {
+    true
+  } else if any_row(a.rows, b.rows) {
+    true
+  } else if world_conflict(a.world, b.world) {
+    true
+  } else {
+    any_slot(a.named, b.named)
+  }
+}
+
+fn has_edge(before: i64, after: i64, edges: List(Edge)): Bool {
+  match edges {
+    Nil => false
+    Cons(e, t) => if e.before == before && e.after == after { true } else {
+      has_edge(before, after, t)
+    }
+  }
+}
+
+fn add_edge(before: i64, after: i64, edges: List(Edge)): List(Edge) {
+  if has_edge(
+    before,
+    after,
+    edges
+  ) { edges } else { Cons(Edge { before: before, after: after }, edges) }
+}
+
+fn link_one(before: i64, later: List(i64), edges: List(Edge)): List(Edge) {
+  match later {
+    Nil => edges
+    Cons(b, t) => link_one(before, t, add_edge(before, b, edges))
+  }
+}
+
+fn link_all(earlier: List(i64), later: List(i64), edges: List(Edge)): List(Edge) {
+  match earlier {
+    Nil => edges
+    Cons(a, t) => link_all(t, later, link_one(a, later, edges))
+  }
+}
+
+fn sources_acc(edges: List(Edge), k: i64, acc: List(i64)): List(i64) {
+  match edges {
+    Nil => acc
+    Cons(e, t) => if e.after == k { sources_acc(t, k, cons_unique(e.before, acc)) } else {
+      sources_acc(t, k, acc)
+    }
+  }
+}
+
+fn targets_acc(edges: List(Edge), k: i64, acc: List(i64)): List(i64) {
+  match edges {
+    Nil => acc
+    Cons(e, t) => if e.before == k { targets_acc(t, k, cons_unique(e.after, acc)) } else {
+      targets_acc(t, k, acc)
+    }
+  }
+}
+
+fn close_one(k: i64, edges: List(Edge)): List(Edge) {
+  link_all(sources_acc(edges, k, Nil), targets_acc(edges, k, Nil), edges)
+}
+
+fn warshall(ids: List(i64), edges: List(Edge)): List(Edge) {
+  match ids { Nil => edges, Cons(k, t) => warshall(t, close_one(k, edges)) }
+}
+
+fn self_ids(edges: List(Edge), acc: List(i64)): List(i64) {
+  match edges {
+    Nil => rev(acc)
+    Cons(e, t) => if e.before == e.after {
+      if ids_has(e.before, acc) { self_ids(t, acc) } else { self_ids(t, Cons(e.before, acc)) }
+    } else {
+      self_ids(t, acc)
+    }
+  }
+}
+
+fn tree_piece(tree: Tree): Piece {
+  match tree {
+    Target(id, _, _) => Piece { ids: Cons(id, Nil), edges: Nil }
+    Sequence(kids, _, _) => seq_go(kids, Nil, Nil)
+    Parallel(kids, _, _) => par_go(kids, Nil, Nil)
+  }
+}
+
+fn seq_go(trees: List(Tree), prev: List(i64), edges: List(Edge)): Piece {
+  match trees {
+    Nil => Piece { ids: prev, edges: edges }
+    Cons(h, t) => {
+      let p := tree_piece(h)
+      let leaves := p.ids
+      seq_go(t, append(prev, leaves), append(link_all(prev, leaves, edges), p.edges))
+    }
+  }
+}
+
+fn par_go(trees: List(Tree), ids: List(i64), edges: List(Edge)): Piece {
+  match trees {
+    Nil => Piece { ids: ids, edges: edges }
+    Cons(h, t) => {
+      let p := tree_piece(h)
+      par_go(t, append(ids, p.ids), append(edges, p.edges))
+    }
+  }
+}
+
+fn seq_trees(trees: List(Tree)): Piece { seq_go(trees, Nil, Nil) }
+
+fn phase_bodies(phases: List(Phase)): List(Tree) {
+  match phases { Nil => Nil, Cons(p, t) => Cons(p.body, phase_bodies(t)) }
+}
+
+fn child_bodies(children: List(ChildSchedule)): List(Tree) {
+  match children { Nil => Nil, Cons(c, t) => append(phase_bodies(c.phases), child_bodies(t)) }
+}
+
+fn find_phase(id: i64, phases: List(Phase)): Option(Phase) {
+  match phases {
+    Nil => None
+    Cons(p, t) => if p.id == id { Some(p) } else { find_phase(id, t) }
+  }
+}
+
+fn phase_ids(id: i64, phases: List(Phase)): List(i64) {
+  match find_phase(id, phases) { None => Nil, Some(p) => tree_piece(p.body).ids }
+}
+
+fn one_child_edges(c: ChildSchedule, phases: List(Phase)): List(Edge) {
+  let after_ids := phase_ids(c.after, phases)
+  let before_ids := phase_ids(c.before, phases)
+  let inner := seq_trees(phase_bodies(c.phases))
+  append(link_all(after_ids, inner.ids, link_all(inner.ids, before_ids, Nil)), inner.edges)
+}
+
+fn children_edges(children: List(ChildSchedule), phases: List(Phase)): List(Edge) {
+  match children {
+    Nil => Nil
+    Cons(c, t) => append(one_child_edges(c, phases), children_edges(t, phases))
+  }
+}
+
+fn schedule_edges(input: PlanInput): List(Edge) {
+  let parent := seq_trees(phase_bodies(input.phases))
+  append(parent.edges, children_edges(input.children, input.phases))
+}
+
+fn phase_pos(id: i64, phases: List(Phase), i: Nat): Option(Nat) {
+  match phases {
+    Nil => None
+    Cons(p, t) => if p.id == id { Some(i) } else { phase_pos(id, t, Succ(i)) }
+  }
+}
+
+fn one_child_error(c: ChildSchedule, phases: List(Phase)): Option(PlanError) {
+  match phase_pos(c.after, phases, Zero) {
+    None => Some(UnknownPhase(c.after))
+    Some(i) => match phase_pos(c.before, phases, Zero) {
+      None => Some(UnknownPhase(c.before))
+      Some(j) => if nat_lt(i, j) { None } else { Some(BetweenReversed(c.after, c.before)) }
+    }
+  }
+}
+
+fn child_error(children: List(ChildSchedule), phases: List(Phase)): Option(PlanError) {
+  match children {
+    Nil => None
+    Cons(c, t) => match one_child_error(c, phases) {
+      Some(e) => Some(e)
+      None => child_error(t, phases)
+    }
+  }
+}
+
+fn find_node(id: i64, nodes: List(Node)): Option(Node) {
+  match nodes { Nil => None, Cons(n, t) => if n.id == id { Some(n) } else { find_node(id, t) } }
+}
+
+fn unknown_tree(tree: Tree, nodes: List(Node)): Option(i64) {
+  match tree {
+    Target(id, _, _) => match find_node(id, nodes) { None => Some(id), Some(_) => None }
+    Sequence(kids, _, _) => unknown_list(kids, nodes)
+    Parallel(kids, _, _) => unknown_list(kids, nodes)
+  }
+}
+
+fn unknown_list(trees: List(Tree), nodes: List(Node)): Option(i64) {
+  match trees {
+    Nil => None
+    Cons(h, t) => match unknown_tree(
+      h,
+      nodes
+    ) { Some(id) => Some(id), None => unknown_list(t, nodes) }
+  }
+}
+
+fn unknown_target(input: PlanInput): Option(i64) {
+  match unknown_list(phase_bodies(input.phases), input.nodes) {
+    Some(id) => Some(id)
+    None => unknown_list(child_bodies(input.children), input.nodes)
+  }
+}
+
+fn unknown_listener(nodes: List(Node)): Option(i64) {
+  match nodes {
+    Nil => None
+    Cons(n, t) => match n.listens_to {
+      None => unknown_listener(t)
+      Some(p) => match find_node(p, nodes) { None => Some(p), Some(_) => unknown_listener(t) }
+    }
+  }
+}
+
+fn first_target(tree: Tree): Option(i64) {
+  match tree {
+    Target(id, _, _) => Some(id)
+    Sequence(kids, _, _) => first_target_list(kids)
+    Parallel(kids, _, _) => first_target_list(kids)
+  }
+}
+
+fn first_target_list(trees: List(Tree)): Option(i64) {
+  match trees {
+    Nil => None
+    Cons(h, t) => match first_target(h) { Some(id) => Some(id), None => first_target_list(t) }
+  }
+}
+
+fn bad_opt(id: i64, every: Option(i64)): Option(i64 × i64) {
+  match every { None => None, Some(n) => if n <= 0 { Some(#(id, n)) } else { None } }
+}
+
+fn bad_group(every: Option(i64), kids: List(Tree)): Option(i64 × i64) {
+  match every {
+    None => None
+    Some(n) => if n <= 0 {
+      match first_target_list(kids) { None => None, Some(id) => Some(#(id, n)) }
+    } else {
+      None
+    }
+  }
+}
+
+fn bad_tree(tree: Tree): Option(i64 × i64) {
+  match tree {
+    Target(id, every, _) => bad_opt(id, every)
+    Sequence(kids, every, _) => match bad_group(every, kids) {
+      Some(p) => Some(p)
+      None => bad_list(kids)
+    }
+    Parallel(kids, every, _) => match bad_group(every, kids) {
+      Some(p) => Some(p)
+      None => bad_list(kids)
+    }
+  }
+}
+
+fn bad_list(trees: List(Tree)): Option(i64 × i64) {
+  match trees {
+    Nil => None
+    Cons(h, t) => match bad_tree(h) { Some(p) => Some(p), None => bad_list(t) }
+  }
+}
+
+fn bad_every(input: PlanInput): Option(i64 × i64) {
+  match bad_list(phase_bodies(input.phases)) {
+    Some(p) => Some(p)
+    None => bad_list(child_bodies(input.children))
+  }
+}
+
+fn occurrences(tree: Tree, every: Option(i64), offset: Option(i64)): List(Occurrence) {
+  match tree {
+    Target(id, ev, off) => Cons(
+      Occurrence { id: id, every: prefer(ev, every), offset: prefer(off, offset) },
+      Nil
+    )
+    Sequence(kids, ev, off) => occ_list(kids, prefer(ev, every), prefer(off, offset))
+    Parallel(kids, ev, off) => occ_list(kids, prefer(ev, every), prefer(off, offset))
+  }
+}
+
+fn occ_list(trees: List(Tree), every: Option(i64), offset: Option(i64)): List(Occurrence) {
+  match trees {
+    Nil => Nil
+    Cons(h, t) => append(occurrences(h, every, offset), occ_list(t, every, offset))
+  }
+}
+
+fn all_occurrences(input: PlanInput): List(Occurrence) {
+  append(
+    occ_list(phase_bodies(input.phases), None, None),
+    occ_list(child_bodies(input.children), None, None)
+  )
+}
+
+fn distinct_ids(occs: List(Occurrence), acc: List(i64)): List(i64) {
+  match occs {
+    Nil => rev(acc)
+    Cons(o, t) => if ids_has(
+      o.id,
+      acc
+    ) { distinct_ids(t, acc) } else { distinct_ids(t, Cons(o.id, acc)) }
+  }
+}
+
+fn take_opt(acc: FieldFold, next: Option(i64)): FieldFold {
+  match next {
+    None => acc
+    Some(v) => match acc {
+      FieldNone => FieldOne(v)
+      FieldOne(u) => if u == v { acc } else { FieldBad(u, v) }
+      FieldBad(a, b) => FieldBad(a, b)
+    }
+  }
+}
+
+fn absorb_every(id: i64, occs: List(Occurrence), acc: FieldFold): FieldFold {
+  match occs {
+    Nil => acc
+    Cons(o, t) => if o.id == id { absorb_every(id, t, take_opt(acc, o.every)) } else {
+      absorb_every(id, t, acc)
+    }
+  }
+}
+
+fn absorb_offset(id: i64, occs: List(Occurrence), acc: FieldFold): FieldFold {
+  match occs {
+    Nil => acc
+    Cons(o, t) => if o.id == id { absorb_offset(id, t, take_opt(acc, o.offset)) } else {
+      absorb_offset(id, t, acc)
+    }
+  }
+}
+
+fn is_middleware_kind(k: Kind): Bool {
+  match k { Middleware => true, System => false, Effect => false, Trigger => false }
+}
+
+fn spec_flag(n: Node): Bool {
+  match n.speculative_ok {
+    Some(b) => b
+    None => match n.kind {
+      System => true
+      Effect => true
+      Middleware => true
+      Trigger => match n.timing { Inherit => false, Independent(_) => true }
+    }
+  }
+}
+
+fn finish_node(id: i64, every: i64, offset: i64, nodes: List(Node)): OneNode {
+  match find_node(id, nodes) {
+    None => OneBad(UnknownTarget(id))
+    Some(n) => OneOk(Resolved {
+      id: n.id,
+      reg_order: n.reg_order,
+      every: every,
+      offset: offset,
+      kind: n.kind,
+      timing: n.timing,
+      listens_to: n.listens_to,
+      spec_ok: spec_flag(n),
+      wraps: n.wraps,
+      access: n.access
+    })
+  }
+}
+
+fn with_offset(id: i64, every: i64, acc: FieldFold, nodes: List(Node)): OneNode {
+  match acc {
+    FieldBad(a, b) => OneBad(PeriodConflict(id, OffsetField, a, b))
+    FieldNone => finish_node(id, every, 0, nodes)
+    FieldOne(o) => finish_node(id, every, o, nodes)
+  }
+}
+
+fn merge_one(id: i64, occs: List(Occurrence), nodes: List(Node)): OneNode {
+  match absorb_every(id, occs, FieldNone) {
+    FieldBad(a, b) => OneBad(PeriodConflict(id, EveryField, a, b))
+    FieldNone => with_offset(id, 1, absorb_offset(id, occs, FieldNone), nodes)
+    FieldOne(e) => if e <= 0 {
+      OneBad(NonPositiveEvery(id, e))
+    } else {
+      with_offset(id, e, absorb_offset(id, occs, FieldNone), nodes)
+    }
+  }
+}
+
+fn build_ids(ids: List(i64), occs: List(Occurrence), nodes: List(Node)): ResolvedBuild {
+  match ids {
+    Nil => ResolvedOk(Nil)
+    Cons(id, t) => match merge_one(id, occs, nodes) {
+      OneBad(e) => ResolvedBad(e)
+      OneOk(n) => match build_ids(t, occs, nodes) {
+        ResolvedBad(e) => ResolvedBad(e)
+        ResolvedOk(tail) => ResolvedOk(Cons(n, tail))
+      }
+    }
+  }
+}
+
+fn build_resolved(input: PlanInput): ResolvedBuild {
+  let occs := all_occurrences(input)
+  build_ids(distinct_ids(occs, Nil), occs, input.nodes)
+}
+
+fn node_ids(nodes: List(Node)): List(i64) {
+  match nodes { Nil => Nil, Cons(n, t) => cons_unique(n.id, node_ids(t)) }
+}
+
+fn inherit_producer(n: Resolved): Option(i64) {
+  match n.kind {
+    Trigger => match n.timing { Inherit => n.listens_to, Independent(_) => None }
+    System => None
+    Effect => None
+    Middleware => None
+  }
+}
+
+fn is_independent_of(n: Resolved, producer: i64): Bool {
+  match n.kind {
+    Trigger => match n.timing {
+      Independent(_) => match n.listens_to { Some(p) => p == producer, None => false }
+      Inherit => false
+    }
+    System => false
+    Effect => false
+    Middleware => false
+  }
+}
+
+fn earlier_independent(
+  inherit_id: i64,
+  producer: i64,
+  all: List(Resolved),
+  closed: List(Edge)
+): Option(i64) {
+  match all {
+    Nil => None
+    Cons(n, t) => if is_independent_of(n, producer) && has_edge(n.id, inherit_id, closed) {
+      Some(n.id)
+    } else {
+      earlier_independent(inherit_id, producer, t, closed)
+    }
+  }
+}
+
+fn scan_inherit(todo: List(Resolved), all: List(Resolved), closed: List(Edge)): Option(PlanError) {
+  match todo {
+    Nil => None
+    Cons(n, t) => match inherit_producer(n) {
+      None => scan_inherit(t, all, closed)
+      Some(p) => match earlier_independent(n.id, p, all, closed) {
+        Some(d) => Some(InheritAfterIndependent(n.id, d))
+        None => scan_inherit(t, all, closed)
+      }
+    }
+  }
+}
+
+fn force_edge(before: i64, after: i64, ids: List(i64), edges: List(Edge)): EdgeBuild {
+  let closed := warshall(ids, edges)
+  if has_edge(after, before, closed) {
+    EdgeBad(Cycle(Cons(before, Cons(after, Nil))))
+  } else if has_edge(before, after, closed) {
+    EdgeOk(edges)
+  } else {
+    EdgeOk(Cons(Edge { before: before, after: after }, edges))
+  }
+}
+
+fn link_to_independents(
+  inherit_id: i64,
+  producer: i64,
+  all: List(Resolved),
+  ids: List(i64),
+  edges: List(Edge)
+): EdgeBuild {
+  match all {
+    Nil => EdgeOk(edges)
+    Cons(n, t) => if is_independent_of(n, producer) {
+      match force_edge(inherit_id, n.id, ids, edges) {
+        EdgeBad(e) => EdgeBad(e)
+        EdgeOk(e2) => link_to_independents(inherit_id, producer, t, ids, e2)
+      }
+    } else {
+      link_to_independents(inherit_id, producer, t, ids, edges)
+    }
+  }
+}
+
+fn link_inherit(n: Resolved, all: List(Resolved), ids: List(i64), edges: List(Edge)): EdgeBuild {
+  match n.timing {
+    Independent(_) => EdgeOk(edges)
+    Inherit => match n.listens_to {
+      None => EdgeOk(edges)
+      Some(p) => link_to_independents(n.id, p, all, ids, edges)
+    }
+  }
+}
+
+fn add_listener_edges(
+  todo: List(Resolved),
+  all: List(Resolved),
+  ids: List(i64),
+  edges: List(Edge)
+): EdgeBuild {
+  match todo {
+    Nil => EdgeOk(edges)
+    Cons(n, t) => match n.kind {
+      Trigger => match n.listens_to {
+        None => add_listener_edges(t, all, ids, edges)
+        Some(p) => match force_edge(p, n.id, ids, edges) {
+          EdgeBad(e) => EdgeBad(e)
+          EdgeOk(e2) => match link_inherit(n, all, ids, e2) {
+            EdgeBad(e) => EdgeBad(e)
+            EdgeOk(e3) => add_listener_edges(t, all, ids, e3)
+          }
+        }
+      }
+      System => add_listener_edges(t, all, ids, edges)
+      Effect => add_listener_edges(t, all, ids, edges)
+      Middleware => add_listener_edges(t, all, ids, edges)
+    }
+  }
+}
+
+fn mid_wraps(n: Resolved, w: i64): Bool {
+  match n.kind {
+    Middleware => match n.wraps { Some(v) => v == w, None => false }
+    System => false
+    Effect => false
+    Trigger => false
+  }
+}
+
+fn group_of(w: i64, nodes: List(Resolved)): List(Resolved) {
+  match nodes {
+    Nil => Nil,
+    Cons(n, t) => if mid_wraps(n, w) { Cons(n, group_of(w, t)) } else { group_of(w, t) }
+  }
+}
+
+fn resolved_before(a: Resolved, b: Resolved): Bool {
+  if a.reg_order < b.reg_order { true } else if a.reg_order == b.reg_order { a.id < b.id } else { false }
+}
+
+fn insert_resolved(n: Resolved, xs: List(Resolved)): List(Resolved) {
+  match xs {
+    Nil => Cons(n, Nil)
+    Cons(h, t) => if resolved_before(n, h) { Cons(n, xs) } else { Cons(h, insert_resolved(n, t)) }
+  }
+}
+
+fn sort_resolved(xs: List(Resolved)): List(Resolved) {
+  match xs { Nil => Nil, Cons(h, t) => insert_resolved(h, sort_resolved(t)) }
+}
+
+fn wrap_list(nodes: List(Resolved), acc: List(i64)): List(i64) {
+  match nodes {
+    Nil => acc
+    Cons(n, t) => match n.kind {
+      Middleware => match n.wraps {
+        Some(w) => if ids_has(w, acc) { wrap_list(t, acc) } else { wrap_list(t, Cons(w, acc)) }
+        None => wrap_list(t, acc)
+      }
+      System => wrap_list(t, acc)
+      Effect => wrap_list(t, acc)
+      Trigger => wrap_list(t, acc)
+    }
+  }
+}
+
+fn add_if_forward(before: i64, after: i64, ids: List(i64), edges: List(Edge)): List(Edge) {
+  let closed := warshall(ids, edges)
+  if has_edge(
+    after,
+    before,
+    closed
+  ) { edges } else if has_edge(before, after, closed) { edges } else {
+    Cons(Edge { before: before, after: after }, edges)
+  }
+}
+
+fn tie_after(before: i64, later: List(Resolved), ids: List(i64), edges: List(Edge)): List(Edge) {
+  match later {
+    Nil => edges,
+    Cons(m, t) => tie_after(before, t, ids, add_if_forward(before, m.id, ids, edges))
+  }
+}
+
+fn tie_sorted(sorted: List(Resolved), ids: List(i64), edges: List(Edge)): List(Edge) {
+  match sorted { Nil => edges, Cons(n, t) => tie_sorted(t, ids, tie_after(n.id, t, ids, edges)) }
+}
+
+fn tie_wraps(ws: List(i64), nodes: List(Resolved), ids: List(i64), edges: List(Edge)): List(Edge) {
+  match ws {
+    Nil => edges
+    Cons(w, t) => tie_wraps(
+      t,
+      nodes,
+      ids,
+      tie_sorted(sort_resolved(group_of(w, nodes)), ids, edges)
+    )
+  }
+}
+
+fn add_middleware_ties(nodes: List(Resolved), ids: List(i64), edges: List(Edge)): List(Edge) {
+  tie_wraps(wrap_list(nodes, Nil), nodes, ids, edges)
+}
+
+fn close_graph(input: PlanInput, resolved: List(Resolved)): ClosedBuild {
+  let ids := node_ids(input.nodes)
+  let base := schedule_edges(input)
+  let closed0 := warshall(ids, base)
+  match scan_inherit(resolved, resolved, closed0) {
+    Some(e) => ClosedBad(e)
+    None => close_after_inherit(resolved, ids, base)
+  }
+}
+
+fn close_after_inherit(resolved: List(Resolved), ids: List(i64), base: List(Edge)): ClosedBuild {
+  match add_listener_edges(resolved, resolved, ids, base) {
+    EdgeBad(e) => ClosedBad(e)
+    EdgeOk(e1) => close_after_listeners(resolved, ids, e1)
+  }
+}
+
+fn close_after_listeners(resolved: List(Resolved), ids: List(i64), edges: List(Edge)): ClosedBuild {
+  let closed := warshall(ids, add_middleware_ties(resolved, ids, edges))
+  let loops := self_ids(closed, Nil)
+  match loops { Nil => ClosedOk(closed), Cons(_, _) => ClosedBad(Cycle(loops)) }
+}
+
+fn wake_of(tick: i64, every: i64, offset: i64): Wake ! {} {
+  if every <= 0 {
+    Broke
+  } else {
+    handle { if mod(tick - offset, every) == 0 { Up } else { Down } } with {
+      divzero() => Broke
+      overflow() => Broke
+      return v => v
+    }
+  }
+}
+
+fn wake_go(tick: i64, nodes: List(Resolved), acc: List(Resolved)): WakeBuild {
+  match nodes {
+    Nil => WakeOk(rev(acc))
+    Cons(n, t) => match wake_of(tick, n.every, n.offset) {
+      Broke => WakeBad(n.id)
+      Down => wake_go(tick, t, acc)
+      Up => wake_go(tick, t, Cons(n, acc))
+    }
+  }
+}
+
+fn select_awake(tick: i64, nodes: List(Resolved)): WakeBuild { wake_go(tick, nodes, Nil) }
+
+fn lookup(id: i64, nodes: List(Resolved)): Option(Resolved) {
+  match nodes { Nil => None, Cons(n, t) => if n.id == id { Some(n) } else { lookup(id, t) } }
+}
+
+fn has_awake_pred(id: i64, nodes: List(Resolved), closed: List(Edge)): Bool {
+  match nodes {
+    Nil => false
+    Cons(n, t) => if n.id != id && has_edge(
+      n.id,
+      id,
+      closed
+    ) { true } else { has_awake_pred(id, t, closed) }
+  }
+}
+
+fn better(best: Option(Resolved), n: Resolved): Option(Resolved) {
+  match best { None => Some(n), Some(b) => if resolved_before(n, b) { Some(n) } else { Some(b) } }
+}
+
+fn pick_from(
+  todo: List(Resolved),
+  all: List(Resolved),
+  closed: List(Edge),
+  best: Option(Resolved)
+): Option(Resolved) {
+  match todo {
+    Nil => best
+    Cons(n, t) => if has_awake_pred(n.id, all, closed) {
+      pick_from(t, all, closed, best)
+    } else {
+      pick_from(t, all, closed, better(best, n))
+    }
+  }
+}
+
+fn remove_id(id: i64, nodes: List(Resolved)): List(Resolved) {
+  match nodes { Nil => Nil, Cons(n, t) => if n.id == id { t } else { Cons(n, remove_id(id, t)) } }
+}
+
+fn kahn(fuel: List(i64), remaining: List(Resolved), closed: List(Edge)): List(i64) {
+  match fuel {
+    Nil => ids_of(sort_resolved(remaining))
+    Cons(_, k) => match pick_from(remaining, remaining, closed, None) {
+      None => ids_of(sort_resolved(remaining))
+      Some(n) => Cons(n.id, kahn(k, remove_id(n.id, remaining), closed))
+    }
+  }
+}
+
+fn ids_of(nodes: List(Resolved)): List(i64) {
+  match nodes { Nil => Nil, Cons(n, t) => Cons(n.id, ids_of(t)) }
+}
+
+fn serial_ids(
+  nodes: List(Resolved),
+  closed: List(Edge)
+): List(i64) { kahn(ids_of(nodes), nodes, closed) }
+
+fn is_mid_id(id: i64, nodes: List(Resolved)): Bool {
+  match lookup(id, nodes) { None => false, Some(n) => is_middleware_kind(n.kind) }
+}
+
+fn should_swap(a: i64, b: i64, nodes: List(Resolved), closed: List(Edge)): Bool {
+  if is_mid_id(a, nodes) {
+    false
+  } else if not(is_mid_id(b, nodes)) {
+    false
+  } else if has_edge(a, b, closed) || has_edge(b, a, closed) {
+    false
+  } else {
+    true
+  }
+}
+
+fn bubble_pass(
+  fuel: List(i64),
+  ids: List(i64),
+  nodes: List(Resolved),
+  closed: List(Edge)
+): List(i64) {
+  match fuel {
+    Nil => ids
+    Cons(_, k) => match ids {
+      Nil => Nil
+      Cons(a, rest) => match rest {
+        Nil => Cons(a, Nil)
+        Cons(b, tail) => if should_swap(a, b, nodes, closed) {
+          Cons(b, bubble_pass(k, Cons(a, tail), nodes, closed))
+        } else {
+          Cons(a, bubble_pass(k, rest, nodes, closed))
+        }
+      }
+    }
+  }
+}
+
+fn compact_fuel(
+  passes: List(i64),
+  ids: List(i64),
+  nodes: List(Resolved),
+  closed: List(Edge)
+): List(i64) {
+  match passes {
+    Nil => ids
+    Cons(_, k) => compact_fuel(k, bubble_pass(ids, ids, nodes, closed), nodes, closed)
+  }
+}
+
+fn compact_ids(ids: List(i64), nodes: List(Resolved), closed: List(Edge)): List(i64) {
+  compact_fuel(ids, ids, nodes, closed)
+}
+
+fn batch_hits(node: Resolved, batch: List(i64), nodes: List(Resolved)): Bool {
+  match batch {
+    Nil => false
+    Cons(id, t) => match lookup(id, nodes) {
+      None => batch_hits(node, t, nodes)
+      Some(other) => if conflicts(
+        node.access,
+        other.access
+      ) { true } else { batch_hits(node, t, nodes) }
+    }
+  }
+}
+
+fn batch_edge(node: Resolved, batch: List(i64), closed: List(Edge)): Bool {
+  match batch {
+    Nil => false
+    Cons(id, t) => if has_edge(node.id, id, closed) || has_edge(id, node.id, closed) {
+      true
+    } else {
+      batch_edge(node, t, closed)
+    }
+  }
+}
+
+fn batch_has_mid(batch: List(i64), nodes: List(Resolved)): Bool {
+  match batch {
+    Nil => false,
+    Cons(id, t) => if is_mid_id(id, nodes) { true } else { batch_has_mid(t, nodes) }
+  }
+}
+
+fn batch_mid(node: Resolved, batch: List(i64), nodes: List(Resolved)): Bool {
+  if is_middleware_kind(node.kind) {
+    match batch { Nil => false, Cons(_, _) => true }
+  } else {
+    batch_has_mid(batch, nodes)
+  }
+}
+
+fn all_spec(batch: List(i64), nodes: List(Resolved)): Bool {
+  match batch {
+    Nil => true
+    Cons(id, t) => match lookup(id, nodes) {
+      None => false
+      Some(n) => if n.spec_ok { all_spec(t, nodes) } else { false }
+    }
+  }
+}
+
+fn can_join(
+  mode: PlaceMode,
+  node: Resolved,
+  batch: List(i64),
+  nodes: List(Resolved),
+  closed: List(Edge)
+): Bool {
+  let hit := batch_hits(node, batch, nodes)
+  let edge := batch_edge(node, batch, closed)
+  let mid := batch_mid(node, batch, nodes)
+  match mode {
+    PlaceSerial => if hit || edge || mid { false } else { false }
+    PlaceScheduled => not(hit || edge || mid)
+    PlaceSpeculative => if edge || mid { false } else if hit {
+      node.spec_ok && all_spec(batch, nodes)
+    } else { true }
+  }
+}
+
+fn batch_before(batch: List(i64), id: i64, closed: List(Edge)): Bool {
+  match batch {
+    Nil => false
+    Cons(h, t) => if h != id && has_edge(h, id, closed) { true } else {
+      batch_before(t, id, closed)
+    }
+  }
+}
+
+struct Scan { prefix: List(List(i64)), suffix: List(List(i64)) }
+
+fn prefix_nil(xs: List(List(i64))): Bool {
+  match xs { Nil => true, Cons(_, _) => false }
+}
+
+fn scan_batches(id: i64, batches: List(List(i64)), closed: List(Edge)): Scan {
+  match batches {
+    Nil => Scan { prefix: Nil, suffix: Nil }
+    Cons(b, rest) => match scan_batches(id, rest, closed) {
+      Scan { prefix: p, suffix: s } => if batch_before(b, id, closed) {
+        Scan { prefix: Cons(b, p), suffix: s }
+      } else if prefix_nil(p) {
+        Scan { prefix: Nil, suffix: batches }
+      } else {
+        Scan { prefix: Cons(b, p), suffix: s }
+      }
+    }
+  }
+}
+
+fn join_suffix(
+  node: Resolved,
+  suffix: List(List(i64)),
+  mode: PlaceMode,
+  nodes: List(Resolved),
+  closed: List(Edge)
+): List(List(i64)) {
+  match suffix {
+    Nil => Cons(Cons(node.id, Nil), Nil)
+    Cons(b, rest) => if can_join(mode, node, b, nodes, closed) {
+      Cons(Cons(node.id, b), rest)
+    } else {
+      Cons(b, join_suffix(node, rest, mode, nodes, closed))
+    }
+  }
+}
+
+fn place_with(
+  node: Resolved,
+  batches: List(List(i64)),
+  mode: PlaceMode,
+  nodes: List(Resolved),
+  closed: List(Edge)
+): List(List(i64)) {
+  match scan_batches(node.id, batches, closed) {
+    Scan { prefix: p, suffix: s } => append(p, join_suffix(node, s, mode, nodes, closed))
+  }
+}
+
+fn place_one(
+  id: i64,
+  nodes: List(Resolved),
+  closed: List(Edge),
+  mode: PlaceMode,
+  batches: List(List(i64))
+): List(List(i64)) {
+  match lookup(id, nodes) {
+    None => batches
+    Some(node) => place_with(node, batches, mode, nodes, closed)
+  }
+}
+
+fn place_all(
+  order: List(i64),
+  nodes: List(Resolved),
+  closed: List(Edge),
+  mode: PlaceMode,
+  batches: List(List(i64))
+): List(List(i64)) {
+  match order {
+    Nil => batches,
+    Cons(id, t) => place_all(t, nodes, closed, mode, place_one(id, nodes, closed, mode, batches))
+  }
+}
+
+fn order_of(id: i64, nodes: List(Resolved)): i64 {
+  match lookup(id, nodes) { None => 0, Some(n) => n.reg_order }
+}
+
+fn id_before(a: i64, b: i64, nodes: List(Resolved)): Bool {
+  let oa := order_of(a, nodes)
+  let ob := order_of(b, nodes)
+  if oa < ob { true } else if oa == ob { a < b } else { false }
+}
+
+fn insert_id(id: i64, sorted: List(i64), nodes: List(Resolved)): List(i64) {
+  match sorted {
+    Nil => Cons(id, Nil)
+    Cons(h, t) => if id_before(
+      id,
+      h,
+      nodes
+    ) { Cons(id, sorted) } else { Cons(h, insert_id(id, t, nodes)) }
+  }
+}
+
+fn sort_ids(ids: List(i64), nodes: List(Resolved)): List(i64) {
+  match ids { Nil => Nil, Cons(h, t) => insert_id(h, sort_ids(t, nodes), nodes) }
+}
+
+fn flatten(batches: List(List(i64))): List(i64) {
+  match batches { Nil => Nil, Cons(b, t) => append(b, flatten(t)) }
+}
+
+fn lone_middleware(batch: List(i64), nodes: List(Resolved)): Option(i64) {
+  match batch {
+    Nil => None
+    Cons(id, tail) => match tail {
+      Nil => match lookup(id, nodes) {
+        None => None
+        Some(n) => match n.kind {
+          Middleware => Some(id),
+          System => None,
+          Effect => None,
+          Trigger => None
+        }
+      }
+      Cons(_, _) => None
+    }
+  }
+}
+
+fn wrap_of(id: i64, nodes: List(Resolved)): Option(i64) {
+  match lookup(id, nodes) { None => None, Some(n) => n.wraps }
+}
+
+fn same_wrap(a: Option(i64), b: Option(i64)): Bool {
+  match a { None => false, Some(x) => match b { None => false, Some(y) => x == y } }
+}
+
+fn continues(open: Option(i64), id: i64, nodes: List(Resolved)): Bool {
+  match open { None => false, Some(w) => same_wrap(Some(w), wrap_of(id, nodes)) }
+}
+
+fn sched_chain(ids: List(i64)): List(SchedStep) {
+  match ids { Nil => Nil, Cons(_, _) => Cons(Chain(ids), Nil) }
+}
+
+fn emit_sched(
+  batches: List(List(i64)),
+  nodes: List(Resolved),
+  open: Option(i64),
+  acc: List(i64)
+): List(SchedStep) {
+  match batches {
+    Nil => sched_chain(acc)
+    Cons(b, t) => match lone_middleware(b, nodes) {
+      Some(id) => if continues(open, id, nodes) {
+        emit_sched(t, nodes, open, append(acc, Cons(id, Nil)))
+      } else {
+        append(sched_chain(acc), emit_sched(t, nodes, wrap_of(id, nodes), Cons(id, Nil)))
+      }
+      None => append(
+        sched_chain(acc),
+        Cons(Batch(sort_ids(b, nodes)), emit_sched(t, nodes, None, Nil))
+      )
+    }
+  }
+}
+
+fn emit_scheduled(batches: List(List(i64)), nodes: List(Resolved)): List(SchedStep) {
+  emit_sched(batches, nodes, None, Nil)
+}
+
+fn has_internal_conflict(ids: List(i64), nodes: List(Resolved)): Bool {
+  match ids {
+    Nil => false
+    Cons(h, t) => match lookup(h, nodes) {
+      None => has_internal_conflict(t, nodes)
+      Some(n) => if batch_hits(n, t, nodes) { true } else { has_internal_conflict(t, nodes) }
+    }
+  }
+}
+
+fn ordered_pair(a: i64, b: i64): i64 × i64 { if a <= b { #(a, b) } else { #(b, a) } }
+
+fn pairs_with(id: i64, rest: List(i64), nodes: List(Resolved)): List(i64 × i64) {
+  match rest {
+    Nil => Nil
+    Cons(other, t) => match lookup(id, nodes) {
+      None => pairs_with(id, t, nodes)
+      Some(n) => match lookup(other, nodes) {
+        None => pairs_with(id, t, nodes)
+        Some(m) => if conflicts(n.access, m.access) {
+          Cons(ordered_pair(id, other), pairs_with(id, t, nodes))
+        } else {
+          pairs_with(id, t, nodes)
+        }
+      }
+    }
+  }
+}
+
+fn pair_conflicts(ids: List(i64), nodes: List(Resolved)): List(i64 × i64) {
+  match ids { Nil => Nil, Cons(h, t) => append(pairs_with(h, t, nodes), pair_conflicts(t, nodes)) }
+}
+
+fn make_wave(ids: List(i64), nodes: List(Resolved)): Wave {
+  let sorted := sort_ids(ids, nodes)
+  Wave { nodes: sorted, conflicts: pair_conflicts(sorted, nodes), retry_order: sorted }
+}
+
+fn spec_chain(ids: List(i64)): List(SpecStep) {
+  match ids { Nil => Nil, Cons(_, _) => Cons(Chain(ids), Nil) }
+}
+
+fn emit_spec_go(
+  batches: List(List(i64)),
+  nodes: List(Resolved),
+  open: Option(i64),
+  acc: List(i64)
+): List(SpecStep) {
+  match batches {
+    Nil => spec_chain(acc)
+    Cons(b, t) => if has_internal_conflict(b, nodes) {
+      append(spec_chain(acc), Cons(Wave(make_wave(b, nodes)), emit_spec_go(t, nodes, None, Nil)))
+    } else {
+      match lone_middleware(b, nodes) {
+        Some(id) => if continues(open, id, nodes) {
+          emit_spec_go(t, nodes, open, append(acc, Cons(id, Nil)))
+        } else {
+          append(spec_chain(acc), emit_spec_go(t, nodes, wrap_of(id, nodes), Cons(id, Nil)))
+        }
+        None => append(
+          spec_chain(acc),
+          Cons(Batch(sort_ids(b, nodes)), emit_spec_go(t, nodes, None, Nil))
+        )
+      }
+    }
+  }
+}
+
+fn emit_spec(batches: List(List(i64)), nodes: List(Resolved)): List(SpecStep) {
+  emit_spec_go(batches, nodes, None, Nil)
+}
+
+fn render(mode: Mode, tick: i64, awake: List(Resolved), closed: List(Edge)): PlanResult {
+  let raw := serial_ids(awake, closed)
+  match mode {
+    Serial => Plan(
+      Schedule {
+        tick: tick,
+        body: Serial(flatten(place_all(raw, awake, closed, PlaceSerial, Nil)))
+      }
+    )
+    Scheduled => Plan(Schedule {
+      tick: tick,
+      body: Scheduled(emit_scheduled(place_all(compact_ids(raw, awake, closed), awake, closed, PlaceScheduled, Nil), awake))
+    })
+    Speculative => Plan(Schedule {
+      tick: tick,
+      body: Speculative(emit_spec(place_all(compact_ids(raw, awake, closed), awake, closed, PlaceSpeculative, Nil), awake))
+    })
+  }
+}
+
+fn render_wake(mode: Mode, tick: i64, resolved: List(Resolved), closed: List(Edge)): PlanResult {
+  match select_awake(tick, resolved) {
+    WakeBad(id) => PlanError(TickOverflow(id))
+    WakeOk(awake) => render(mode, tick, awake, closed)
+  }
+}
+
+fn only_active(nodes: List(Resolved), active: List(i64)): List(Resolved) {
+  match nodes {
+    Nil => Nil
+    Cons(n, rest) => if ids_has(n.id, active) {
+      Cons(n, only_active(rest, active))
+    } else {
+      only_active(rest, active)
+    }
+  }
+}
+
+fn plan_filtered(input: PlanInput, tick: i64, active: Option(List(i64))): PlanResult ! {} {
+  match child_error(input.children, input.phases) {
+    Some(e) => PlanError(e)
+    None => match unknown_target(input) {
+      Some(id) => PlanError(UnknownTarget(id))
+      None => match unknown_listener(input.nodes) {
+        Some(id) => PlanError(UnknownTarget(id))
+        None => match bad_every(input) {
+          Some(p) => match p { #(id, n) => PlanError(NonPositiveEvery(id, n)) }
+          None => match build_resolved(input) {
+            ResolvedBad(e) => PlanError(e)
+            ResolvedOk(resolved) => match close_graph(input, resolved) {
+              ClosedBad(e) => PlanError(e)
+              ClosedOk(closed) => {
+                let eligible := match active {
+                  None => resolved
+                  Some(ids) => only_active(resolved, ids)
+                }
+                render_wake(input.mode, tick, eligible, closed)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn plan(input: PlanInput, tick: i64): PlanResult ! {} {
+  plan_filtered(input, tick, None)
+}
+
+pub fn plan_for_nodes(input: PlanInput, tick: i64, active: List(i64)): PlanResult ! {} {
+  plan_filtered(input, tick, Some(active))
+}
+
+pub fn system_node(id: i64, order: i64, label: Text, access: Access): Node {
+  Node {
+    id: id,
+    label: label,
+    kind: Kind::System,
+    reg_order: order,
+    timing: Independent(""),
+    speculative_ok: None,
+    listens_to: None,
+    wraps: None,
+    access: access,
+    isolation: None
+  }
+}
+
+fn tgt(id: i64): Tree { Target(id, None, None) }
+
+fn phase(id: i64, label: Text, body: Tree): Phase { Phase { id: id, label: label, body: body } }
+
+fn input_of(nodes: List(Node), body: Tree, mode: Mode): PlanInput {
+  PlanInput { nodes: nodes, phases: Cons(phase(1, "Update", body), Nil), children: Nil, mode: mode }
+}
+
+// tick 0, every 10 and 5, both awake, sequence hunger then starvation.
+pub fn example_serial(): PlanResult ! {} {
+  let hunger := system_node(1, 1, "hunger", component_access(1, Read, false))
+  let starvation := system_node(2, 2, "starvation", component_access(1, Write, false))
+  let body := Sequence(Cons(tgt(1), Cons(Target(2, Some(5), None), Nil)), Some(10), Some(0))
+  plan(input_of(Cons(hunger, Cons(starvation, Nil)), body, Serial), 0)
+}
+
+// Two readers share a batch. The writer conflicts, so it is a later batch.
+pub fn example_scheduled(): PlanResult ! {} {
+  let a := system_node(1, 1, "read-a", component_access(1, Read, false))
+  let b := system_node(2, 2, "read-b", component_access(1, Read, false))
+  let c := system_node(3, 3, "write-c", component_access(1, Write, false))
+  let body := Parallel(Cons(tgt(1), Cons(tgt(2), Cons(tgt(3), Nil))), None, None)
+  plan(input_of(Cons(a, Cons(b, Cons(c, Nil))), body, Scheduled), 0)
+}
+
+// Both writes are speculative_ok. They share one wave; retry_order is registration order.
+pub fn example_speculative(): PlanResult ! {} {
+  let a := system_node(1, 1, "write-a", component_access(1, Write, false))
+  let b := system_node(2, 2, "write-b", component_access(1, Write, false))
+  let body := Parallel(Cons(tgt(1), Cons(tgt(2), Nil)), None, None)
+  plan(input_of(Cons(a, Cons(b, Nil)), body, Speculative), 0)
+}
+
+// Distinct components, same effect row: a write conflicts with a read.
+pub fn example_row_conflict(): PlanResult ! {} {
+  let row_read := Access {
+    components: Cons(ComponentAccess { component: 1, rw: Write, match_set: false }, Nil),
+    rows: Cons(RowAccess { op: 9, rw: ReadRow }, Nil),
+    world: Nil,
+    named: Nil
+  }
+  let row_write := Access {
+    components: Cons(ComponentAccess { component: 2, rw: Write, match_set: false }, Nil),
+    rows: Cons(RowAccess { op: 9, rw: WriteRow }, Nil),
+    world: Nil,
+    named: Nil
+  }
+  let a := system_node(1, 1, "row-read", row_read)
+  let b := system_node(2, 2, "row-write", row_write)
+  let body := Parallel(Cons(tgt(1), Cons(tgt(2), Nil)), None, None)
+  plan(input_of(Cons(a, Cons(b, Nil)), body, Scheduled), 0)
+}
+
+// The same leaf is given every 10 and every 5. That is a plan error, not a crash.
+pub fn example_period_error(): PlanResult ! {} {
+  let node := system_node(1, 1, "hunger", no_access())
+  let body := Sequence(
+    Cons(Target(1, Some(10), None), Cons(Target(1, Some(5), None), Nil)),
+    None,
+    None
+  )
+  plan(input_of(Cons(node, Nil), body, Serial), 0)
+}
+
+// The schedule ids of each phase, top-level phases first, then the phases of
+// child schedules, in declaration order. The engine uses it to tell where a
+// phase of a planned tick ends.
+pub fn phase_members(input: &PlanInput): List(i64 × List(i64)) {
+  append(members_of(input.phases), child_members(input.children))
+}
+
+fn members_of(phases: List(Phase)): List(i64 × List(i64)) {
+  match phases { Nil => Nil, Cons(p, t) => Cons(#(p.id, tree_piece(p.body).ids), members_of(t)) }
+}
+
+fn child_members(children: List(ChildSchedule)): List(i64 × List(i64)) {
+  match children { Nil => Nil, Cons(c, t) => append(members_of(c.phases), child_members(t)) }
+}
+
+// Each node's period and offset (id, every, offset), for a caller that keeps
+// plans: a plan of `input` depends on the tick only through which nodes are
+// awake (`wake_of`), so the same active and awake ids give the same plan.
+// Empty when the input does not resolve (planning then reports the error).
+pub fn wake_table(input: PlanInput): List(i64 × i64 × i64) {
+  match build_resolved(input) {
+    ResolvedBad(_) => Nil
+    ResolvedOk(nodes) => wake_rows(nodes)
+  }
+}
+
+fn wake_rows(nodes: List(Resolved)): List(i64 × i64 × i64) {
+  match nodes { Nil => Nil, Cons(n, t) => Cons(#(n.id, n.every, n.offset), wake_rows(t)) }
+}

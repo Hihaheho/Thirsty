@@ -1,0 +1,400 @@
+import std::text_ops
+import std::base
+import std::list
+import std::map
+import nir::model {
+  NArg, NArm, NBlock, NCall, NCallee, NCtor, NCtorRef, NData, NDataRef, NExpr, NField, NFieldRef, NFn, NFnBlocks, NHandle, NKind, NOp, NOpArm,
+  NPackage, NPat, NPlaceOf, NStmt, NTy, NUnionDef,
+}
+import repr::host { Entry }
+import "stores/worlds.taut" { Filters, RowFilter, filters_of_list }
+import "compiler.taut" { CompiledAction, CompiledEntry, EntryKind }
+import "placement.taut" { BoundType }
+import "program.taut" { fields_filter }
+import "starts.taut" { concrete_fields }
+
+// Which systems one execution may serve several namespaces
+// (docs/design/namespaces.md 「namespace 間での実行の共有」), decided once per
+// installed generation from the compiled package. An execution in namespace
+// P serves namespace Q when it cannot tell P from Q: the engine hands it its
+// namespace only inside `WorldNamespace` values (the `entity` of a query
+// row, `spawn`, `place_here`, `run_context`), and a system whose code only
+// copies those values whole and gives them back to the engine computes the
+// same in Q with Q's namespace in them. So a system shares when nothing its
+// entry reaches (the functions it calls, the function values and closures it
+// makes, the handlers it installs) does any of the following:
+// - reads the `slot` of a `WorldNamespace`, builds one, or matches on one;
+// - compares (`==`, `<`), shows, or passes to a builtin or an extern a value
+//   whose type has a `WorldNamespace` in it (or a type parameter);
+// - reads a stored value with an `Entity` in it (a query row field other
+//   than its `entity`), or writes one (`insert`, `update`, a State);
+// - asks for what differs between namespaces or worlds or outlives the
+//   execution: `query_across`, `query_in_world`, `sync_world`,
+//   `send_to_world`, `world_inbox`, the operations on worlds and namespaces,
+//   `wait`, `commit`, `save`, `load`, `present_frame`, a registered action
+//   (its placement is per namespace).
+// What an execution observes beyond that is decided per run (src/play.taut).
+
+// A system that may share: its queries' filters, whether it reaches entities
+// by ID, and its State types (the type, and whether it is a WorldState).
+pub(open) struct ShareRule { name: Text, filters: Filters, lookups: Bool, states: List(NTy × Bool) }
+// A system that does not, and why (tools and the docs' table).
+pub(open) struct Unshared { name: Text, why: Text }
+pub(open) struct Sharing { rules: List(ShareRule), refused: List(Unshared) }
+
+pub fn no_sharing(): Sharing { Sharing { rules: Nil, refused: Nil } }
+
+fn cmp(a: u64, b: u64): Ordering { if a < b { Less } else if a == b { Equal } else { Greater } }
+
+// ---- types -------------------------------------------------------------------------------
+
+fn ns_name(name: Text): Bool ! {div} { name == "WorldNamespace" || Text::ends_with(name, "::WorldNamespace") }
+fn unref(ty: NTy): NTy { match ty { NRef(t) => unref(t), NRefMut(t) => unref(t), _ => ty } }
+fn is_ns(ty: NTy): Bool ! {div} { match unref(ty) { NData(name, _) => ns_name(name), _ => false } }
+fn data_named(xs: &List(NData), name: Text): Option(&NData) {
+  match xs { Nil => None, Cons(d, rest) => if d.name == name { Some(d) } else { data_named(rest, name) } }
+}
+fn union_of(xs: &List(NUnionDef), id: Nat): Option(&NUnionDef) {
+  match xs { Nil => None, Cons(u, rest) => if u.id == id { Some(u) } else { union_of(rest, id) } }
+}
+fn seen(xs: &List(Text), name: Text): Bool { match xs { Nil => false, Cons(x, rest) => x == name || seen(rest, name) } }
+
+mutual {
+  // Whether a value of `ty` can hold a `WorldNamespace` (a type parameter can).
+  fn holds_ns(pkg: &NPackage, ty: NTy, visiting: List(Text)): Bool ! {div} {
+    match ty {
+      NData(name, args) => ns_name(name) || any_holds(pkg, args, visiting) || if seen(&visiting, name) { false } else {
+        match data_named(&pkg.datas, name) { None => false, Some(d) => ctors_hold(pkg, &d.ctors, Cons(name, visiting)) }
+      }
+      NParam(_) => true
+      NVec(t) | NArray(t) | NSlice(t) | NOption(t) | NInfo(t) | NBudgetAnswer(t) | NRef(t) | NRefMut(t) | NSharedVar(_, t) => holds_ns(pkg, t, visiting)
+      NResult(a, b) | NPair(a, b) => holds_ns(pkg, a, visiting) || holds_ns(pkg, b, visiting)
+      NStd(_, args) => any_holds(pkg, args, visiting)
+      NUnion(id) => match union_of(&pkg.unions, id) { None => true, Some(u) => any_holds(pkg, u.members, visiting) }
+      _ => false
+    }
+  }
+  fn any_holds(pkg: &NPackage, xs: List(NTy), visiting: List(Text)): Bool ! {div} {
+    match xs { Nil => false, Cons(t, rest) => holds_ns(pkg, t, visiting) || any_holds(pkg, rest, visiting) }
+  }
+  fn ctors_hold(pkg: &NPackage, cs: &List(NCtor), visiting: List(Text)): Bool ! {div} {
+    match cs { Nil => false, Cons(c, rest) => fields_hold(pkg, &c.fields, visiting) || ctors_hold(pkg, rest, visiting) }
+  }
+  fn fields_hold(pkg: &NPackage, fs: &List(NField), visiting: List(Text)): Bool ! {div} {
+    match fs { Nil => false, Cons(f, rest) => holds_ns(pkg, f.ty, visiting) || fields_hold(pkg, rest, visiting) }
+  }
+}
+fn holds(pkg: &NPackage, ty: NTy): Bool ! {div} { holds_ns(pkg, ty, Nil) }
+
+// ---- what one function does ---------------------------------------------------------------
+
+// `calls`: the functions it calls or makes values of; `ops`: the operations
+// it performs; `why`: the first thing it does that a shared execution must
+// not; `gets`: it calls `get` of a `Rows`.
+struct Local { calls: List(Nat), ops: List(Nat), why: Option(Text), gets: Bool }
+
+fn note(l: &mut Local, why: Text): Unit { if l.why == None { l.why := Some(why) } }
+fn is_rows(ty: NTy): Bool ! {div} { match unref(ty) { NData(name, _) => name == "Rows" || Text::ends_with(name, "::Rows"), _ => false } }
+fn ctor_ns(c: &NCtorRef): Bool ! {div} { match c.data { NDataGen(name) => ns_name(name), _ => false } }
+
+mutual {
+  fn walk(pkg: &NPackage, e: &NExpr, l: &mut Local): Unit ! {div} {
+    match e.kind {
+      NDeclaration(_) => if holds(pkg, e.ty) { note(&mut l, "reads a declaration that holds a namespace") }
+      NFnValue(id, _) => { l.calls := Cons(id, l.calls) }
+      NClosureOf(c) => walk(pkg, &c.body, &mut l)
+      NHandleOf(hd) => {
+        walk(pkg, &hd.body, &mut l)
+        match hd.ret { Some(r) => { pat(pkg, &r.pat, &mut l); walk(pkg, &r.body, &mut l) }, None => {} }
+        op_arms(pkg, &hd.arms, &mut l)
+      }
+      NBudgetOf(b) => { walk(pkg, &b.steps, &mut l); walk(pkg, &b.body, &mut l) }
+      NInject(_, _, x) | NRemap(_, _, x) | NFnCast(x) | NTempRef(x) | NDeref(x, _) | NNot(x) | NUnreachable(x) => walk(pkg, &x, &mut l)
+      NBorrow(p) | NBorrowMut(p) => place(&p, &mut l)
+      NFieldOf(base, f, _, _) => {
+        if is_ns(base.ty) { note(&mut l, "reads the slot of a namespace") }
+        if f.name == "get" && is_rows(base.ty) { l.gets := true }
+        walk(pkg, &base, &mut l)
+      }
+      NArithOf(_, _, xs) => exprs(pkg, &xs, &mut l)
+      NCmpOf(_, xs) => { if any_typed(pkg, &xs) { note(&mut l, "compares values that hold a namespace") }; exprs(pkg, &xs, &mut l) }
+      NEqOf(_, xs) => { if any_typed(pkg, &xs) { note(&mut l, "compares values that hold a namespace") }; exprs(pkg, &xs, &mut l) }
+      NAnd(a, b) | NOr(a, b) => { walk(pkg, &a, &mut l); walk(pkg, &b, &mut l) }
+      NIf(c, t, f) => { walk(pkg, &c, &mut l); walk(pkg, &t, &mut l); match f { Some(x) => walk(pkg, &x, &mut l), None => {} } }
+      NBlockOf(b) => block(pkg, &b, &mut l)
+      NCtorOf(c, args) => { if ctor_ns(&c) { note(&mut l, "builds a namespace") }; arg_list(pkg, &args, &mut l) }
+      NMatchOf(m) => { walk(pkg, &m.scrut, &mut l); arms(pkg, &m.arms, &mut l) }
+      NCallOf(c) => call(pkg, &c, &mut l)
+      NShownOf(x) => { if holds(pkg, x.ty) { note(&mut l, "shows a value that holds a namespace") }; walk(pkg, &x, &mut l) }
+      NPerformOf(pf) => { l.ops := Cons(pf.op, l.ops); exprs(pkg, &pf.args, &mut l); stmts(pkg, &pf.unwind, &mut l) }
+      _ => {}
+    }
+  }
+  fn exprs(pkg: &NPackage, xs: &List(NExpr), l: &mut Local): Unit ! {div} {
+    match xs { Nil => {}, Cons(x, rest) => { walk(pkg, x, &mut l); exprs(pkg, rest, &mut l) } }
+  }
+  fn arg_list(pkg: &NPackage, xs: &List(NArg), l: &mut Local): Unit ! {div} {
+    match xs { Nil => {}, Cons(a, rest) => { walk(pkg, &a.value, &mut l); arg_list(pkg, rest, &mut l) } }
+  }
+  fn call(pkg: &NPackage, c: &NCall, l: &mut Local): Unit ! {div} {
+    match c.callee {
+      NCallInst(id) => { l.calls := Cons(id, l.calls) }
+      // `drop` gives a value up without reading it.
+      NCallBuiltin(name) => if name != "drop" && any_typed(pkg, &c.args) { note(&mut l, concat("passes a value that holds a namespace to the builtin ", name)) }
+      NCallExtern(name) => if any_typed(pkg, &c.args) { note(&mut l, concat("passes a value that holds a namespace to the extern ", name)) }
+      NCallValue(f) => walk(pkg, &f, &mut l)
+      _ => {}
+    }
+    exprs(pkg, &c.args, &mut l)
+    stmts(pkg, &c.unwind, &mut l)
+  }
+  fn block(pkg: &NPackage, b: &NBlock, l: &mut Local): Unit ! {div} {
+    stmts(pkg, &b.stmts, &mut l)
+    match b.tail { Some(x) => walk(pkg, &x, &mut l), None => {} }
+  }
+  fn stmts(pkg: &NPackage, xs: &List(NStmt), l: &mut Local): Unit ! {div} {
+    match xs {
+      Nil => {}
+      Cons(s, rest) => {
+        match s {
+          NLet(_, _, x, _) | NVar(_, _, x) | NExprStmt(x) => walk(pkg, &x, &mut l)
+          NAssign(p, x) => { place(&p, &mut l); walk(pkg, &x, &mut l) }
+          NWhile(c, b, _) => { walk(pkg, &c, &mut l); block(pkg, &b, &mut l) }
+          NReturn(x) => match x { Some(v) => walk(pkg, &v, &mut l), None => {} }
+        }
+        stmts(pkg, rest, &mut l)
+      }
+    }
+  }
+  fn arms(pkg: &NPackage, xs: &List(NArm), l: &mut Local): Unit ! {div} {
+    match xs {
+      Nil => {}
+      Cons(a, rest) => {
+        pat(pkg, &a.pat, &mut l)
+        match a.guard { Some(g) => walk(pkg, &g, &mut l), None => {} }
+        walk(pkg, &a.body, &mut l)
+        arms(pkg, rest, &mut l)
+      }
+    }
+  }
+  fn op_arms(pkg: &NPackage, xs: &List(NOpArm), l: &mut Local): Unit ! {div} {
+    match xs {
+      Nil => {}
+      Cons(a, rest) => {
+        pats(pkg, &a.pats, &mut l)
+        match a.guard { Some(g) => walk(pkg, &g, &mut l), None => {} }
+        walk(pkg, &a.body, &mut l)
+        op_arms(pkg, rest, &mut l)
+      }
+    }
+  }
+  fn pat(pkg: &NPackage, p: &NPat, l: &mut Local): Unit ! {div} {
+    match p {
+      NCtorPat(c, ps) => { if ctor_ns(&c) { note(&mut l, "matches on a namespace") }; pats(pkg, &ps, &mut l) }
+      NInjectPat(_, _, q) => pat(pkg, &q, &mut l)
+      _ => {}
+    }
+  }
+  fn pats(pkg: &NPackage, xs: &List(NPat), l: &mut Local): Unit ! {div} {
+    match xs { Nil => {}, Cons(p, rest) => { pat(pkg, p, &mut l); pats(pkg, rest, &mut l) } }
+  }
+}
+fn any_typed(pkg: &NPackage, xs: &List(NExpr)): Bool ! {div} {
+  match xs { Nil => false, Cons(x, rest) => holds(pkg, x.ty) || any_typed(pkg, rest) }
+}
+// A place whose path ends at a field named `slot` may be the slot of a
+// namespace: the place does not say the types along its path.
+fn place(p: &NPlaceOf, l: &mut Local): Unit {
+  match List::last(List::map((f: NFieldRef) => f.name, p.path)) { Some(name) => if name == "slot" { note(&mut l, "borrows or assigns a field named slot") }, None => {} }
+}
+
+fn local_of(pkg: &NPackage, f: &NFn): Local ! {div} {
+  var l := Local { calls: Nil, ops: Nil, why: None, gets: false }
+  walk(pkg, &f.body, &mut l)
+  l
+}
+
+// The operations `f` performs, in the order they are written (the closures it
+// makes included).
+fn performed(pkg: &NPackage, f: &NFn): List(Nat) ! {div} { List::reverse(local_of(pkg, f).ops) }
+fn fn_by(xs: &List(NFn), id: Nat): Option(&NFn) { match xs { Nil => None, Cons(f, rest) => if f.id == id { Some(f) } else { fn_by(rest, id) } } }
+
+// For each system of `entries`, by its registered name, the operations its
+// registration performs: the queries of its row (src/starts.taut).
+pub fn registration_ops(pkg: &NPackage, entries: &List(CompiledEntry)): List(Text × List(Nat)) ! {div} {
+  match entries {
+    Nil => Nil
+    Cons(e, rest) => {
+      let tail := registration_ops(pkg, rest)
+      match e.kind {
+        RunsEntry => Cons(#(e.name, match fn_by(&pkg.fns, e.id) { Some(f) => performed(pkg, f), None => Nil }), tail)
+        _ => tail
+      }
+    }
+  }
+}
+
+// ---- the operations ---------------------------------------------------------------------------
+
+fn leaf(name: Text): Text ! {div} {
+  let base := match Text::split_on(name, 64) { Cons(x, _) => x, Nil => name }
+  match List::last(Text::split_on(base, 58)) { Some(s) => s, None => base }
+}
+fn forbidden(op: Text): Bool {
+  op == "query_across" || op == "query_in_world" || op == "sync_world" || op == "send_to_world" || op == "world_inbox" ||
+  op == "pause_world" || op == "pause_world_of" || op == "resume_world" || op == "branch_namespace" || op == "set_namespace_active" ||
+  op == "set_primary_namespace" || op == "wait" || op == "commit" || op == "save" || op == "load" || op == "present_frame"
+}
+// An operation by its place in the package (`NPerform.op`).
+fn op_by(xs: &List(NOp), at: Nat): Option(&NOp) { match xs { Nil => None, Cons(o, rest) => match at { Zero => Some(o), Succ(n) => op_by(rest, n) } } }
+fn is_action(xs: &List(CompiledAction), name: Text): Bool { match xs { Nil => false, Cons(a, rest) => a.operation == name || is_action(rest, name) } }
+fn first_param(o: &NOp): Option(NTy) { match o.params { Cons(t, _) => Some(t), Nil => None } }
+fn second_param(o: &NOp): Option(NTy) { match o.params { Cons(_, Cons(t, _)) => Some(t), _ => None } }
+fn is_entity(ty: NTy): Bool { match ty { NData(name, Nil) => name == "Entity", _ => false } }
+// Whether a query row reads a stored value that holds a namespace: any field
+// but its plain `entity`.
+fn row_holds(pkg: &NPackage, fs: &List(NField)): Bool ! {div} {
+  match fs { Nil => false, Cons(f, rest) => (not(is_entity(f.ty)) && holds(pkg, f.ty)) || row_holds(pkg, rest) }
+}
+
+struct Ops { filters: List(RowFilter), lookups: Bool, states: List(NTy × Bool), why: Option(Text) }
+
+fn add_op(pkg: &NPackage, types: &List(BoundType), actions: &List(CompiledAction), o: &NOp, acc: &mut Ops): Unit ! {div, overflow} {
+  let op := leaf(o.name)
+  if is_action(actions, o.name) { if acc.why == None { acc.why := Some(concat("performs the action ", o.name)) } } else if forbidden(op) {
+    if acc.why == None { acc.why := Some(concat("performs ", op)) }
+  } else if op == "query" || op == "get" {
+    // `query(T)` returns `Rows(T)`, `get(T)` the row `T` of an entity it
+    // reaches by its ID: it also reads whether that entity is there.
+    let getting := op == "get"
+    if getting { acc.lookups := true }
+    // The row type, with its type arguments: a record's fields take their
+    // types from them.
+    let row_ty: Option(Text × List(NTy)) := match unref(o.result) {
+      NData(name, args) => if getting { Some(#(name, args)) } else { match args { Cons(NData(row, xs), Nil) => Some(#(row, xs)), _ => None } }
+      _ => None
+    }
+    let found: Option(RowFilter) := match row_ty {
+      Some(row) => match data_named(&pkg.datas, row.fst) {
+        None => None
+        Some(d) => match concrete_fields(d, row.snd) {
+          Some(fs) => if row_holds(pkg, &fs) {
+            if acc.why == None { acc.why := Some(concat("reads stored entities in the rows of ", row.fst)) }
+            None
+          } else { fields_filter(types, fs) }
+          None => None
+        }
+      }
+      _ => None
+    }
+    match found { Some(f) => { acc.filters := Cons(f, acc.filters) }, None => { if acc.why == None { acc.why := Some(concat("has a query the engine cannot read: ", o.name)) } } }
+  } else if op == "insert" || op == "update" {
+    acc.lookups := true
+    match second_param(o) { Some(t) => if holds(pkg, t) { if acc.why == None { acc.why := Some(concat("writes a value that holds a namespace with ", o.name)) } }, None => {} }
+  } else if op == "remove" || op == "despawn" { acc.lookups := true } else if op == "state_get" || op == "state_set" || op == "world_state_get" || op == "world_state_set" {
+    match first_param(o) {
+      None => { if acc.why == None { acc.why := Some(concat("has a State operation without its type: ", o.name)) } }
+      Some(t) => {
+        if holds(pkg, t) { if acc.why == None { acc.why := Some(concat("keeps a value that holds a namespace with ", o.name)) } }
+        acc.states := Cons(#(t, op == "world_state_get" || op == "world_state_set"), acc.states)
+      }
+    }
+  }
+}
+
+// ---- the closure of a system ---------------------------------------------------------------------
+
+fn index_fns(fns: &List(NFn), i: u64, m: Ordmap(u64, u64)): Ordmap(u64, u64) ! {overflow} {
+  match fns { Nil => m, Cons(f, rest) => index_fns(rest, i + 1, Ordmap::insert(m, U64::of_nat(f.id), i, cmp)) }
+}
+fn blocks_have(xs: &List(NFnBlocks), id: Nat): Bool { match xs { Nil => false, Cons(b, rest) => b.head.id == id || blocks_have(rest, id) } }
+
+fn has_nat(xs: &List(Nat), n: Nat): Bool { match xs { Nil => false, Cons(x, rest) => x == n || has_nat(rest, n) } }
+
+// What every function reached from `entry` does, together.
+fn reached(pkg: &NPackage, locals: &Vec(Local), index: &Ordmap(u64, u64), entry: Nat): Local ! {div, overflow} {
+  var todo: List(Nat) := [entry]
+  var visited: List(Nat) := Nil
+  var all := Local { calls: Nil, ops: Nil, why: None, gets: false }
+  while match todo { Nil => false, _ => true } {
+    match todo {
+      Nil => {}
+      Cons(id, rest) => {
+        todo := rest
+        if not(has_nat(&visited, id)) {
+          visited := Cons(id, visited)
+          match Ordmap::get(index, U64::of_nat(id), cmp) {
+            None => if all.why == None {
+              all.why := Some(if blocks_have(&pkg.block_fns, id) { "calls a function written in blocks, which is not analysed" } else { "calls a function the package does not have" })
+            }
+            Some(i) => match Vec::get(&locals, i) {
+              None => {}
+              Some(l) => {
+                if all.why == None { all.why := l.why }
+                if l.gets { all.gets := true }
+                all.ops := List::append(l.ops, all.ops)
+                todo := List::append(l.calls, todo)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  all
+}
+
+fn decide(pkg: &NPackage, types: &List(BoundType), actions: &List(CompiledAction), name: Text, all: &Local): Result(ShareRule, Text) ! {div, overflow} {
+  var acc := Ops { filters: Nil, lookups: all.gets, states: Nil, why: all.why }
+  var done: List(Nat) := Nil
+  var ops := all.ops
+  while match ops { Nil => false, _ => true } {
+    match ops {
+      Nil => {}
+      Cons(id, rest) => {
+        ops := rest
+        if not(has_nat(&done, id)) {
+          done := Cons(id, done)
+          match op_by(&pkg.ops, id) { Some(o) => add_op(pkg, types, actions, o, &mut acc), None => { if acc.why == None { acc.why := Some("performs an unknown operation") } } }
+        }
+      }
+    }
+  }
+  match acc.why {
+    Some(m) => Err(m)
+    None => Ok(ShareRule { name: name, filters: filters_of_list(acc.filters), lookups: acc.lookups, states: acc.states })
+  }
+}
+
+// Which of `systems` may share their executions, and why the others do not.
+pub fn sharing_of(pkg: &NPackage, systems: &List(Entry), types: &List(BoundType), actions: &List(CompiledAction)): Sharing ! {div, overflow} {
+  let index := index_fns(&pkg.fns, 0, Ordmap::empty())
+  var locals: Vec(Local) := Vec::new()
+  var fs := pkg.fns
+  while match fs { Nil => false, _ => true } {
+    match fs { Nil => {}, Cons(f, rest) => { Vec::push(&mut locals, local_of(pkg, &f)); fs := rest } }
+  }
+  each_system(pkg, &locals, &index, types, actions, systems)
+}
+fn each_system(
+  pkg: &NPackage, locals: &Vec(Local), index: &Ordmap(u64, u64), types: &List(BoundType), actions: &List(CompiledAction), xs: List(Entry)
+): Sharing ! {div, overflow} {
+  match xs {
+    Nil => Sharing { rules: Nil, refused: Nil }
+    Cons(s, rest) => {
+      let more := each_system(pkg, locals, index, types, actions, rest)
+      let all := reached(pkg, locals, index, s.function)
+      match decide(pkg, types, actions, s.registration, &all) {
+        Ok(r) => Sharing { rules: Cons(r, more.rules), refused: more.refused }
+        Err(why) => Sharing { rules: more.rules, refused: Cons(Unshared { name: s.registration, why: why }, more.refused) }
+      }
+    }
+  }
+}
+
+pub fn share_rule(s: &Sharing, name: Text): Option(&ShareRule) {
+  find_rule(&s.rules, name)
+}
+fn find_rule(xs: &List(ShareRule), name: Text): Option(&ShareRule) {
+  match xs { Nil => None, Cons(r, rest) => if r.name == name { Some(r) } else { find_rule(rest, name) } }
+}

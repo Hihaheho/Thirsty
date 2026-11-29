@@ -1,0 +1,13 @@
+// Left end, already burning, so the next fire phase can ignite beam-mid.
+
+$variant: entity
+id: wood::beam-lit
+$world.update: keep_dirty
+
+components {
+  @ "fire::flammable"
+  $variant: Dry
+
+  @ "fire::burning"
+  $variant: Flame
+}

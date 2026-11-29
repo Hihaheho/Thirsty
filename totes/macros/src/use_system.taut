@@ -1,0 +1,10 @@
+import "system.taut" { system }
+
+// Local stand-ins for the api effects; the macro reads only their names.
+pub(open) struct Hunger {}
+effect query<T: Shared>(): Unit
+
+@system!("hunger") => fn hunger::system
+pub fn hunger(): Unit ! {query(Hunger)} { #() }
+
+fn facts(): List(Text) { hunger::system().runs }

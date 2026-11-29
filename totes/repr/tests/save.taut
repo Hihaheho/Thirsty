@@ -1,0 +1,192 @@
+import std::base
+import api::codec { Tok, read_tokens, render }
+import "../src/host.taut" { Entry, Host, install_generation, host_new }
+import "drive.taut" { Stop, Val, drive_registered, park_in, restart_system, save_world_call, wake_ticket }
+import "../src/pages.taut" { heap }
+import "../src/pool.taut" { store_pool }
+import "../src/parked.taut" { Parked, parked_empty, take_due, entries }
+import "../src/save.taut" { Loaded, Restart, save_parked, load_parked, replace_parked }
+
+fn waited(): Text {
+  "op 0 wait(i64): i64 resume ω\nfn sys@3(n#0: i64): i64 M = { let x#1 := perform wait(1i64) resume ω: i64; add<i64>(n#0, x#1) }"
+}
+fn save(): Text {
+  "data shared enum Save clone { Save::Saved, Save::Loaded, }\nop 0 save(Text): Save resume ω\nfn caller@8(): Save M = perform save(\"world\") resume ω: Save"
+}
+fn saved_world(): Result(Text, Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  var p := store_pool()
+  var host := host_new()
+  var set := parked_empty()
+  match install_generation(&mut host, waited(), [Entry { registration: "a", function: 3 }, Entry { registration: "b", function: 3 }]) {
+    Err(e) => Err(e)
+    Ok(_) => {
+      let a := drive_registered(&mut h, &mut p, &mut host, "a", [VInt(5)], 9)
+      let b := drive_registered(&mut h, &mut p, &mut host, "b", [VInt(8)], 9)
+      match #(a, b) {
+        #(Waiting(1, ka), Waiting(1, kb)) => {
+          let ea := Parked { system: "a", namespace: 4, due: 7, primary: true, ticket: ka }
+          let eb := Parked { system: "b", namespace: 4, due: 7, primary: false, ticket: kb }
+          let aa := park_in(&mut h, &mut p, &mut host, &mut set, ea, VInt(1))
+          let bb := park_in(&mut h, &mut p, &mut host, &mut set, eb, VInt(2))
+          match #(aa, bb, install_generation(&mut host, save(), [Entry { registration: "c", function: 8 }])) {
+            #(Ok(_), Ok(_), Ok(_)) => match drive_registered(&mut h, &mut p, &mut host, "c", Nil, 9) {
+              NeedHost("save", Cons(VText("world"), Nil), kc) => {
+                let me := Parked { system: "c", namespace: 0, due: 3, primary: true, ticket: kc }
+                match save_world_call(&mut h, &mut p, &mut host, &set, me) {
+                  Err(e) => Err(e)
+                  Ok(result) => match result.snd {
+                    Finished(VData("Save", "Saved", _)) => Ok(result.fst)
+                    _ => Err("saving caller did not return Saved")
+                  }
+                }
+              }
+              _ => Err("did not perform save")
+            }
+            _ => Err("could not prepare entries")
+          }
+        }
+        _ => Err("systems did not wait")
+      }
+    }
+  }
+}
+
+perform test("a world save writes each generation once and restores its timed entries in order", () => {
+  let result := handle {
+    match saved_world() {
+      Err(e) => Err(e)
+      Ok(file) => {
+        var h := heap(true)
+        var p := store_pool()
+        var host := host_new()
+        let active := install_generation(&mut host, "fn current@0(n#0: i64): i64 S = add<i64>(n#0, 10i64)", [Entry { registration: "a", function: 0 }])
+        match load_parked(&mut h, &mut p, &mut host, file) {
+          Err(e) => Err(e)
+          Ok(loaded) => {
+            var parked := loaded.parked
+            let early := take_due(&mut parked, None, 2)
+            let saving := take_due(&mut parked, Some(0), 3)
+            let others := take_due(&mut parked, Some(4), 7)
+            let current := drive_registered(&mut h, &mut p, &mut host, "a", [VInt(5)], 9)
+            match #(active, early, saving, others, entries(&parked), current) {
+              #(Ok(_), Nil, Cons(caller, Nil), Cons(a, Cons(b, Nil)), Nil, Finished(VInt(15))) => {
+                let c := wake_ticket(&mut h, &mut p, &mut host, caller.ticket)
+                let first := wake_ticket(&mut h, &mut p, &mut host, a.ticket)
+                let second := wake_ticket(&mut h, &mut p, &mut host, b.ticket)
+                if caller.system == "c" && a.system == "a" && b.system == "b" && loaded.reused == [0, 1] && loaded.rebuilt == Nil && match #(c, first, second) {
+                  #(Finished(VData("Save", "Loaded", _)), Finished(VInt(6)), Finished(VInt(10))) => true
+                  _ => false
+                } { Ok(()) } else { Err("wrong code, order or return value") }
+              }
+              _ => Err("missing due entry or wrong current generation")
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => Err("overflow"), divzero() => Err("divzero") }
+  match result { Ok(_) => expect(true, "typed waits and the saving caller survived the world save"), Err(e) => expect(false, e) }
+})
+
+// Replace the first generation's two representations independently. The
+// second generation and every entry, including their wake values, are intact.
+fn damage(file: Text, break_nir: Bool, break_code: Bool): Option(Text) ! {div} {
+  match read_tokens(file) {
+    Some(Cons(version, Cons(TK("generation"), Cons(gen, Cons(source, Cons(code, Cons(hash, rest))))))) => {
+      let s := if break_nir { TT("unreadable") } else { source }
+      let c := if break_code { TT("bad version") } else { code }
+      Some(render(&Cons(version, Cons(TK("generation"), Cons(gen, Cons(s, Cons(c, Cons(hash, rest))))))))
+    }
+    _ => None
+  }
+}
+perform test("damage to both code forms restarts affected systems in current code and keeps healthy waits", () => {
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    let active := install_generation(&mut host, "fn current@0(n#0: i64): i64 S = add<i64>(n#0, 100i64)", [Entry { registration: "a", function: 0 }, Entry { registration: "b", function: 0 }])
+    match saved_world() {
+      Err(_) => false
+      Ok(file) => match damage(file, true, true) {
+        None => false
+        Some(text) => match load_parked(&mut h, &mut p, &mut host, text) {
+          Err(_) => false
+          Ok(got) => match #(got.restart, entries(&got.parked), got.diagnostics) {
+            #(Cons(a, Cons(b, Nil)), Cons(c, Nil), Cons(gen_note, Cons(note_a, Cons(note_b, Nil)))) => {
+              let now := restart_system(&mut h, &mut p, &mut host, a, [VInt(3)], 8)
+              let other := restart_system(&mut h, &mut p, &mut host, b, [VInt(4)], 8)
+              got.reused == [1] && got.rebuilt == Nil && a.system == "a" && b.system == "b" && a.namespace == 4 && b.namespace == 4 &&
+                c.system == "c" && gen_note == "generation 0: bytecode and NIR are unreadable" &&
+                note_a == "the continuation of a could not be read; the system starts from the top" &&
+                note_b == "the continuation of b could not be read; the system starts from the top" &&
+                match #(now, other) { #(Finished(VInt(103)), Finished(VInt(104))) => true, _ => false }
+            }
+            _ => false
+          }
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "only the unreadable generation restarts, in parking order")
+})
+
+perform test("world load falls back per generation and rejects a damaged envelope before installation", () => {
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match saved_world() {
+      Err(_) => false
+      Ok(file) => match #(damage(file, false, true), damage(file, true, false)) {
+        #(Some(nir), Some(isa)) => {
+          let rebuilt := load_parked(&mut h, &mut p, &mut host, nir)
+          let reused := load_parked(&mut h, &mut p, &mut host, isa)
+          let bad := load_parked(&mut h, &mut p, &mut host, "kthirsty-world-fibers-1;kend;kjunk;")
+          let old := load_parked(&mut h, &mut p, &mut host, "kthirsty-save;n1;")
+          match #(rebuilt, reused, bad, old) {
+            #(Ok(a), Ok(b), Err("damaged save file"), Err("unknown save format")) =>
+              a.rebuilt == [0] && a.reused == [1] && b.reused == [0, 1] && b.rebuilt == Nil &&
+                List::length(entries(&a.parked)) == 3 && List::length(entries(&b.parked)) == 3
+            _ => false
+          }
+        }
+        _ => false
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "one valid representation suffices")
+})
+
+perform test("replacing a parked world retires its old tickets only after a successful load", () => {
+  let ok := handle {
+    var h := heap(true)
+    var p := store_pool()
+    var host := host_new()
+    match saved_world() {
+      Err(_) => false
+      Ok(file) => match load_parked(&mut h, &mut p, &mut host, file) {
+        Err(_) => false
+        Ok(initial) => {
+          var set := initial.parked
+          match entries(&set) {
+            Nil => false
+            Cons(first, _) => {
+              let bad := replace_parked(&mut h, &mut p, &mut host, &mut set, "broken")
+              let held := entries(&set)
+              let good := replace_parked(&mut h, &mut p, &mut host, &mut set, file)
+              let old := wake_ticket(&mut h, &mut p, &mut host, first.ticket)
+              match #(bad, held, good, old, entries(&set)) {
+                #(Err(_), Cons(before, _), Ok(_), Failed(_), Cons(after, _)) =>
+                  before.ticket.id == first.ticket.id && before.ticket.generation == first.ticket.generation && match wake_ticket(&mut h, &mut p, &mut host, after.ticket) { Finished(VInt(6)) => true, _ => false }
+                _ => false
+              }
+            }
+          }
+        }
+      }
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "the old queue survives a failed replacement and its handles expire after a valid replacement")
+})

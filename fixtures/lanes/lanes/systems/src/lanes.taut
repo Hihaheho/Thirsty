@@ -1,0 +1,69 @@
+// Main has two namespaces. `tally` and `snooze` are placed in both, `doze`
+// at `[primary]`, `control` in lanes::a. None is query-bound; each is gated
+// on the marker entity, which main declares and lanes::b gets by its branch.
+import macros::system { system }
+import macros::world { namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, NamespaceTarget, Placement, primary_only, named, query, wait, world_state_get, world_state_set, branch_namespace, set_namespace_active }
+import api::worlds { Main, NamespaceDeclaration, namespace_registration }
+
+@namespace!(#(Main::world, "lanes::a", primary)) => fn LaneA::namespace
+pub struct LaneA {}
+
+@namespace!(#(Main::world, "lanes::b")) => fn LaneB::namespace
+pub struct LaneB {}
+
+pub(open) struct Ticks { count: i64 }
+pub(open) struct Dozes { started: i64, woke: i64 }
+pub(open) struct Snoozes { started: i64, woke: i64 }
+
+fn both(): Placement ! {} { Placement { namespaces: [named(LaneA::namespace()), named(LaneB::namespace())] } }
+
+// Counts the ticks it ran in its namespace.
+@system!(#("tally", both())) => fn tally::system
+pub fn tally(): Unit ! {^query(Lanes), world_state_get(Ticks), world_state_set(Ticks), overflow} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: t.count + 1 })
+}
+// At `[primary]`: keeps the Ticks it saw across `wait(3)`.
+@system!("doze") => fn doze::system
+pub fn doze(): Unit ! {^primary_only, ^query(Lanes), world_state_get(Ticks), world_state_set(Dozes), wait} {
+  let before := perform world_state_get(Ticks { count: 0 })
+  perform wait(3)
+  let after := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Dozes { started: before.count, woke: after.count })
+}
+// In both namespaces: keeps the Ticks it saw across `wait(2)`.
+@system!(#("snooze", both())) => fn snooze::system
+pub fn snooze(): Unit ! {^query(Lanes), world_state_get(Ticks), world_state_set(Snoozes), wait} {
+  let before := perform world_state_get(Ticks { count: 0 })
+  perform wait(2)
+  let after := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Snoozes { started: before.count, woke: after.count })
+}
+// In lanes::a, at its fifth tick: branches lanes::b from lanes::a and makes
+// it active, both applied when main's step ends.
+@system!(#("control", Placement { namespaces: [named(LaneA::namespace())] })) => fn control::system
+pub fn control(): Unit ! {^query(Lanes), world_state_get(Ticks), branch_namespace, set_namespace_active} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  if t.count == 5 {
+    perform branch_namespace(named(LaneB::namespace()), NamespaceTarget::Primary)
+    perform set_namespace_active(named(LaneB::namespace()), true)
+  }
+}
+// The marker the four systems are gated on (`^query(Lanes)`).
+@component!("lanes::lane") => instance Component
+pub(open) struct Lane { n: i64 }
+
+
+@entity!("lanes::marker") => fn marker::registration
+pub fn marker(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: [init(Lane { n: 0 })] },
+    update: KeepDirty,
+  }
+}
+
+pub(open) struct Lanes { entity: Entity, lane: &Lane }

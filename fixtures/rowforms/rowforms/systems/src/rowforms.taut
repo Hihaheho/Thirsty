@@ -1,0 +1,208 @@
+// The three ways of writing a row type (declarations.md 「行の型の書き方」):
+// a named struct, a record written in place (src/records.taut, and the same
+// record again in src/more.taut) and a `def` that names a record. Each form
+// reads the same rows; each system keeps what it saw in a WorldState of its
+// own (WorldState is keyed by type).
+//
+// Entities, authored in main's primary: a (Spot 1, Name 10), b (Spot 2),
+// c (Spot 3, Lit, Heat 5), seed (Clock 0). `seed_side` spawns d (Spot 50,
+// Name 5) in the namespace side at its first run.
+//
+// - Vitals rows (entity, &Spot, Option(&Name)): x × 100 + n, -1 for no Name:
+//   a 110, b 199, c 299, together 608. `got` is `get` of a: 110.
+// - Marked rows (Spot by value, Option(Heat) by value, Without(Name) ×
+//   With(Lit)): x × 10 + h: c only, 35.
+// - Spots across main's namespaces (`query_across` of &Spot): 1 + 2 + 3, and
+//   50 once d is there: 56.
+// - the `^query` systems count their runs: they start where a Marked row
+//   exists (main's primary), not in side.
+// - far (another world) reads main's spots with `query_in_world` and a
+//   record, and with a `def`: 6 each.
+import std::base
+import std::list
+// `VitalsDef` below needs `Text` in scope.
+import std::text
+import macros::system { system }
+import macros::entity { entity }
+import macros::component { component }
+import macros::world { world, namespace }
+import api::entity_spec { ComponentInit, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world {
+  Entity, Placement, With, Without, named, entity_not_found, component_not_found, query, query_across, query_in_world, get, spawn, insert,
+  world_state_get, world_state_set, System,
+}
+import api::worlds { Main, NamespaceDeclaration, WorldDeclaration, WorldRead }
+
+@component!("rowforms::spot") => instance Component
+pub(open) struct Spot { x: i64 }
+@component!("rowforms::name") => instance Component
+pub(open) struct Name { n: i64 }
+@component!("rowforms::lit") => instance Component
+pub(open) struct Lit {}
+@component!("rowforms::heat") => instance Component
+pub(open) struct Heat { h: i64 }
+@component!("rowforms::clock") => instance Component
+pub(open) struct Clock { n: i64 }
+
+fn spec(fields: List(ComponentInit)): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: fields }, update: KeepDirty }
+}
+
+@entity!("rowforms::a") => fn a::registration
+pub fn a(): EntitySpec { spec([init(Spot { x: 1 }), init(Name { n: 10 })]) }
+@entity!("rowforms::b") => fn b::registration
+pub fn b(): EntitySpec { spec([init(Spot { x: 2 })]) }
+@entity!("rowforms::c") => fn c::registration
+pub fn c(): EntitySpec { spec([init(Spot { x: 3 }), init(Lit {}), init(Heat { h: 5 })]) }
+@entity!("rowforms::seed") => fn seed::registration
+pub fn seed(): EntitySpec { spec([init(Clock { n: 0 })]) }
+
+@namespace!(#(Main::world, "rowforms::here", primary)) => fn Here::namespace
+pub struct Here {}
+@namespace!(#(Main::world, "rowforms::side", active)) => fn Side::namespace
+pub struct Side {}
+
+// ---- the named structs --------------------------------------------------------------------
+
+pub(open) struct Vitals { entity: Entity, spot: &Spot, name: Option(&Name) }
+pub(open) struct Marked { spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) }
+pub(open) struct Spots { spot: &Spot }
+
+// What one form saw: the Vitals sum, the Marked sum and `get` of a.
+pub(open) struct ByStruct { vitals: i64, marked: i64, got: i64 }
+
+fn vitals_sum(xs: List(Vitals)): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 } + vitals_sum(rest) }
+}
+fn marked_sum(xs: List(Marked)): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 10 + match r.heat { Some(h) => h.h, None => -1 } + marked_sum(rest) }
+}
+fn spots_sum(xs: List(Spots)): i64 ! {overflow} { match xs { Nil => 0, Cons(r, rest) => r.spot.x + spots_sum(rest) } }
+// The entity of the Vitals row whose Spot is `x`.
+fn at_x(xs: List(Vitals), x: i64): Option(Entity) {
+  match xs { Nil => None, Cons(r, rest) => if r.spot.x == x { Some(r.entity) } else { at_x(rest, x) } }
+}
+fn got_struct(e: Option(Entity)): i64 ! {get(Vitals), overflow} {
+  match e {
+    None => -1
+    Some(x) => handle {
+      let r := perform get(<T: Vitals>, x)
+      r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 }
+    } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+  }
+}
+
+@system!("by_struct") => fn by_struct::system
+pub fn by_struct(): Unit ! {query(Vitals), query(Marked), get(Vitals), world_state_set(ByStruct), overflow} {
+  let vitals := perform query(<T: Vitals>).iter()
+  let marked := perform query(<T: Marked>).iter()
+  perform world_state_set(ByStruct { vitals: vitals_sum(vitals), marked: marked_sum(marked), got: got_struct(at_x(vitals, 1)) })
+}
+
+// ---- the defs ---------------------------------------------------------------------------
+
+pub def VitalsDef(): Type := { entity: Entity, spot: &Spot, name: Option(&Name) }
+pub def MarkedDef(): Type := { spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) }
+pub def SpotsDef(): Type := { spot: &Spot }
+
+pub(open) struct ByDef { vitals: i64, marked: i64, got: i64 }
+
+// The sums take the records as written, not through a `def`.
+fn vitals_def(xs: List({ entity: Entity, spot: &Spot, name: Option(&Name) })): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 } + vitals_def(rest) }
+}
+fn marked_def(xs: List({ spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) })): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 10 + match r.heat { Some(h) => h.h, None => -1 } + marked_def(rest) }
+}
+fn spots_def(xs: List({ spot: &Spot })): i64 ! {overflow} { match xs { Nil => 0, Cons(r, rest) => r.spot.x + spots_def(rest) } }
+fn at_x_def(xs: List(VitalsDef()), x: i64): Option(Entity) {
+  match xs { Nil => None, Cons(r, rest) => if r.spot.x == x { Some(r.entity) } else { at_x_def(rest, x) } }
+}
+fn got_def(e: Option(Entity)): i64 ! {get(VitalsDef()), overflow} {
+  match e {
+    None => -1
+    Some(x) => handle {
+      let r := perform get(<T: VitalsDef()>, x)
+      r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 }
+    } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+  }
+}
+
+@system!("by_def") => fn by_def::system
+pub fn by_def(): Unit ! {query(VitalsDef()), query(MarkedDef()), get(VitalsDef()), world_state_set(ByDef), overflow} {
+  let vitals := perform query(<T: VitalsDef()>).iter()
+  let marked := perform query(<T: MarkedDef()>).iter()
+  perform world_state_set(ByDef { vitals: vitals_def(vitals), marked: marked_def(marked), got: got_def(at_x_def(vitals, 1)) })
+}
+
+// ---- query_across -----------------------------------------------------------------------
+
+pub(open) struct AcrossStruct { spots: i64 }
+pub(open) struct AcrossDef { spots: i64 }
+
+@system!("across_struct") => fn across_struct::system
+pub fn across_struct(): Unit ! {query_across(Spots), world_state_set(AcrossStruct), overflow} {
+  perform world_state_set(AcrossStruct { spots: spots_sum(perform query_across(<T: Spots>).iter()) })
+}
+
+@system!("across_def") => fn across_def::system
+pub fn across_def(): Unit ! {query_across(SpotsDef()), world_state_set(AcrossDef), overflow} {
+  perform world_state_set(AcrossDef { spots: spots_def(perform query_across(<T: SpotsDef()>).iter()) })
+}
+
+// ---- ^query: the start condition of a query the body does not perform -------------------
+
+pub(open) struct HatStruct { runs: i64 }
+pub(open) struct HatRecord { runs: i64 }
+pub(open) struct HatDef { runs: i64 }
+
+@system!("hat_struct") => fn hat_struct::system
+pub fn hat_struct(): Unit ! {^query(Marked), world_state_get(HatStruct), world_state_set(HatStruct), overflow} {
+  perform world_state_set(HatStruct { runs: perform world_state_get(HatStruct { runs: 0 }).runs + 1 })
+}
+
+@system!("hat_record") => fn hat_record::system
+pub fn hat_record(): Unit ! {^query({ spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) }), world_state_get(HatRecord), world_state_set(HatRecord), overflow} {
+  perform world_state_set(HatRecord { runs: perform world_state_get(HatRecord { runs: 0 }).runs + 1 })
+}
+
+@system!("hat_def") => fn hat_def::system
+pub fn hat_def(): Unit ! {^query(MarkedDef()), world_state_get(HatDef), world_state_set(HatDef), overflow} {
+  perform world_state_set(HatDef { runs: perform world_state_get(HatDef { runs: 0 }).runs + 1 })
+}
+
+// ---- the namespace side -----------------------------------------------------------------
+
+pub(open) struct Seeded { count: i64 }
+
+@system!(#("seed_side, always", Placement { namespaces: [named(Side::namespace())] })) => fn seed_side::system
+pub fn seed_side(): Unit ! {world_state_get(Seeded), world_state_set(Seeded), spawn, insert(Spot), insert(Name), overflow} {
+  let s := perform world_state_get(Seeded { count: 0 })
+  if s.count == 0 {
+    let d := perform spawn()
+    perform insert(d, Spot { x: 50 })
+    perform insert(d, Name { n: 5 })
+  }
+  perform world_state_set(Seeded { count: s.count + 1 })
+}
+
+// ---- another world ----------------------------------------------------------------------
+
+@world!("rowforms::far") => fn Far::world
+pub struct Far {}
+
+@namespace!(#(Far::world, "rowforms::far_ns", primary)) => fn FarNs::namespace
+pub struct FarNs {}
+
+pub(open) struct FarSeen { record: i64, by_def: i64 }
+
+fn far_record(xs: List({ spot: &Spot, name: Option(&Name) })): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x + match r.name { Some(n) => n.n, None => 0 } + far_record(rest) }
+}
+
+@system!(#("far_look", Placement { namespaces: [named(FarNs::namespace())] })) => fn far_look::system
+pub fn far_look(): Unit ! {query_in_world(Main, { spot: &Spot, name: Option(&Name) }), query_in_world(Main, SpotsDef()), world_state_set(FarSeen), overflow} {
+  let record := far_record(perform query_in_world(<W: Main, T: { spot: &Spot, name: Option(&Name) }>).iter())
+  let defined := spots_def(perform query_in_world(<W: Main, T: SpotsDef()>).iter())
+  perform world_state_set(FarSeen { record: record, by_def: defined })
+}

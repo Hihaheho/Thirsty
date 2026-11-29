@@ -1,0 +1,20 @@
+// Tick, Tock, Tack. Main runs `count` in Tick and `late` in Tack; Tock has no
+// node; `nap` waits in Tack. The ahead world's `catch_up` is in Tick. The shadow world's `look_a` and `look_b` are placed in Tick.
+// Main reads its inbox with `hear` in Tick; the shadow world sends with `echo` in Tick.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("follow.systems::primary::Tick"), phase("follow.systems::primary::Tock"), phase("follow.systems::primary::Tack")],
+    systems: [
+      SystemPlacement { phase: phase("follow.systems::primary::Tick"), body: system("follow.systems::count") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tick"), body: system("follow.systems::look_a") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tick"), body: system("follow.systems::look_b") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tick"), body: system("follow.systems::catch_up") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tick"), body: system("follow.systems::echo") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tick"), body: system("follow.systems::hear") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tack"), body: system("follow.systems::late") },
+      SystemPlacement { phase: phase("follow.systems::primary::Tack"), body: system("follow.systems::nap") }
+    ],
+  }
+}

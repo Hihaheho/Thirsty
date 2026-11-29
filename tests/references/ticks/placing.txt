@@ -1,0 +1,183 @@
+@0.dump 156
+namespace main::main slot=0 tick=0 primary active
+namespace placing::spare_a slot=0 tick=0 primary active
+namespace placing::spare_b slot=1 tick=0 inactive
+
+@1.dump 373
+namespace main::main slot=0 tick=1 primary active
+  world_state Anywhere v2 {count=1}
+  world_state MainOnly v2 {count=1}
+namespace placing::spare_a slot=0 tick=1 primary active
+  world_state Anywhere v2 {count=1}
+  world_state SpareAll v2 {count=1}
+  world_state SparePrimary v2 {count=1}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=1 active
+
+@1.diagnostics 0
+
+@2.dump 445
+namespace main::main slot=0 tick=2 primary active
+  world_state Anywhere v3 {count=2}
+  world_state MainOnly v3 {count=2}
+namespace placing::spare_a slot=0 tick=2 primary active
+  world_state Anywhere v3 {count=2}
+  world_state SpareAll v3 {count=2}
+  world_state SparePrimary v3 {count=2}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=2 active
+  world_state Anywhere v2 {count=1}
+  world_state SpareAll v2 {count=1}
+
+@2.diagnostics 0
+
+@3.dump 445
+namespace main::main slot=0 tick=3 primary active
+  world_state Anywhere v4 {count=3}
+  world_state MainOnly v4 {count=3}
+namespace placing::spare_a slot=0 tick=3 primary active
+  world_state Anywhere v4 {count=3}
+  world_state SpareAll v4 {count=3}
+  world_state SparePrimary v4 {count=3}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=3 active
+  world_state Anywhere v3 {count=2}
+  world_state SpareAll v3 {count=2}
+
+@3.diagnostics 0
+
+@4.dump 445
+namespace main::main slot=0 tick=4 primary active
+  world_state Anywhere v5 {count=4}
+  world_state MainOnly v5 {count=4}
+namespace placing::spare_a slot=0 tick=4 primary active
+  world_state Anywhere v5 {count=4}
+  world_state SpareAll v5 {count=4}
+  world_state SparePrimary v5 {count=4}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=4 active
+  world_state Anywhere v4 {count=3}
+  world_state SpareAll v4 {count=3}
+
+@4.diagnostics 0
+
+@5.dump 445
+namespace main::main slot=0 tick=5 primary active
+  world_state Anywhere v6 {count=5}
+  world_state MainOnly v6 {count=5}
+namespace placing::spare_a slot=0 tick=5 primary active
+  world_state Anywhere v6 {count=5}
+  world_state SpareAll v6 {count=5}
+  world_state SparePrimary v6 {count=5}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=5 active
+  world_state Anywhere v5 {count=4}
+  world_state SpareAll v5 {count=4}
+
+@5.diagnostics 0
+
+@6.dump 445
+namespace main::main slot=0 tick=6 primary active
+  world_state Anywhere v7 {count=6}
+  world_state MainOnly v7 {count=6}
+namespace placing::spare_a slot=0 tick=6 primary active
+  world_state Anywhere v7 {count=6}
+  world_state SpareAll v7 {count=6}
+  world_state SparePrimary v7 {count=6}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=6 active
+  world_state Anywhere v6 {count=5}
+  world_state SpareAll v6 {count=5}
+
+@6.diagnostics 0
+
+@7.dump 445
+namespace main::main slot=0 tick=7 primary active
+  world_state Anywhere v8 {count=7}
+  world_state MainOnly v8 {count=7}
+namespace placing::spare_a slot=0 tick=7 primary active
+  world_state Anywhere v8 {count=7}
+  world_state SpareAll v8 {count=7}
+  world_state SparePrimary v8 {count=7}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=7 active
+  world_state Anywhere v7 {count=6}
+  world_state SpareAll v7 {count=6}
+
+@7.diagnostics 0
+
+@8.dump 445
+namespace main::main slot=0 tick=8 primary active
+  world_state Anywhere v9 {count=8}
+  world_state MainOnly v9 {count=8}
+namespace placing::spare_a slot=0 tick=8 primary active
+  world_state Anywhere v9 {count=8}
+  world_state SpareAll v9 {count=8}
+  world_state SparePrimary v9 {count=8}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=8 active
+  world_state Anywhere v8 {count=7}
+  world_state SpareAll v8 {count=7}
+
+@8.diagnostics 0
+
+@9.dump 450
+namespace main::main slot=0 tick=9 primary active
+  world_state Anywhere v10 {count=9}
+  world_state MainOnly v10 {count=9}
+namespace placing::spare_a slot=0 tick=9 primary active
+  world_state Anywhere v10 {count=9}
+  world_state SpareAll v10 {count=9}
+  world_state SparePrimary v10 {count=9}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=9 active
+  world_state Anywhere v9 {count=8}
+  world_state SpareAll v9 {count=8}
+
+@9.diagnostics 0
+
+@10.dump 460
+namespace main::main slot=0 tick=10 primary active
+  world_state Anywhere v11 {count=10}
+  world_state MainOnly v11 {count=10}
+namespace placing::spare_a slot=0 tick=10 primary active
+  world_state Anywhere v11 {count=10}
+  world_state SpareAll v11 {count=10}
+  world_state SparePrimary v11 {count=10}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=10 active
+  world_state Anywhere v10 {count=9}
+  world_state SpareAll v10 {count=9}
+
+@10.diagnostics 0
+
+@11.dump 462
+namespace main::main slot=0 tick=11 primary active
+  world_state Anywhere v12 {count=11}
+  world_state MainOnly v12 {count=11}
+namespace placing::spare_a slot=0 tick=11 primary active
+  world_state Anywhere v12 {count=11}
+  world_state SpareAll v12 {count=11}
+  world_state SparePrimary v12 {count=11}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=11 active
+  world_state Anywhere v11 {count=10}
+  world_state SpareAll v11 {count=10}
+
+@11.diagnostics 0
+
+@12.dump 462
+namespace main::main slot=0 tick=12 primary active
+  world_state Anywhere v13 {count=12}
+  world_state MainOnly v13 {count=12}
+namespace placing::spare_a slot=0 tick=12 primary active
+  world_state Anywhere v13 {count=12}
+  world_state SpareAll v13 {count=12}
+  world_state SparePrimary v13 {count=12}
+  world_state Woken v2 {done=true}
+namespace placing::spare_b slot=1 tick=12 active
+  world_state Anywhere v12 {count=11}
+  world_state SpareAll v12 {count=11}
+
+@12.diagnostics 0
+

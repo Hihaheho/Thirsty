@@ -1,0 +1,106 @@
+// Where systems start (namespaces.md 「配置」). Main has one plot with a Seed;
+// the spare world starts empty. In phase Grow, in order:
+// - `tend` (query-bound, Seeds): counts the Seed up; at 2 the plot gets a
+//   Sprout and loses its Seed, so the Seed archetype empties.
+// - `grow` (query-bound, Sprouts): counts the Sprout up. It starts in the
+//   tick the Sprout appears, after `tend` committed.
+// - `linger` (^query(Seeds): a query its body does not perform): waits two
+//   ticks, then counts Lingered.
+// - `clock` (no query; ^world_state_get(Lingered), world_state_get(Ticks)):
+//   counts Ticks where one of those WorldState cells is set.
+// - `idle` (`always`, no query and no world_state_get): counts its runs in
+//   every world.
+import macros::system { system }
+import macros::world { world, namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, query, insert, update, remove, wait, state_get, state_set, world_state_get, world_state_set, System }
+import api::worlds { WorldDeclaration, NamespaceDeclaration, world_registration, namespace_registration }
+
+@world!("starts::spare") => fn Spare::world
+pub struct Spare {}
+
+@namespace!(#(Spare::world, "starts::spare_ns", primary)) => fn SpareNs::namespace
+pub struct SpareNs {}
+
+@component!("starts::seed") => instance Component
+pub(open) struct Seed { n: i64 }
+
+@component!("starts::sprout") => instance Component
+pub(open) struct Sprout { n: i64 }
+
+
+@entity!("starts::plot") => fn plot::registration
+pub fn plot(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: [init(Seed { n: 0 })] },
+    update: KeepDirty,
+  }
+}
+
+pub(open) struct Seeds { entity: Entity, seed: &Seed }
+pub(open) struct Sprouts { entity: Entity, sprout: &Sprout }
+pub(open) struct Ticks { count: i64 }
+pub(open) struct Lingered { count: i64 }
+
+fn tend_each(xs: List(Seeds)): Unit ! {insert(Sprout), update(Seed), remove(Seed), System} {
+  match xs {
+    Nil => #()
+    Cons(s, rest) => {
+      let n := s.seed.n + 1
+      if n == 2 {
+        perform insert(s.entity, Sprout { n: 0 })
+        perform remove(<T: Seed>, s.entity)
+      } else {
+        perform update(s.entity, Seed { n: n })
+      }
+      tend_each(rest)
+    }
+  }
+}
+
+@system!("tend") => fn tend::system
+pub fn tend(): Unit ! {query(Seeds), insert(Sprout), update(Seed), remove(Seed), System} {
+  tend_each(perform query(<T: Seeds>).iter())
+}
+
+fn grow_each(xs: List(Sprouts)): Unit ! {update(Sprout), System} {
+  match xs {
+    Nil => #()
+    Cons(s, rest) => {
+      perform update(s.entity, Sprout { n: s.sprout.n + 1 })
+      grow_each(rest)
+    }
+  }
+}
+
+@system!("grow") => fn grow::system
+pub fn grow(): Unit ! {query(Sprouts), update(Sprout), System} {
+  grow_each(perform query(<T: Sprouts>).iter())
+}
+
+@system!("linger") => fn linger::system
+pub fn linger(): Unit ! {^query(Seeds), world_state_get(Lingered), world_state_set(Lingered), wait, overflow} {
+  perform wait(2)
+  let l := perform world_state_get(Lingered { count: 0 })
+  perform world_state_set(Lingered { count: l.count + 1 })
+}
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {^world_state_get(Lingered), world_state_get(Ticks), world_state_set(Ticks), overflow} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: t.count + 1 })
+}
+
+pub(open) struct Runs { count: i64 }
+pub(open) struct Idled { count: i64 }
+
+// `always`: starts in every world and active namespace, the empty spare
+// world too, although its row has no query and no world_state_get.
+@system!("idle, always") => fn idle::system
+pub fn idle(): Unit ! {state_get(Runs), state_set(Runs), world_state_set(Idled), overflow} {
+  let r := perform state_get(Runs { count: 0 })
+  perform state_set(Runs { count: r.count + 1 })
+  perform world_state_set(Idled { count: r.count + 1 })
+}

@@ -1,0 +1,33 @@
+// Apply the steered velocity. The world wraps: a boid leaving one edge comes
+// back at the opposite one.
+// update replaces Position and does not insert it.
+
+import macros::system { system }
+import api::world { Entity, query, update, System }
+import flock::components { Position, Velocity, wrap }
+
+pub(open) struct MoveBoids {
+  entity: Entity,
+  position: &Position,
+  velocity: &Velocity,
+}
+
+@system!("move") => fn move::system
+pub fn move(): Unit ! {
+  query(MoveBoids),
+  System,
+  update(Position),
+  div,
+} {
+  let flock := perform query(<T: MoveBoids>)
+  each(flock.iter(), (boid: MoveBoids) => {
+    perform update(boid.entity, Position {
+      x: wrap(boid.position.x + boid.velocity.x),
+      y: wrap(boid.position.y + boid.velocity.y),
+    })
+  })
+}
+
+pub fn move_boid(entity: Entity, position: Position, velocity: Velocity): MoveBoids {
+  MoveBoids { entity: entity, position: position, velocity: velocity }
+}

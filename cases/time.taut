@@ -1,0 +1,70 @@
+// The time of the engine: boids and cells, headless, ten ticks with no dump,
+// and two fixtures with several worlds (clocks: a free-running world and one
+// that follows main; follow: `PhaseDone` triggers, `query_in_world`, a sync
+// every tick), a hundred ticks. From thirsty/:
+//   tauto build --yes --release --backend rust cases/time.taut
+//   target/tauto/run-<hash>/target/release/time
+//
+// Per game, two runs of ten ticks, each on an engine of its own:
+// - `wall`: the monotonic clock around the ten `advance` calls, the profile
+//   off. It does not include compiling the content or installing it (the
+//   registration entries, binding the types, placing the declared entities);
+//   it does include, in the first tick, the triggers of the declared entities
+//   and of `ToteLoaded`, and resolving each effect site the first time it is
+//   reached. `instructions` are the ISA 3 instructions of the runs, counted
+//   by the interpreter (repr::host `run_ops`).
+// - `profiled`: the same with the profile on (`advance_profiled`); its first
+//   line is the profile's total, the part of it inside the interpreter and
+//   the instructions (src/profile.taut `prof_report`).
+import std::text_ops { Text }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+import "../src/io.taut" { read }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/profile.taut" { Prof, ms, prof_merge, prof_new, prof_report }
+import "../src/project.taut" { parse_project }
+import "../src/engine.taut" { Engine }
+import "harness.taut" { counts, observing, profile, profile_taken, started_plain, step, step_profiled }
+
+fn checked<A>(r: Result(A, Text)): A ! {stop} { match r { Ok(x) => x, Err(m) => perform stop(m) } }
+
+fn plain(next: &mut Engine, left: i64): Unit ! {stop, div, overflow, divzero} {
+  if left <= 0 { #() } else { checked(step(&mut next)); plain(&mut next, left - 1) }
+}
+fn profiled(next: &mut Engine, left: i64, total: Prof): Prof ! {stop, div, overflow, divzero, monotonic_clock} {
+  if left <= 0 { total } else {
+    checked(step_profiled(&mut next))
+    let taken := profile_taken(&mut next)
+    profiled(&mut next, left - 1, prof_merge(total, &taken))
+  }
+}
+fn first_line(t: Text): Text ! {div} { match Text::split_on(t, 10) { Cons(l, _) => l, Nil => t } }
+
+fn measure(root: Text, ticks: i64): Unit ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stdout, stop, div, overflow, divzero, monotonic_clock,
+} {
+  let project := checked(parse_project(read(concat(root, "/Thirsty.eure"))))
+  let compiled := checked(compile_content_cached(root, project.packages))
+  var next := checked(started_plain(project, compiled))
+  // As a run without `--dump`: the text of what the systems read is not built.
+  observing(&mut next, false)
+  let before := perform monotonic_clock()
+  plain(&mut next, ticks)
+  let wall := perform monotonic_clock() - before
+  let c := counts(&next)
+  print(Text::join("", [root, ", ", Text::of_i64(ticks), " ticks: wall ", ms(wall), " ms, ", Text::of_u64(c.ops), " instructions, ",
+    Text::of_u64(c.runs), " runs, ", Text::of_u64(c.asks), " host operations, ", Text::of_u64(c.commits), " commits\n"]))
+  var again := checked(started_plain(project, compiled))
+  observing(&mut again, false)
+  profile(&mut again, true)
+  let p := profiled(&mut again, ticks, prof_new(true))
+  print(Text::join("", [root, ", profiled: ", first_line(prof_report(&p, Text::join("", [Text::of_i64(ticks), " ticks"]), 0)), "\n"]))
+}
+
+perform main(() => {
+  handle {
+    measure("boids", 10)
+    measure("cells", 10)
+    measure("fixtures/clocks", 100)
+    measure("fixtures/follow", 100)
+  } with { divzero() => perform stop("division by zero"), overflow() => perform stop("overflow") }
+})

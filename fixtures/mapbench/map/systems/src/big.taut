@@ -1,0 +1,18 @@
+// Big holds the tick and an Ordmap of text keys to ticks, and steps it once per tick; the
+// system that updates it each tick is in map.taut.
+import std::map
+import "size.taut" { map_size }
+
+pub(open) struct Big { tick: i64, entries: Ordmap(Text, i64) }
+
+pub fn big_start(): Big { Big { tick: 0, entries: Ordmap::empty() } }
+
+fn key_of(tick: i64): Text {
+  Text::of_i64(handle { 1000000 + tick - div(tick, map_size()) * map_size() } with { divzero() => 0, overflow() => 0 })
+}
+
+// The next tick: the entry of key `tick mod size` is set to the tick.
+pub fn big_next(b: Big): Big {
+  let t := handle { b.tick + 1 } with { overflow() => 0 }
+  Big { tick: t, entries: Ordmap::insert(b.entries, key_of(t), t, Ordmap::compare_text) }
+}

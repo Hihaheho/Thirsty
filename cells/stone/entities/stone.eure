@@ -1,0 +1,14 @@
+// Sits, no movement system.
+
+$variant: entity
+id: stone::stone
+$world.update: keep_dirty
+
+components {
+  @ "world::position"
+  x = 1
+  y = 0
+
+  @ "stone::stone"
+  $variant: Block
+}

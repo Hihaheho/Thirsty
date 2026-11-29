@@ -1,0 +1,82 @@
+import nir::model { NTy, NQuant, NArmKind }
+import "types.taut" { Types, types }
+
+// Each instruction is four words. The opcode fixes the meaning of its
+// operands. Offsets are relative to the first slot, after the frame header.
+pub(open) enum Opcode {
+  Stop, Literal, CopyRow, Addr, OffsetAddr, LoadRow, StoreRow,
+  BoxRow, ClearRow, CloneRow, TextLit,
+  AddI64, SubI64, MulI64, DivI64, ModI64, NegI64,
+  AddF64, SubF64, MulF64, DivF64, NegF64,
+  LtI64, LeI64, GtI64, GeI64, LtF64, LeF64, GtF64, GeF64,
+  WordEq, FloatEq, NotBool, TypedEq, Jump, JumpZero, BlockEntry, BackEdge,
+  CallBody, CallClosure, MakeClosure, ReturnRow, Builtin, Fail, Perform, PushHandler, LeaveHandler, FinishHandler, DeclineArm, ResumeLocal, CaptureContinuation, ResumeCapture, WidthOp(u64, u64)
+}
+
+pub fn number(op: Opcode): u64 {
+  match op {
+    Stop => 0, Literal => 1, CopyRow => 2, Addr => 3, OffsetAddr => 4, LoadRow => 5, StoreRow => 6,
+    BoxRow => 7, ClearRow => 8, CloneRow => 9, TextLit => 10,
+    AddI64 => 11, SubI64 => 12, MulI64 => 13, DivI64 => 14, ModI64 => 15, NegI64 => 16,
+    AddF64 => 17, SubF64 => 18, MulF64 => 19, DivF64 => 20, NegF64 => 21,
+    LtI64 => 22, LeI64 => 23, GtI64 => 24, GeI64 => 25, LtF64 => 26, LeF64 => 27, GtF64 => 28, GeF64 => 29,
+    WordEq => 30, FloatEq => 31, NotBool => 32, TypedEq => 33, Jump => 34, JumpZero => 35, BlockEntry => 36, BackEdge => 37,
+    CallBody => 38, CallClosure => 39, MakeClosure => 40, ReturnRow => 41, Builtin => 42, Fail => 43, Perform => 44,
+    PushHandler => 45, LeaveHandler => 46, FinishHandler => 47, DeclineArm => 48, ResumeLocal => 49, CaptureContinuation => 50, ResumeCapture => 51,
+    WidthOp(kind, base) => U64::or(U64::shl(kind, 6), base)
+  }
+}
+
+pub(open) struct Slot { offset: u64, width: u64, ty: NTy }
+pub(open) struct Local { name: Option(u64), id: Nat, slot: Slot }
+pub(open) struct Site { pc: u64, bound: List(Local) }
+pub(open) struct Body {
+  entry: u64, slots: u64, params: List(Slot), result: Slot, sites: List(Site)
+}
+pub(open) struct Argument { src: u64, words: u64 }
+pub(open) struct EffectSite { type_args: List(NTy), name: u64, args: List(Slot), result: Slot, quantity: NQuant }
+pub(open) struct HandlerArm { name: u64, kind: NArmKind, entry: u64, params: List(Slot), k: Option(Nat) }
+pub(open) struct HandlerTable { arms: List(HandlerArm), result: Slot, join: u64 }
+pub(open) struct ResumeSite { k: Nat, argument: Slot, result: Slot }
+// `host` is the typed site a closure call answers through when the callee is
+// a host function. Its name is a placeholder; the callee supplies the name.
+pub(open) struct CallSite { args: List(Argument), independent: Bool, host: Option(u64) }
+pub(open) struct Operation { id: Nat, name: u64, args: List(NTy), result: NTy, quantity: NQuant }
+pub(open) struct Image {
+  raises: Vec(u64), names: Vec(Option(u64)), declarations: Vec(Operation),
+  version: u64, code: Vec(u64), bodies: Vec(Body), texts: Vec(Text), literals: Vec(Text),
+  effects: Vec(EffectSite), handlers: Vec(HandlerTable), resumes: Vec(ResumeSite), calls: Vec(CallSite), captures: Vec(List(Argument)), types: Types
+}
+
+pub fn image(): Image {
+  Image { raises: Vec::new(), names: Vec::new(), declarations: Vec::new(), version: 3, code: Vec::new(), bodies: Vec::new(), texts: Vec::new(), literals: Vec::new(),
+    effects: Vec::new(), handlers: Vec::new(), resumes: Vec::new(), calls: Vec::new(), captures: Vec::new(), types: types() }
+}
+
+pub fn emit(img: &mut Image, op: Opcode, a: u64, b: u64, c: u64): u64 {
+  let pc := Vec::len(&img.code)
+  Vec::push(&mut img.code, number(op))
+  Vec::push(&mut img.code, a)
+  Vec::push(&mut img.code, b)
+  Vec::push(&mut img.code, c)
+  pc
+}
+
+pub fn patch(img: &mut Image, word: u64, target: u64): Unit {
+  match Vec::get_mut(&mut img.code, word) { Some(p) => { *p := target }, None => {} }
+}
+
+pub fn text_id(img: &mut Image, value: Text): u64 {
+  let id := Vec::len(&img.texts)
+  Vec::push(&mut img.texts, value)
+  id
+}
+
+pub fn intern_name(img: &mut Image, name: Text): u64 ! {div, overflow} {
+  var i: u64 := 0
+  while i < Vec::len(&img.texts) && match Vec::get(&img.texts, i) { Some(s) => s != name, None => false } { i := i + 1 }
+  if i == Vec::len(&img.texts) { text_id(&mut img, name) } else { i }
+}
+pub fn image_name(img: &Image, index: u64): Text {
+  match Vec::get(&img.texts, index) { Some(s) => s, None => "" }
+}

@@ -1,0 +1,201 @@
+import std::text_ops
+import std::base
+import std::list
+import api::worlds { PhaseSubscription, WorldRead }
+import scheduler::schedule { Phase }
+import "registration.taut" { Registered, WorldNamespace, WorldPool, main_world_id }
+
+// What content registers besides its systems: the cross-world triggers, the
+// worlds a system or trigger reads, and where each piece of content runs
+// (worlds.md 「登録」), with the checks an install makes of them. Nothing
+// here knows how values are stored.
+
+// A registered cross-world trigger and the `PhaseDone(World, Phase)` it listens
+// to. Same-world data triggers are `Listener`s.
+pub(open) struct TriggerDef { name: Text, subscription: PhaseSubscription }
+// A world that system or trigger `name` reads with `query_in_world`.
+pub(open) struct ReadDef { name: Text, read: WorldRead }
+// An explicit placement of a system, action or trigger: it runs only in the
+// named namespaces, all of one world `world`, and, with `primary`, in the
+// primary namespace of each world where it runs (it moves with
+// re-assignment). A placement naming only `Primary` has `world` "": it
+// restricts the content to the primaries of every world.
+pub(open) struct Availability { name: Text, world: Text, primary: Bool, targets: List(WorldNamespace) }
+
+// A check of the registered content that failed, with the message the
+// install reports.
+pub(open) effect build_error(message: Text): Never resume 0
+
+fn slot_in(names: List(Text), id: Text, slot: Nat): Option(Nat) {
+  match names { Nil => None, Cons(n, t) => if n == id { Some(slot) } else { slot_in(t, id, Succ(slot)) } }
+}
+// The world and the slot of namespace `id`, in any registered world.
+pub fn find_pool(ws: &List(WorldPool), id: Text): Option(Text × WorldNamespace) {
+  match ws {
+    Nil => None
+    Cons(w, t) => match slot_in(w.names, id, Zero) {
+      Some(slot) => Some(#(w.id, WorldNamespace { slot: slot }))
+      None => find_pool(t, id)
+    }
+  }
+}
+
+fn placement_named(xs: &List(Availability), name: Text): Option(Availability) {
+  match xs { Nil => None, Cons(p, t) => if p.name == name { Some(p) } else { placement_named(t, name) } }
+}
+
+// Cross-world content (rule of worlds.md 「登録」): a trigger (its event is
+// `PhaseDone(W, …)`) and a system or trigger that reads or syncs another
+// world must name the namespaces of the one world it runs in.
+pub fn check_cross_world(triggers: &List(TriggerDef), reads: &List(ReadDef), placements: &List(Availability)): Unit ! {build_error} {
+  match triggers {
+    Nil => #()
+    Cons(t, rest) => {
+      match placement_named(placements, t.name) {
+        Some(p) => if p.world == "" { perform build_error(Text::join("", ["trigger ", t.name, " subscribes to world ", t.subscription.world, "; a placement of cross-world content names namespaces of the one world it runs in"])) }
+        None => perform build_error(Text::join("", ["trigger ", t.name, " subscribes to world ", t.subscription.world, " and has no placement; cross-world content names the namespaces of the one world it runs in"]))
+      }
+      check_cross_world(rest, reads, placements)
+    }
+  }
+}
+
+pub fn check_cross_reads(reads: &List(ReadDef), placements: &List(Availability)): Unit ! {build_error} {
+  match reads {
+    Nil => #()
+    Cons(d, rest) => {
+      match placement_named(placements, d.name) {
+        Some(p) => if p.world == "" { perform build_error(Text::join("", [d.name, " reads world ", d.read.world, "; a placement of cross-world content names namespaces of the one world it runs in"])) }
+        None => perform build_error(Text::join("", [d.name, " reads world ", d.read.world, " and has no placement; cross-world content names the namespaces of the one world it runs in"]))
+      }
+      check_cross_reads(rest, placements)
+    }
+  }
+}
+
+// The one world of cross-world content: that of the namespaces its placement
+// names (checked at registration by `check_cross_world`).
+pub fn world_of(placements: &List(Availability), name: Text): Text {
+  match placements {
+    Nil => main_world_id()
+    Cons(p, t) => if p.name == name { p.world } else { world_of(t, name) }
+  }
+}
+
+fn world_index(ws: &List(WorldPool), id: Text, i: i64): i64 {
+  match ws { Nil => -1, Cons(w, t) => if w.id == id { i } else { world_index(t, id, handle { i + 1 } with { overflow() => i }) } }
+}
+
+fn world_name(ws: &List(WorldPool), i: i64): Text {
+  match ws { Nil => "?", Cons(w, t) => if i == 0 { w.id } else { world_name(t, handle { i - 1 } with { overflow() => i }) } }
+}
+
+// ---- the one-way rule ---------------------------------------------------------------
+
+fn has_id(xs: &List(i64), id: i64): Bool {
+  match xs { Nil => false, Cons(x, rest) => x == id || has_id(rest, id) }
+}
+fn graph_ids(graph: &List(i64 × List(i64))): List(i64) {
+  match graph { Nil => Nil, Cons(n, rest) => Cons(n.fst, graph_ids(rest)) }
+}
+fn graph_edges(graph: &List(i64 × List(i64)), id: i64): Option(List(i64)) {
+  match graph {
+    Nil => None
+    Cons(n, rest) => if n.fst == id { Some(n.snd) } else { graph_edges(rest, id) }
+  }
+}
+mutual {
+  // Depth-first walk of the dependency graph; `path` is the chain that led here.
+  fn visit(graph: &List(i64 × List(i64)), id: i64, path: List(i64)): Option(List(i64)) ! {div} {
+    if has_id(&path, id) {
+      Some(List::append(path, [id]))
+    } else {
+      match graph_edges(graph, id) {
+        None => None
+        Some(next) => visit_all(graph, next, List::append(path, [id]))
+      }
+    }
+  }
+  fn visit_all(graph: &List(i64 × List(i64)), ids: List(i64), path: List(i64)): Option(List(i64)) ! {div} {
+    match ids {
+      Nil => None
+      Cons(id, rest) => match visit(graph, id, path) {
+        Some(cycle) => Some(cycle)
+        None => visit_all(graph, rest, path)
+      }
+    }
+  }
+}
+// `graph` lists, per world, the worlds it reads or watches. The result is a
+// cycle (a path that comes back to its first world) if there is one. A world
+// reading or watching itself is the cycle of one.
+fn graph_cycle(graph: &List(i64 × List(i64))): Option(List(i64)) ! {div} {
+  visit_all(graph, graph_ids(graph), Nil)
+}
+
+fn watched_from(ws: &List(WorldPool), world: Text, triggers: &List(TriggerDef), placements: &List(Availability)): List(i64) {
+  match triggers {
+    Nil => Nil
+    Cons(t, rest) => {
+      let tail := watched_from(ws, world, rest, placements)
+      if world_of(placements, t.name) == world { Cons(world_index(ws, t.subscription.world, 0), tail) } else { tail }
+    }
+  }
+}
+
+fn read_from(ws: &List(WorldPool), world: Text, reads: &List(ReadDef), placements: &List(Availability)): List(i64) {
+  match reads {
+    Nil => Nil
+    Cons(d, rest) => {
+      let tail := read_from(ws, world, rest, placements)
+      if world_of(placements, d.name) == world { Cons(world_index(ws, d.read.world, 0), tail) } else { tail }
+    }
+  }
+}
+
+// An edge a -> b: content running in world a watches or reads world b.
+fn world_graph(all: &List(WorldPool), ws: &List(WorldPool), triggers: &List(TriggerDef), reads: &List(ReadDef), placements: &List(Availability)): List(i64 × List(i64)) {
+  match ws {
+    Nil => Nil
+    Cons(w, rest) => Cons(#(world_index(all, w.id, 0), List::append(watched_from(all, w.id, triggers, placements), read_from(all, w.id, reads, placements))), world_graph(all, rest, triggers, reads, placements))
+  }
+}
+
+// The one-way rule over the registered worlds: no world may watch or read a
+// world that watches or reads it, itself included.
+pub fn check_world_graph(r: &Registered, triggers: &List(TriggerDef), reads: &List(ReadDef), placements: &List(Availability)): Unit ! {build_error, div} {
+  match graph_cycle(&world_graph(&r.worlds, &r.worlds, triggers, reads, placements)) {
+    None => #()
+    Some(cycle) => perform build_error(concat("worlds would wait on each other; reads and subscriptions go one way: ",
+      Text::join(" -> ", List::map((i: i64) => world_name(&r.worlds, i), cycle))))
+  }
+}
+
+fn names_phase(label: Text, phase: Text): Bool {
+  label == phase || Text::ends_with(label, concat("::", phase))
+}
+
+// Only the phases of the top-level schedule fire `PhaseDone`, also when no
+// node of the watched world is in them. A child schedule's phase that has no
+// node would never fire, so a subscription to one, or to no phase at all, is
+// rejected rather than left silent.
+pub fn check_trigger_phases(ts: &List(TriggerDef), phases: &List(Phase)): Unit ! {build_error} {
+  match ts {
+    Nil => #()
+    Cons(t, rest) => {
+      if not(List::any((p: &Phase) => names_phase(p.label, t.subscription.phase), phases)) {
+        perform build_error(Text::join("", ["trigger ", t.name, " subscribes to phase ", t.subscription.phase,
+          ", which is not a phase of the top-level schedule; only those fire PhaseDone"]))
+      }
+      check_trigger_phases(rest, phases)
+    }
+  }
+}
+
+// Namespace `id` of registered world `world`.
+pub fn namespace_in(r: &Registered, world: Text, id: Text): Option(WorldNamespace) {
+  match find_pool(&r.worlds, id) {
+    Some(found) => if found.fst == world { Some(found.snd) } else { None }
+    None => None
+  }
+}

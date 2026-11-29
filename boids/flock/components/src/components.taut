@@ -1,0 +1,44 @@
+import macros::component { component }
+
+@component!("flock::position") => instance Component
+pub(open) struct Position {
+  x: i64,
+  y: i64,
+}
+
+@component!("flock::velocity") => instance Component
+pub(open) struct Velocity {
+  x: i64,
+  y: i64,
+}
+
+// What one boid saw of the others inside the neighborhood. sum_x and sum_y
+// add up the others' offsets from this boid (across the wrapped edge, the
+// shorter way); apart_x and apart_y push away from the ones too close.
+// sense writes this. steer reads it. An empty record is the starting value.
+@component!("flock::neighborhood") => instance Component
+pub(open) struct Neighborhood {
+  count: i64,
+  sum_x: i64,
+  sum_y: i64,
+  sum_vx: i64,
+  sum_vy: i64,
+  apart_x: i64,
+  apart_y: i64,
+}
+
+// Units. Positions and velocities are in hundredths of a world unit (one
+// boid is about one unit). The world is a 40 × 40-unit square around the
+// origin that wraps at its edges (a torus): x and y stay in
+// [-half_world, half_world).
+pub fn half_world(): i64 { 2000 }
+
+// `v` brought back into [-half_world, half_world).
+pub fn wrap(v: i64): i64 ! {div, divzero, overflow} {
+  mod(v + half_world(), 2 * half_world()) - half_world()
+}
+
+// Division that rounds toward zero, so steering has no bias to one side.
+pub fn toward_zero(a: i64, b: i64): i64 ! {div, divzero, overflow} {
+  if a < 0 { 0 - div(0 - a, b) } else { div(a, b) }
+}

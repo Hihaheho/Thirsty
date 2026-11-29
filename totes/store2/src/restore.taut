@@ -1,0 +1,174 @@
+import std::base
+import std::list
+import std::text_ops
+import "value.taut" { Value, TypeKey, Registry, resolve_key }
+import "chunk.taut" { Row }
+import "version.taut" { Version, Cell, Component, empty_version, pin }
+import "draft.taut" { Draft, DArch, OpenPage, draft_of, draft_new_archetype, draft_append, draft_set_cell, draft_set_tick, finish }
+import "export.taut" { Saved, SavedState }
+import "world.taut" { World, meta, replace_version, next_stamp, finish_stamps, load_state_key, catalog }
+
+// The inverse of `rev_export` and `states_export`:
+// a namespace's version rebuilt from a save. Saved keys become the
+// receiving world's numbers; no number of the saving process is read.
+// Archetypes come back in the saved order (empty ones too), rows in the
+// saved order (so row numbers, pages and the ID index are as a fresh
+// sequence of appends would make them), State cells set in the saved order
+// (which is their first-set order), and the tick. Every chunk gets a new
+// stamp of the receiving world. `decode` is called as export's `encode`
+// was: with the world type of a component, with the State slot of a cell.
+pub(open) struct Restored { namespace: u64, version: Version }
+
+fn key_text(key: TypeKey): Text ! {div, overflow} { Text::join("", [key.id, " version ", Text::of_nat(key.version)]) }
+fn resolve_type(r: &Registry, key: TypeKey): Result(u64, Text) ! {div, overflow} {
+  match resolve_key(&r, key) {
+    None => Err(Text::join("", ["saved type ", key_text(key), " is not registered in this world"]))
+    Some(n) => Ok(n)
+  }
+}
+fn ordered(n: u64, xs: List(u64)): List(u64) {
+  match xs { Nil => [n], Cons(x, more) => if n < x { Cons(n, xs) } else { Cons(x, ordered(n, more)) } }
+}
+fn placed(c: Component, xs: List(Component)): List(Component) {
+  match xs { Nil => [c], Cons(x, more) => if c.ty < x.ty { Cons(c, xs) } else { Cons(x, placed(c, more)) } }
+}
+// Archetype type lists ascend by world number; the saving world may have
+// numbered the same public types in another order.
+fn world_shape(r: &Registry, keys: List(TypeKey)): Result(List(u64), Text) ! {div, overflow} {
+  match keys {
+    Nil => Ok(Nil)
+    Cons(k, rest) => match resolve_type(&r, k) {
+      Err(e) => Err(e)
+      Ok(n) => match world_shape(&r, rest) { Err(e) => Err(e), Ok(ns) => Ok(ordered(n, ns)) }
+    }
+  }
+}
+struct Decoded(A: Shared) { values: List(Component), more: List(Saved(A)) }
+fn fields<A: Shared>(r: &Registry, xs: List(Saved(A)), keys: List(TypeKey), decode: (u64, A) -> Result(Value, Text) ! {div, overflow}): Result(Decoded(A), Text) ! {div, overflow} {
+  var todo := keys
+  var tokens := xs
+  var rows: List(Component) := Nil
+  var done := false
+  var error: Option(Text) := None
+  while not(done) && error == None {
+    match todo {
+      Nil => { done := true }
+      Cons(key, rest) => match tokens {
+        Cons(Saved::SavedComponent(k, n, v), more) => if key.id != k.id || key.version != k.version {
+          error := Some("saved components are out of archetype order")
+        } else {
+          match resolve_type(&r, k) {
+            Err(e) => { error := Some(e) }
+            Ok(ty) => match decode(ty, v) {
+              Err(e) => { error := Some(e) }
+              Ok(val) => { rows := placed(Component { ty: ty, value: Row { version: n, value: val } }, rows); todo := rest; tokens := more }
+            }
+          }
+        }
+        _ => { error := Some("missing saved component") }
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(Decoded { values: rows, more: tokens }) }
+}
+struct Slotted(A: Shared) { slot: u64, version: u64, value: A }
+// Saved State keys first, through the receiving world's table. A slot
+// issued for a save that later fails stays issued: numbers are never reused.
+fn slots<A: Shared>(w: &mut World, states: List(SavedState(A))): Result(List(Slotted(A)), Text) ! {div, overflow} {
+  var todo := states
+  var out: List(Slotted(A)) := Nil
+  var error: Option(Text) := None
+  var more := true
+  while more && error == None {
+    match todo {
+      Nil => { more := false }
+      Cons(s, tail) => match resolve_type(&catalog(&w), s.key) {
+        Err(e) => { error := Some(e) }
+        Ok(_) => match load_state_key(&mut w, s.owner, s.key) {
+          None => { error := Some("unknown saved State key") }
+          Some(slot) => { out := Cons(Slotted { slot: slot, version: s.version, value: s.value }, out); todo := tail }
+        }
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+fn rows_into<A: Shared>(r: &Registry, d: &mut Draft, xs: List(Saved(A)), next_id: u64, decode: (u64, A) -> Result(Value, Text) ! {div, overflow}): Option(Text) ! {div, overflow} {
+  var tokens := xs
+  var shape: Option(List(TypeKey)) := None
+  var error: Option(Text) := None
+  var done := false
+  while not(done) && error == None {
+    match tokens {
+      Nil => { done := true }
+      Cons(token, more) => match token {
+        Saved::SavedArchetype(keys) => match world_shape(&r, keys) {
+          Err(e) => { error := Some(e) }
+          Ok(numbers) => match draft_new_archetype(&mut d, &r, numbers) { Err(e) => { error := Some(e) }, Ok(_) => { shape := Some(keys); tokens := more } }
+        }
+        Saved::SavedEntity(id) => match shape {
+          None => { error := Some("saved entity without archetype") }
+          Some(keys) => if id >= next_id { error := Some("saved ID exceeds next ID") } else {
+            match fields(&r, more, keys, decode) {
+              Err(e) => { error := Some(e) }
+              Ok(row) => match draft_append(&mut d, &r, id, row.values) { Err(e) => { error := Some(e) }, Ok(_) => { tokens := row.more } }
+            }
+          }
+        }
+        Saved::SavedComponent(_, _, _) => { error := Some("saved component outside its row") }
+      }
+    }
+  }
+  error
+}
+fn cells_into<A: Shared>(d: &mut Draft, xs: List(Slotted(A)), decode: (u64, A) -> Result(Value, Text) ! {div, overflow}): Option(Text) ! {div, overflow} {
+  var rest := xs
+  var error: Option(Text) := None
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(s, tail) => { match decode(s.slot, s.value) { Err(e) => { error := Some(e) }, Ok(v) => draft_set_cell(&mut d, s.slot, s.version, v, 0) }; rest := tail }
+    }
+  }
+  error
+}
+// The restored version of `namespace`; the namespace itself is unchanged
+// until `install_restored`. Stamps issued for a restore that fails stay
+// consumed.
+pub fn rev_restore<A: Shared>(
+  w: &mut World, namespace: u64, xs: List(Saved(A)), next_id: u64, states: List(SavedState(A)), tick: i64,
+  decode: (u64, A) -> Result(Value, Text) ! {div, overflow}
+): Result(Restored, Text) ! {div, overflow} {
+  if tick < 0 { Err("saved tick is negative") } else {
+    match slots(&mut w, states) {
+      Err(e) => Err(e)
+      Ok(cells) => {
+        let base := empty_version()
+        var d := draft_of(&base, next_stamp(&w))
+        let first := rows_into(&catalog(&w), &mut d, xs, next_id, decode)
+        let second := match first { None => cells_into(&mut d, cells, decode), Some(e) => Some(e) }
+        draft_set_tick(&mut d, U64::of_i64(tick))
+        let stamp := d.stamp
+        match second {
+          Some(e) => { finish_stamps(&mut w, stamp + 1); Err(e) }
+          None => match finish(d) {
+            Err(e) => Err(e)
+            Ok(done) => { finish_stamps(&mut w, done.snd); Ok(Restored { namespace: namespace, version: done.fst }) }
+          }
+        }
+      }
+    }
+  }
+}
+// The namespace takes the restored version under a new revision and epoch;
+// entity IDs continue from `next_id` (the saved counter, reserved holes
+// included). Records of the namespace's earlier commits are dropped.
+pub fn install_restored(w: &mut World, restored: &Restored, next_id: u64): Result(Unit, Text) ! {div, overflow} {
+  if next_id < restored.version.bound { Err("saved next ID precedes a live entity") } else {
+    match meta(&w, restored.namespace) {
+      None => Err("unknown namespace")
+      Some(_) => replace_version(&mut w, restored.namespace, pin(&restored.version), next_id)
+    }
+  }
+}

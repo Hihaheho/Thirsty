@@ -1,0 +1,19 @@
+package {
+  name = "view-systems"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../totes/api" }
+  macros { path = "../../../totes/macros" }
+  render-systems { path = "../../render/systems" }
+  world { path = "../../world/components" }
+  sand { path = "../../sand/components" }
+  water { path = "../../water/components" }
+  stone { path = "../../stone/components" }
+  wood { path = "../../wood/components" }
+  fire { path = "../../fire/components" }
+  health { path = "../../health/components" }
+}

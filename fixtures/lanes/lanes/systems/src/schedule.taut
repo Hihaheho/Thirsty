@@ -1,0 +1,14 @@
+// One phase, Tick: `tally`, then `doze`, `snooze` and `control`.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("lanes.systems::primary::Tick")],
+    systems: [
+      SystemPlacement { phase: phase("lanes.systems::primary::Tick"), body: system("lanes.systems::tally") },
+      SystemPlacement { phase: phase("lanes.systems::primary::Tick"), body: system("lanes.systems::doze") },
+      SystemPlacement { phase: phase("lanes.systems::primary::Tick"), body: system("lanes.systems::snooze") },
+      SystemPlacement { phase: phase("lanes.systems::primary::Tick"), body: system("lanes.systems::control") }
+    ],
+  }
+}

@@ -1,0 +1,18 @@
+import std::base
+import std::text_ops
+import std::builtin::host { monotonic_clock, print, stdout, stop }
+
+pub fn ok<A>(r: Result(A, Text)): A ! {stop} { match r { Ok(x) => x, Err(e) => perform stop(e) } }
+pub fn some<A>(o: Option(A)): A ! {stop} { match o { Some(x) => x, None => perform stop("missing value") } }
+pub fn line(name: Text, store: Text, rows: u64, t: i64, n: u64): Unit ! {stdout, overflow, div, divzero} {
+  let per := Text::of_i64(div(t, I64::of_u64(if n == 0 { 1 } else { n })))
+  print(Text::join("", [name, "\t", store, "\t", Text::of_u64(rows), "\t", per, "\t", Text::of_u64(n), "\n"]))
+}
+pub fn now(): i64 ! {monotonic_clock} { perform monotonic_clock() }
+pub fn median3(a: i64, b: i64, c: i64): i64 { if a <= b { if b <= c { b } else if a <= c { c } else { a } } else { if a <= c { a } else if b <= c { c } else { b } } }
+
+// The median of a short list.
+pub fn med(xs: List(i64)): i64 ! {div, overflow} {
+  match xs { Cons(a, Cons(b, Cons(c, _))) => median3(a, b, c), Cons(a, _) => a, Nil => 0 }
+}
+pub fn count_of<A: Shared>(xs: List(A)): u64 ! {div, overflow} { match xs { Nil => 0, Cons(_, t) => 1 + count_of(t) } }

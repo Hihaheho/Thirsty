@@ -1,0 +1,4 @@
+// The request for a new board: the view sends it to main when the player
+// presses R (cells/view), and board/systems lays a new board on main's next
+// tick. Not a component; it travels through main's input queue.
+pub(open) struct NewBoard { key: Text }

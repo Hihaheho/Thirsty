@@ -1,0 +1,13 @@
+package {
+  name = "water-entities"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  api { path = "../../../totes/api" }
+  macros { path = "../../../totes/macros" }
+  water { path = "../components" }
+  world { path = "../../world/components" }
+}

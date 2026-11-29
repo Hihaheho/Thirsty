@@ -1,0 +1,66 @@
+@0.dump 156
+namespace main::main slot=0 tick=0 primary active
+  events::thing1 id=0
+    events::base v1 {k=1, n=0}
+  events::thing2 id=1
+    events::base v1 {k=2, n=0}
+
+@0.diagnostics 0
+
+@1.reload 9
+installed
+@1.dump 156
+namespace main::main slot=0 tick=0 primary active
+  events::thing1 id=0
+    events::base v1 {k=1, n=0}
+  events::thing2 id=1
+    events::base v1 {k=2, n=0}
+
+@1.diagnostics 0
+
+@2.dump 259
+namespace main::main slot=0 tick=1 primary active
+  events::thing1 id=0
+    events::base v2 {k=1, n=1}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+  events::thing2 id=1
+    events::base v2 {k=2, n=1}
+    events::b v1 {n=0}
+  world_state Log v4 {digits=123}
+
+@2.diagnostics 0
+
+@3.dump 332
+namespace main::main slot=0 tick=2 primary active
+  events::thing2 id=1
+    events::base v3 {k=2, n=2}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v3 {k=1, n=2}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+  world_state Log v8 {digits=1234567}
+
+@3.diagnostics 0
+
+@4.dump 361
+namespace main::main slot=0 tick=3 primary active
+  events::thing2 id=1
+    events::base v4 {k=2, n=3}
+    events::b v1 {n=0}
+  events::thing1 id=0
+    events::base v4 {k=1, n=3}
+    events::a v1 {n=0}
+    events::b v1 {n=0}
+    events::p v1 {n=0}
+    events::q v1 {n=0}
+    events::r v1 {n=0}
+    events::looping v1 {n=0}
+  world_state Log v8 {digits=1234567}
+
+@4.diagnostics 0
+

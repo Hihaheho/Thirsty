@@ -1,0 +1,23 @@
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, SystemTree, default_period, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [
+      phase("flock.systems::primary::First"),
+      phase("flock.systems::primary::PreUpdate"),
+      phase("flock.systems::primary::Update"),
+      phase("flock.systems::primary::PostUpdate"),
+      phase("flock.systems::primary::Last")
+    ],
+    systems: [
+      SystemPlacement {
+        phase: phase("flock.systems::primary::Update"),
+        body: SystemTree::SystemSequence([
+          system("flock.systems::sense"),
+          system("flock.systems::steer"),
+          system("flock.systems::move")
+        ], default_period()),
+      }
+    ],
+  }
+}

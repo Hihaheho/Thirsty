@@ -1,0 +1,79 @@
+// How cells looks: one square per cell, coloured by material. It runs in the
+// render MOD's world, after main finishes its last phase (Fire), and reads
+// main as it was then. Nothing here is stored. The ways back are two keys: R
+// sends main a NewBoard (world::board), and main lays a new board; F sends
+// main an Ignite (fire::fire), and the fire MOD lights a random wood cell.
+import macros::trigger { trigger }
+import api::world { Placement, query_in_world, named, present_frame, send_to_world, world_inbox }
+import api::worlds { Main, PhaseDone }
+import render_systems::view { Frames, present }
+import render_systems::frame { Camera, Frame, Rect, cell_rect }
+import world::position { Position, Cells }
+import world::board { NewBoard }
+import sand::sand { Sand }
+import water::water { Water }
+import stone::stone { Stone }
+import wood::wood { Wood }
+import fire::fire { Burning, Ignite }
+import health::health { Health }
+
+// The marker of `PhaseDone(Main, Fire)`: main's last phase.
+pub struct Fire {}
+
+// A key of the window, as the host sends it to this world's inbox
+// (docs/users-guide/rendering.md): `code` is winit's, such as "Code(KeyR)".
+pub(open) struct Key { code: Text, pressed: Bool }
+
+// Each press of R or F sends its message once; releases and other keys do nothing.
+fn ask(keys: List(Key)): Unit ! {send_to_world(Main, NewBoard), send_to_world(Main, Ignite)} {
+  match keys {
+    Nil => #()
+    Cons(k, rest) => {
+      if k.pressed && k.code == "Code(KeyR)" {
+        let _sent := perform send_to_world(<W: Main, T: NewBoard>, NewBoard { key: k.code })
+      } else if k.pressed && k.code == "Code(KeyF)" {
+        let _lit := perform send_to_world(<W: Main, T: Ignite>, Ignite { key: k.code })
+      }
+      ask(rest)
+    }
+  }
+}
+
+pub(open) struct Grains { position: &Position, sand: &Sand }
+pub(open) struct Drops { position: &Position, water: &Water }
+pub(open) struct Blocks { position: &Position, stone: &Stone }
+pub(open) struct Beams { position: &Position, wood: &Wood }
+pub(open) struct Flames { position: &Position, burning: &Burning, health: &Health }
+
+fn squares(ps: List(Position), rgba: i64, layer: i64): List(Rect) {
+  match ps { Nil => Nil, Cons(p, rest) => Cons(cell_rect(p.x, p.y, rgba, layer), squares(rest, rgba, layer)) }
+}
+fn grains(xs: List(Grains)): List(Position) { match xs { Nil => Nil, Cons(g, r) => Cons(Position { x: g.position.x, y: g.position.y }, grains(r)) } }
+fn drops(xs: List(Drops)): List(Position) { match xs { Nil => Nil, Cons(g, r) => Cons(Position { x: g.position.x, y: g.position.y }, drops(r)) } }
+fn blocks(xs: List(Blocks)): List(Position) { match xs { Nil => Nil, Cons(g, r) => Cons(Position { x: g.position.x, y: g.position.y }, blocks(r)) } }
+fn beams(xs: List(Beams)): List(Position) { match xs { Nil => Nil, Cons(g, r) => Cons(Position { x: g.position.x, y: g.position.y }, beams(r)) } }
+// A flame flickers: its Health falls by one each tick, so it turns from
+// orange (0xFF7A1EFF) to yellow (0xFFD23CFF) and back, one tick each.
+fn flames(xs: List(Flames)): List(Rect) ! {div, divzero} {
+  match xs { Nil => Nil, Cons(f, r) => Cons(cell_rect(f.position.x, f.position.y, if mod(f.health.current, 2) == 0 { 4286193407 } else { 4291968255 }, 2), flames(r)) }
+}
+fn append(a: List(Rect), b: List(Rect)): List(Rect) { match a { Nil => b, Cons(x, r) => Cons(x, append(r, b)) } }
+
+// The camera shows the whole board (Cells::width() × Cells::height()); each
+// cell is 8 × 8 pixels, and the renderer scales it by whole pixels.
+@trigger!(#("look", Placement { namespaces: [named(Frames::namespace())] })) => fn look::trigger
+pub fn look(trigger: PhaseDone(Main, Fire)): Unit ! {
+  query_in_world(Main, Grains), query_in_world(Main, Drops), query_in_world(Main, Blocks), query_in_world(Main, Beams), query_in_world(Main, Flames), present_frame(Frame), world_inbox(Key), send_to_world(Main, NewBoard), send_to_world(Main, Ignite), div, divzero,
+} {
+  match trigger { PhaseDone {} => #() }
+  // R asks main for a new board (board/systems), F for a fire (fire/systems).
+  ask(perform world_inbox(<T: Key>))
+  let sand := squares(grains(perform query_in_world(<W: Main, T: Grains>).iter()), 3770704127, 1) // 0xE0C060FF
+  let water := squares(drops(perform query_in_world(<W: Main, T: Drops>).iter()), 812703999, 1) // 0x3070E0FF
+  let stone := squares(blocks(perform query_in_world(<W: Main, T: Blocks>).iter()), 2155905279, 0) // 0x808080FF
+  let wood := squares(beams(perform query_in_world(<W: Main, T: Beams>).iter()), 2337942527, 0) // 0x8B5A2BFF
+  // Burning wood is drawn over its wood square. Burnt wood is gone (fire/systems).
+  let lit := flames(perform query_in_world(<W: Main, T: Flames>).iter())
+  // Background 0x181820FF.
+  present(Camera { x: 0, y: 0, w: Cells::width(), h: Cells::height() }, 512, 288, 404234495, append(stone, append(wood, append(sand, append(water, lit)))))
+}

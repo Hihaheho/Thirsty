@@ -1,0 +1,147 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NData, NField, NOp, NPackage, NTy }
+import repr::types { Types, find, lookup }
+import repr::descriptor { Field }
+import "stores/worlds.taut" { Numbering, RowFilter }
+import "stores/rows.taut" { QueryPlan, plan_query, plan_row_filter }
+
+// The queries a standing system starts by, read from the compiled package
+// (docs/design/declarations.md 「行の型の書き方」). `@system!` performs each
+// `query(T)` and `query_across(T)` entry of the row, `^` or not, in a closure
+// of the registration that is never called (totes/macros/src/system.taut
+// `with_starts`). The operations it performs there carry the concrete row
+// type, however the row names it: a struct, a record written in place, or a
+// `def` that names a record. The filter of each is the filter of the plan
+// the execution of that query uses (`rows_plan`, src/driver.taut), so the
+// start decision and the rows a run gets are read from the same layout.
+
+// One query of a system's row: `across` for `query_across`; the filter of
+// its plan, or why the generation has none.
+pub(open) struct StartQuery { across: Bool, row: NTy, filter: Result(RowFilter, Text) }
+// The queries of the system registered as `name`.
+pub(open) struct StartRows { name: Text, queries: List(StartQuery) }
+
+fn unref(ty: NTy): NTy { match ty { NRef(t) => unref(t), _ => ty } }
+pub fn type_label(ty: NTy): Text { match unref(ty) { NData(name, _) => name, _ => "" } }
+
+fn labelled(fs: List(Field), label: Text): Option(Field) {
+  match fs { Nil => None, Cons(f, rest) => if f.label == Some(label) { Some(f) } else { labelled(rest, label) } }
+}
+// The type of field `label` of the struct `ty`.
+pub fn label_type(ts: &Types, ty: NTy, label: Text): Option(NTy) ! {div, overflow} {
+  match find(&ts, ty) {
+    None => None
+    Some(d) => match d.variants {
+      Cons(v, Nil) => match labelled(v.fields, label) { Some(f) => Some(f.ty), None => None }
+      _ => None
+    }
+  }
+}
+
+// The plan of the rows of type `row` that a `Rows(row)` or `WorldRows(W,
+// row)` value `rows` lists (its `iter` gives the `List` of them), and the
+// row's type number. `what` names the operation in a failure; `why` is the
+// failure when `rows` has no `iter`.
+pub fn rows_plan(ts: &Types, im: &Numbering, rows: NTy, row: NTy, what: Text, why: Text): Result(u64 × QueryPlan, Text) ! {div, overflow} {
+  match label_type(&ts, rows, "iter") {
+    Some(NFn(_, items, _, _)) => match lookup(&ts, row) {
+      None => Err(concat("unknown compiled data type: ", type_label(row)))
+      Some(r) => match lookup(&ts, items) {
+        None => Err(concat("the generation has no layout for the rows of ", type_label(row)))
+        Some(l) => match plan_query(&ts, &im, r, l) {
+          Ok(plan) => Ok(#(r, plan))
+          Err(m) => Err(Text::join("", [what, " ", type_label(row), ": ", m]))
+        }
+      }
+    }
+    _ => Err(why)
+  }
+}
+
+// ---- the concrete fields of a row type -------------------------------------------------
+
+fn bound(names: List(Text), args: List(NTy), name: Text): Option(NTy) ! {div} {
+  match #(names, args) { #(Cons(n, ns), Cons(a, rest)) => if n == name { Some(a) } else { bound(ns, rest, name) }, _ => None }
+}
+fn all_substituted(names: &List(Text), args: &List(NTy), xs: List(NTy)): List(NTy) ! {div} {
+  match xs { Nil => Nil, Cons(t, rest) => Cons(substituted(names, args, t), all_substituted(names, args, rest)) }
+}
+fn substituted(names: &List(Text), args: &List(NTy), ty: NTy): NTy ! {div} {
+  match ty {
+    NParam(p) => match bound(names, args, p) { Some(t) => t, None => ty }
+    NVec(t) => NVec(substituted(names, args, t))
+    NArray(t) => NArray(substituted(names, args, t))
+    NSlice(t) => NSlice(substituted(names, args, t))
+    NOption(t) => NOption(substituted(names, args, t))
+    NRef(t) => NRef(substituted(names, args, t))
+    NRefMut(t) => NRefMut(substituted(names, args, t))
+    NResult(a, b) => NResult(substituted(names, args, a), substituted(names, args, b))
+    NPair(a, b) => NPair(substituted(names, args, a), substituted(names, args, b))
+    NData(n, xs) => NData(n, all_substituted(names, args, xs))
+    NStd(n, xs) => NStd(n, all_substituted(names, args, xs))
+    _ => ty
+  }
+}
+fn fields_substituted(names: &List(Text), args: &List(NTy), fs: List(NField)): List(NField) ! {div} {
+  match fs { Nil => Nil, Cons(f, rest) => Cons(NField { name: f.name, ty: substituted(names, args, f.ty), indirect: f.indirect }, fields_substituted(names, args, rest)) }
+}
+// The fields of the one constructor of `d` applied to `args`: a record's data
+// definition is generic in its field types (`@record.fire.health<'A0, 'A1>`),
+// and the use gives them (`@record.fire.health(&Fire, &Health)`).
+pub fn concrete_fields(d: &NData, args: List(NTy)): Option(List(NField)) ! {div} {
+  match d.ctors {
+    Cons(c, Nil) => Some(fields_substituted(&d.generics, &args, c.fields))
+    _ => None
+  }
+}
+
+// ---- the queries of each system --------------------------------------------------------
+
+fn op_by(xs: &List(NOp), at: Nat): Option(&NOp) { match xs { Nil => None, Cons(o, rest) => match at { Zero => Some(o), Succ(n) => op_by(rest, n) } } }
+fn has_nat(xs: &List(Nat), n: Nat): Bool { match xs { Nil => false, Cons(x, rest) => x == n || has_nat(rest, n) } }
+fn distinct(xs: List(Nat), seen: List(Nat)): List(Nat) {
+  match xs { Nil => Nil, Cons(x, rest) => if has_nat(&seen, x) { distinct(rest, seen) } else { Cons(x, distinct(rest, Cons(x, seen))) } }
+}
+pub fn op_leaf(name: Text): Text ! {div} {
+  let base := match Text::split_on(name, 64) { Cons(x, _) => x, Nil => name }
+  match List::last(Text::split_on(base, 58)) { Some(s) => s, None => base }
+}
+
+fn start_query(ts: &Types, im: &Numbering, o: &NOp): Option(StartQuery) ! {div, overflow} {
+  let op := op_leaf(o.name)
+  if op == "query" || op == "query_across" {
+    let why := "query is missing the compiled Rows type"
+    match o.result {
+      NData(_, Cons(row, Nil)) => Some(StartQuery { across: op == "query_across", row: row, filter: match rows_plan(&ts, &im, o.result, row, "query", why) {
+        Ok(found) => Ok(plan_row_filter(&found.snd))
+        Err(m) => Err(m)
+      } })
+      other => Some(StartQuery { across: op == "query_across", row: other, filter: Err(why) })
+    }
+  } else { None }
+}
+
+fn start_queries(ts: &Types, im: &Numbering, pkg: &NPackage, ops: List(Nat)): List(StartQuery) ! {div, overflow} {
+  match ops {
+    Nil => Nil
+    Cons(id, rest) => {
+      let tail := start_queries(&ts, &im, pkg, rest)
+      match op_by(&pkg.ops, id) {
+        None => tail
+        Some(o) => match start_query(&ts, &im, o) { Some(q) => Cons(q, tail), None => tail }
+      }
+    }
+  }
+}
+
+// The queries of each system, from the operations its registration performs
+// (`regs`: the registered name and those operations, in the order they are
+// written; src/sharing.taut `registration_ops`).
+pub fn start_rows(ts: &Types, im: &Numbering, pkg: &NPackage, regs: List(Text × List(Nat))): List(StartRows) ! {div, overflow} {
+  match regs {
+    Nil => Nil
+    Cons(r, rest) => Cons(StartRows { name: r.fst, queries: start_queries(&ts, &im, pkg, distinct(r.snd, Nil)) }, start_rows(&ts, &im, pkg, rest))
+  }
+}

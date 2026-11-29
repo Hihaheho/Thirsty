@@ -1,0 +1,285 @@
+import std::text_ops
+import api::entity_spec {
+  ComponentInit, Declaration, EntitySpec, FieldUpdate, InitField, InitValue,
+  TemplateRef, TemplateSpec, UpdatePolicy,
+}
+import std::base
+import std::list
+
+// The entity and template declarations of the content (declarations.md):
+// what the declaration entries give once read (src/readers.taut), and the
+// entities they come to when the templates are resolved.
+
+pub(open) struct LocatedDeclaration {
+  package: Text,
+  declaration: Declaration,
+}
+
+pub(open) struct AuthoredEntity {
+  id: Text,
+  components: List(ComponentInit),
+  update: UpdatePolicy,
+}
+
+effect invalid_entity_data(reason: Text): Never resume 0
+
+fn require<T: Shared>(value: Option(T), reason: Text): T ! {invalid_entity_data} {
+  match value {
+    Some(v) => v
+    None => perform invalid_entity_data(reason)
+  }
+}
+
+
+struct TemplateEntry {
+  id: Text,
+  package: Text,
+  spec: TemplateSpec,
+}
+
+struct EntityFragment {
+  id: Text,
+  package: Text,
+  spec: EntitySpec,
+}
+
+struct ResolvedFragment {
+  id: Text,
+  package: Text,
+  components: List(ComponentInit),
+  update: UpdatePolicy,
+}
+
+fn templates(declarations: List(LocatedDeclaration)): List(TemplateEntry) {
+  match declarations {
+    Nil => Nil
+    Cons(entry, tail) => match entry.declaration {
+      DeclaredTemplate(reference, spec) =>
+        Cons(TemplateEntry { id: reference.id, package: entry.package, spec: spec }, templates(tail))
+      DeclaredEntity(_, _) => templates(tail)
+    }
+  }
+}
+
+fn find_template(entries: List(TemplateEntry), id: Text): Option(TemplateEntry) {
+  match entries {
+    Nil => None
+    Cons(entry, tail) => if entry.id == id { Some(entry) } else { find_template(tail, id) }
+  }
+}
+
+fn validate_unique_templates(entries: List(TemplateEntry)): Unit ! {invalid_entity_data, div} {
+  match entries {
+    Nil => #()
+    Cons(head, tail) => match find_template(tail, head.id) {
+      None => validate_unique_templates(tail)
+      Some(other) => perform invalid_entity_data(Text::join("", [
+        "duplicate template ", head.id, " in ", head.package, " and ", other.package
+      ]))
+    }
+  }
+}
+
+fn has_id(ids: List(Text), id: Text): Bool {
+  match ids {
+    Nil => false
+    Cons(head, tail) => if head == id { true } else { has_id(tail, id) }
+  }
+}
+
+fn has_component(components: List(ComponentInit), id: Text): Bool {
+  match components {
+    Nil => false
+    Cons(head, tail) => if head.id == id { true } else { has_component(tail, id) }
+  }
+}
+
+fn unique_components(components: List(ComponentInit), origin: Text): Unit ! {invalid_entity_data, div} {
+  match components {
+    Nil => #()
+    Cons(head, tail) => {
+      if has_component(tail, head.id) {
+        perform invalid_entity_data(Text::join("", [origin, " declares component ", head.id, " twice"]))
+      } else {
+        unique_components(tail, origin)
+      }
+    }
+  }
+}
+
+fn replace_component(
+  components: List(ComponentInit), component: ComponentInit
+): List(ComponentInit) {
+  match components {
+    Nil => [component]
+    Cons(head, tail) => if head.id == component.id {
+      Cons(component, tail)
+    } else {
+      Cons(head, replace_component(tail, component))
+    }
+  }
+}
+
+fn overlay(base: List(ComponentInit), changes: List(ComponentInit)): List(ComponentInit) {
+  match changes {
+    Nil => base
+    Cons(head, tail) => overlay(replace_component(base, head), tail)
+  }
+}
+
+mutual {
+  fn flatten_template(
+    entries: List(TemplateEntry), spec: TemplateSpec, visiting: List(Text), origin: Text
+  ): List(ComponentInit) ! {invalid_entity_data, div} {
+    unique_components(spec.components, origin)
+    let inherited := flatten_parents(entries, spec.inherits, visiting, origin, Nil)
+    overlay(inherited, spec.components)
+  }
+
+  fn flatten_parents(
+    entries: List(TemplateEntry), parents: List(TemplateRef), visiting: List(Text),
+    origin: Text, inherited: List(ComponentInit)
+  ): List(ComponentInit) ! {invalid_entity_data, div} {
+    match parents {
+      Nil => inherited
+      Cons(reference, tail) => {
+        let id := reference.id
+        if has_id(visiting, id) {
+          perform invalid_entity_data(Text::join("", [origin, " has a cyclic template reference to ", id]))
+        } else {
+          let entry := require(find_template(entries, id), Text::join("", [origin, " refers to missing template ", id]))
+          let values := flatten_template(entries, entry.spec, Cons(id, visiting), entry.id)
+          flatten_parents(entries, tail, visiting, origin, overlay(inherited, values))
+        }
+      }
+    }
+  }
+}
+
+fn validate_templates(entries: List(TemplateEntry), all: List(TemplateEntry)): Unit ! {invalid_entity_data, div} {
+  match entries {
+    Nil => #()
+    Cons(entry, tail) => {
+      let ^components := flatten_template(all, entry.spec, [entry.id], entry.id)
+      validate_templates(tail, all)
+    }
+  }
+}
+
+fn fragments(declarations: List(LocatedDeclaration)): List(EntityFragment) {
+  match declarations {
+    Nil => Nil
+    Cons(entry, tail) => match entry.declaration {
+      DeclaredEntity(id, spec) => Cons(
+        EntityFragment { id: id, package: entry.package, spec: spec },
+        fragments(tail)
+      )
+      DeclaredTemplate(_, _) => fragments(tail)
+    }
+  }
+}
+
+fn flatten_fragments(
+  entries: List(TemplateEntry), values: List(EntityFragment)
+): List(ResolvedFragment) ! {invalid_entity_data, div} {
+  match values {
+    Nil => Nil
+    Cons(head, tail) => Cons(
+      ResolvedFragment {
+        id: head.id,
+        package: head.package,
+        components: flatten_template(entries, head.spec.definition, Nil, Text::join("", [head.id, " in ", head.package])),
+        update: head.spec.update,
+      },
+      flatten_fragments(entries, tail)
+    )
+  }
+}
+
+fn same_policy(a: UpdatePolicy, b: UpdatePolicy): Bool {
+  match #(a, b) {
+    #(Force, Force) => true
+    #(NeverUpdate, NeverUpdate) => true
+    #(KeepDirty, KeepDirty) => true
+    _ => false
+  }
+}
+
+fn check_overlap(
+  candidate: ResolvedFragment, existing: ResolvedFragment, components: List(ComponentInit)
+): Unit ! {invalid_entity_data, div} {
+  match components {
+    Nil => #()
+    Cons(component, tail) => if has_component(existing.components, component.id) {
+      perform invalid_entity_data(Text::join("", [
+        "entity ", candidate.id, " has competing definitions for ", component.id,
+        " in ", existing.package, " and ", candidate.package
+      ]))
+    } else {
+      check_overlap(candidate, existing, tail)
+    }
+  }
+}
+
+fn check_fragments(candidate: ResolvedFragment, seen: List(ResolvedFragment)): Unit ! {invalid_entity_data, div} {
+  match seen {
+    Nil => #()
+    Cons(previous, tail) => {
+      if candidate.id == previous.id {
+        if previous.package == candidate.package {
+          perform invalid_entity_data(Text::join("", ["duplicate entity ", candidate.id, " in ", candidate.package]))
+        } else if same_policy(candidate.update, previous.update) {
+          check_overlap(candidate, previous, candidate.components)
+        } else {
+          perform invalid_entity_data(Text::join("", [
+            "entity ", candidate.id, " has competing entity update policies in ",
+            previous.package, " and ", candidate.package
+          ]))
+        }
+      }
+      check_fragments(candidate, tail)
+    }
+  }
+}
+
+fn add_fragment(entities: List(AuthoredEntity), fragment: ResolvedFragment): List(AuthoredEntity) ! {div} {
+  match entities {
+    Nil => [AuthoredEntity { id: fragment.id, components: fragment.components, update: fragment.update }]
+    Cons(head, tail) => if head.id == fragment.id {
+      Cons(
+        AuthoredEntity {
+          id: head.id,
+          components: List::append(head.components, fragment.components),
+          update: head.update,
+        },
+        tail
+      )
+    } else {
+      Cons(head, add_fragment(tail, fragment))
+    }
+  }
+}
+
+fn merge_entities(
+  values: List(ResolvedFragment), seen: List(ResolvedFragment), entities: List(AuthoredEntity)
+): List(AuthoredEntity) ! {invalid_entity_data, div} {
+  match values {
+    Nil => entities
+    Cons(value, tail) => {
+      check_fragments(value, seen)
+      merge_entities(tail, Cons(value, seen), add_fragment(entities, value))
+    }
+  }
+}
+
+pub fn resolve_entities(declarations: List(LocatedDeclaration)): Result(List(AuthoredEntity), Text) ! {div} {
+  handle {
+    let entries := templates(declarations)
+    validate_unique_templates(entries)
+    validate_templates(entries, entries)
+    let values := flatten_fragments(entries, fragments(declarations))
+    Ok(merge_entities(values, Nil, Nil))
+  } with {
+    invalid_entity_data(reason) => Err(reason)
+  }
+}

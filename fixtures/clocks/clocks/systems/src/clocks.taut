@@ -1,0 +1,23 @@
+// World clocks: `count` (always) counts the steps of each world in its
+// WorldState Steps. After n ticks of main: main n, behind n, ahead 3n.
+import macros::system { system }
+import macros::world { world, namespace }
+import api::world { world_state_get, world_state_set }
+import api::worlds { WorldDeclaration, NamespaceDeclaration, world_registration, namespace_registration }
+
+@world!(#("clocks::ahead", unsaved, free)) => fn Ahead::world
+pub struct Ahead {}
+@namespace!(#(Ahead::world, "clocks::ahead_ns", primary)) => fn AheadNs::namespace
+pub struct AheadNs {}
+
+@world!("clocks::behind") => fn Behind::world
+pub struct Behind {}
+@namespace!(#(Behind::world, "clocks::behind_ns", primary)) => fn BehindNs::namespace
+pub struct BehindNs {}
+
+pub(open) struct Steps { count: i64 }
+
+@system!("count, always") => fn count::system
+pub fn count(): Unit ! {world_state_get(Steps), world_state_set(Steps), overflow} {
+  perform world_state_set(Steps { count: perform world_state_get(Steps { count: 0 }).count + 1 })
+}

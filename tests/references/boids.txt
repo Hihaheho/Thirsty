@@ -1,0 +1,187 @@
+namespace flock::flock slot=0 tick=0 primary active
+  flock::lead id=0
+    flock::position v1 {x=0, y=0}
+    flock::velocity v1 {x=20, y=0}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v1 {x=200, y=200}
+    flock::velocity v1 {x=0, y=20}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v1 {x=300, y=-100}
+    flock::velocity v1 {x=20, y=0}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v1 {x=100, y=-300}
+    flock::velocity v1 {x=0, y=-20}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=1 primary active
+  flock::lead id=0
+    flock::position v2 {x=19, y=0}
+    flock::velocity v2 {x=19, y=0}
+    flock::neighborhood v2 {count=3, sum_x=600, sum_y=-200, sum_vx=20, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v2 {x=203, y=214}
+    flock::velocity v2 {x=3, y=14}
+    flock::neighborhood v2 {count=3, sum_x=-200, sum_y=-1000, sum_vx=40, sum_vy=-20, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v2 {x=318, y=-100}
+    flock::velocity v2 {x=18, y=0}
+    flock::neighborhood v2 {count=3, sum_x=-600, sum_y=200, sum_vx=20, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v2 {x=103, y=-314}
+    flock::velocity v2 {x=3, y=-14}
+    flock::neighborhood v2 {count=3, sum_x=200, sum_y=1000, sum_vx=40, sum_vy=20, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=2 primary active
+  flock::lead id=0
+    flock::position v3 {x=37, y=0}
+    flock::velocity v3 {x=18, y=0}
+    flock::neighborhood v3 {count=3, sum_x=567, sum_y=-200, sum_vx=24, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v3 {x=209, y=224}
+    flock::velocity v3 {x=6, y=10}
+    flock::neighborhood v3 {count=3, sum_x=-169, sum_y=-1056, sum_vx=40, sum_vy=-14, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v3 {x=335, y=-100}
+    flock::velocity v3 {x=17, y=0}
+    flock::neighborhood v3 {count=3, sum_x=-629, sum_y=200, sum_vx=25, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v3 {x=109, y=-324}
+    flock::velocity v3 {x=6, y=-10}
+    flock::neighborhood v3 {count=3, sum_x=231, sum_y=1056, sum_vx=40, sum_vy=14, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=3 primary active
+  flock::lead id=0
+    flock::position v4 {x=55, y=0}
+    flock::velocity v4 {x=18, y=0}
+    flock::neighborhood v4 {count=3, sum_x=542, sum_y=-200, sum_vx=29, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v4 {x=217, y=231}
+    flock::velocity v4 {x=8, y=7}
+    flock::neighborhood v4 {count=3, sum_x=-146, sum_y=-1096, sum_vx=41, sum_vy=-10, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v4 {x=352, y=-100}
+    flock::velocity v4 {x=17, y=0}
+    flock::neighborhood v4 {count=3, sum_x=-650, sum_y=200, sum_vx=30, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v4 {x=117, y=-331}
+    flock::velocity v4 {x=8, y=-7}
+    flock::neighborhood v4 {count=3, sum_x=254, sum_y=1096, sum_vx=41, sum_vy=10, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=4 primary active
+  flock::lead id=0
+    flock::position v5 {x=73, y=0}
+    flock::velocity v5 {x=18, y=0}
+    flock::neighborhood v5 {count=3, sum_x=521, sum_y=-200, sum_vx=33, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v5 {x=228, y=236}
+    flock::velocity v5 {x=11, y=5}
+    flock::neighborhood v5 {count=3, sum_x=-127, sum_y=-1124, sum_vx=43, sum_vy=-7, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v5 {x=369, y=-100}
+    flock::velocity v5 {x=17, y=0}
+    flock::neighborhood v5 {count=3, sum_x=-667, sum_y=200, sum_vx=34, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v5 {x=128, y=-336}
+    flock::velocity v5 {x=11, y=-5}
+    flock::neighborhood v5 {count=3, sum_x=273, sum_y=1124, sum_vx=43, sum_vy=7, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=5 primary active
+  flock::lead id=0
+    flock::position v6 {x=91, y=0}
+    flock::velocity v6 {x=18, y=0}
+    flock::neighborhood v6 {count=3, sum_x=506, sum_y=-200, sum_vx=39, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v6 {x=242, y=239}
+    flock::velocity v6 {x=14, y=3}
+    flock::neighborhood v6 {count=3, sum_x=-114, sum_y=-1144, sum_vx=46, sum_vy=-5, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v6 {x=386, y=-100}
+    flock::velocity v6 {x=17, y=0}
+    flock::neighborhood v6 {count=3, sum_x=-678, sum_y=200, sum_vx=40, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v6 {x=142, y=-339}
+    flock::velocity v6 {x=14, y=-3}
+    flock::neighborhood v6 {count=3, sum_x=286, sum_y=1144, sum_vx=46, sum_vy=5, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=6 primary active
+  flock::lead id=0
+    flock::position v7 {x=110, y=0}
+    flock::velocity v7 {x=19, y=0}
+    flock::neighborhood v7 {count=3, sum_x=497, sum_y=-200, sum_vx=45, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v7 {x=258, y=240}
+    flock::velocity v7 {x=16, y=1}
+    flock::neighborhood v7 {count=3, sum_x=-107, sum_y=-1156, sum_vx=49, sum_vy=-3, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v7 {x=404, y=-100}
+    flock::velocity v7 {x=18, y=0}
+    flock::neighborhood v7 {count=3, sum_x=-683, sum_y=200, sum_vx=46, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v7 {x=158, y=-340}
+    flock::velocity v7 {x=16, y=-1}
+    flock::neighborhood v7 {count=3, sum_x=293, sum_y=1156, sum_vx=49, sum_vy=3, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=7 primary active
+  flock::lead id=0
+    flock::position v8 {x=129, y=0}
+    flock::velocity v8 {x=19, y=0}
+    flock::neighborhood v8 {count=3, sum_x=490, sum_y=-200, sum_vx=50, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v8 {x=276, y=240}
+    flock::velocity v8 {x=18, y=0}
+    flock::neighborhood v8 {count=3, sum_x=-102, sum_y=-1160, sum_vx=53, sum_vy=-1, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v8 {x=422, y=-100}
+    flock::velocity v8 {x=18, y=0}
+    flock::neighborhood v8 {count=3, sum_x=-686, sum_y=200, sum_vx=51, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v8 {x=176, y=-340}
+    flock::velocity v8 {x=18, y=0}
+    flock::neighborhood v8 {count=3, sum_x=298, sum_y=1160, sum_vx=53, sum_vy=1, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=8 primary active
+  flock::lead id=0
+    flock::position v9 {x=148, y=0}
+    flock::velocity v9 {x=19, y=0}
+    flock::neighborhood v9 {count=3, sum_x=487, sum_y=-200, sum_vx=54, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v9 {x=294, y=239}
+    flock::velocity v9 {x=18, y=-1}
+    flock::neighborhood v9 {count=3, sum_x=-101, sum_y=-1160, sum_vx=55, sum_vy=0, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v9 {x=440, y=-100}
+    flock::velocity v9 {x=18, y=0}
+    flock::neighborhood v9 {count=3, sum_x=-685, sum_y=200, sum_vx=55, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v9 {x=194, y=-339}
+    flock::velocity v9 {x=18, y=1}
+    flock::neighborhood v9 {count=3, sum_x=299, sum_y=1160, sum_vx=55, sum_vy=0, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=9 primary active
+  flock::lead id=0
+    flock::position v10 {x=167, y=0}
+    flock::velocity v10 {x=19, y=0}
+    flock::neighborhood v10 {count=3, sum_x=484, sum_y=-200, sum_vx=54, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v10 {x=312, y=237}
+    flock::velocity v10 {x=18, y=-2}
+    flock::neighborhood v10 {count=3, sum_x=-100, sum_y=-1156, sum_vx=55, sum_vy=1, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v10 {x=458, y=-100}
+    flock::velocity v10 {x=18, y=0}
+    flock::neighborhood v10 {count=3, sum_x=-684, sum_y=200, sum_vx=55, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v10 {x=212, y=-337}
+    flock::velocity v10 {x=18, y=2}
+    flock::neighborhood v10 {count=3, sum_x=300, sum_y=1156, sum_vx=55, sum_vy=-1, apart_x=0, apart_y=0}
+namespace flock::flock slot=0 tick=10 primary active
+  flock::lead id=0
+    flock::position v11 {x=186, y=0}
+    flock::velocity v11 {x=19, y=0}
+    flock::neighborhood v11 {count=3, sum_x=481, sum_y=-200, sum_vx=54, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v11 {x=330, y=234}
+    flock::velocity v11 {x=18, y=-3}
+    flock::neighborhood v11 {count=3, sum_x=-99, sum_y=-1148, sum_vx=55, sum_vy=2, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v11 {x=476, y=-100}
+    flock::velocity v11 {x=18, y=0}
+    flock::neighborhood v11 {count=3, sum_x=-683, sum_y=200, sum_vx=55, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v11 {x=230, y=-334}
+    flock::velocity v11 {x=18, y=3}
+    flock::neighborhood v11 {count=3, sum_x=301, sum_y=1148, sum_vx=55, sum_vy=-2, apart_x=0, apart_y=0}

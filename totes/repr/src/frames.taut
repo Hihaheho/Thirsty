@@ -1,0 +1,49 @@
+import std::map
+import "pages.taut" { Heap, allocate }
+import "memory.taut" { read_word, write_word }
+
+// One set of free lists per invocation. Discard it when rewinding the
+// invocation so its links cannot refer into returned pages.
+// `small`: the head of the list of frames of `i` words, at `i`, for the
+// sizes below `small_sizes()`; a call and a return read and write one
+// element. `large`: the heads of the other sizes.
+pub struct Frames { small: Vec(u64), large: Ordmap(u64, u64) }
+pub fn frames(): Frames { Frames { small: Vec::new(), large: Ordmap::empty() } }
+fn small_sizes(): u64 { 256 }
+fn cmp(a: u64, b: u64): Ordering { if a < b { Less } else if a > b { Greater } else { Equal } }
+fn head(f: &Frames, words: u64): u64 {
+  if words < small_sizes() { match Vec::get(&f.small, words) { Some(p) => p, None => 0 } } else {
+    match Ordmap::get(f.large, words, cmp) { Some(p) => p, None => 0 }
+  }
+}
+fn set_head(f: &mut Frames, words: u64, to: u64): Unit ! {div} {
+  if words < small_sizes() {
+    while Vec::len(&f.small) <= words { Vec::push(&mut f.small, 0) }
+    match Vec::get_mut(&mut f.small, words) { Some(p) => { *p := to }, None => {} }
+  } else { f.large := Ordmap::insert(f.large, words, to, cmp) }
+}
+pub fn push_frame(
+  h: &mut Heap,
+  f: &mut Frames,
+  slots: u64,
+  parent: u64,
+  pc: u64,
+  dst: u64
+): u64 ! {div, overflow} {
+  let free := head(&f, slots)
+  let addr := if free == 0 { allocate(&mut h, slots + 3) } else {
+    let next := match read_word(&h.mem, free) { Some(n) => n, None => 0 }
+    set_head(&mut f, slots, next)
+    free
+  }
+  let parent_ok := write_word(&mut h.mem, addr, parent)
+  let pc_ok := write_word(&mut h.mem, addr + 1, pc)
+  let dst_ok := write_word(&mut h.mem, addr + 2, dst)
+  addr
+}
+
+pub fn pop_frame(h: &mut Heap, f: &mut Frames, slots: u64, addr: u64): Unit ! {div} {
+  let next := head(&f, slots)
+  let ok := write_word(&mut h.mem, addr, next)
+  set_head(&mut f, slots, addr)
+}

@@ -1,0 +1,256 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::pages { Heap }
+import repr::pool { Pool }
+import repr::types { Types, at }
+import repr::transfer { External }
+import store2::value { TypeKey, Registry, copy_registry }
+import store2::image { Binding, Image, bind_image, image_type, kept_type }
+import store2::world {
+  World, Savepoint, bind_state, branch, catalog, load_type_key, meta, pool_size, primary_namespace, rollback, savepoint, set_active, set_primary,
+  state_types, world_sharing, world_tag, world_with_pool,
+}
+import store2::query { Clause, Filter }
+import store2::live { any_active_live_match, any_live_match, filter_components, namespace_tick, world_state_keys }
+import store2::share { Observe, current_root, hold_current, newest_change, next_id_of, same_column, same_reads, share_commit }
+import store2::sync { SyncPoint, Taken, sync_check, sync_give, sync_point, sync_take }
+import store2::conflict { Changes }
+import store2::version { Version, pin }
+import store2::audit { audit_world }
+import "../rowspec.taut" { WorldTypes, layout_of }
+
+// The engine's window onto the store, on store2. The arguments that store2 does not need (`Heap`, `Pool`, `Types`,
+// `Numbering`, `StateKeys`) are still taken, and ignored. Values cross as
+// `repr::value_io::Flat` / store2 `Value`; rows are still delivered into the run area (src/rowspec.taut).
+//
+// The functions named `*_inner` give the other files of src/stores/ the
+// store2 values; nothing outside src/stores/ calls them.
+
+// ---- one world's store ----------------------------------------------------------------
+
+pub struct WorldStore { w: World, name: Text }
+pub fn store_inner(s: &WorldStore): &World { &s.w }
+pub fn store_inner_mut(s: &mut WorldStore): &mut World { &mut s.w }
+pub fn store_name(s: &WorldStore): Text { s.name }
+
+// The world type numbers of a generation's descriptors (`pairs`:
+// descriptor → world type, bound and kept), the seam rowspec reads
+// (`types`: component NIR type → world type), and the registry the plans
+// are prepared against (the world's catalog when the types were bound).
+pub struct Numbering { pairs: List(u64 × u64), by_descriptor: Vec(u64), types: WorldTypes, reg: Registry }
+pub fn numbering_registry(n: &Numbering): &Registry { &n.reg }
+pub fn numbering_types(n: &Numbering): &WorldTypes { &n.types }
+// The descriptor of world type `ty`.
+pub fn descriptor_of_type(n: &Numbering, ty: u64): Option(u64) ! {div} {
+  var rest := n.pairs
+  var found: Option(u64) := None
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(p, tail) => { if p.snd == ty { found := Some(p.fst); more := false }; rest := tail } } }
+  found
+}
+pub struct StateKeys { keys: Vec(u64) }
+pub fn state_keys_inner(k: &StateKeys): &Vec(u64) { &k.keys }
+pub fn no_state_keys(): StateKeys { StateKeys { keys: Vec::new() } }
+
+pub(open) struct TypeName { id: Text, version: Nat }
+pub(open) struct TypeBinding { key: TypeName, descriptor: u64 }
+pub fn type_key(n: TypeName): TypeKey { TypeKey { id: n.id, version: n.version } }
+pub fn type_name(k: TypeKey): TypeName { TypeName { id: k.id, version: k.version } }
+
+// A stamp tag for a world made like another: from its name, never the model's.
+fn tag_of(name: Text, model: u64): u64 ! {div, overflow} {
+  var h: u64 := 7
+  var i: u64 := 0
+  while i < Text::len(name) {
+    match Text::byte(name, i) { Some(b) => { h := U64::and(h * 31 + U64::of_u8(b), 65535) }, None => {} }
+    i := i + 1
+  }
+  var t := 1 + U64::and(h, 32767)
+  if t == model { t := t + 1 }
+  t
+}
+
+pub fn new_store(h: &mut Heap, p: &mut Pool, name: Text, count: u64, primary: u64): Option(WorldStore) ! {div, overflow} {
+  match world_with_pool(count, primary) { None => None, Some(w) => Some(WorldStore { w: w, name: name }) }
+}
+pub fn new_store_like(h: &mut Heap, p: &mut Pool, name: Text, count: u64, primary: u64, model: &WorldStore): Option(WorldStore) ! {div, overflow} {
+  match world_sharing(count, primary, &model.w, tag_of(name, world_tag(&model.w))) { None => None, Some(w) => Some(WorldStore { w: w, name: name }) }
+}
+
+pub fn store_primary(s: &WorldStore): u64 { primary_namespace(&s.w) }
+pub fn store_pool_size(s: &WorldStore): u64 { pool_size(&s.w) }
+pub fn namespace_active(s: &WorldStore, ns: u64): Option(Bool) { match meta(&s.w, ns) { Some(m) => Some(m.active), None => None } }
+pub fn set_namespace_active(s: &mut WorldStore, ns: u64, on: Bool): Result(Unit, Text) { set_active(&mut s.w, ns, on) }
+pub fn make_primary(s: &mut WorldStore, ns: u64): Result(Unit, Text) { set_primary(&mut s.w, ns) }
+pub fn namespace_tick_of(h: &Heap, s: &WorldStore, ns: u64): Result(i64, Text) ! {overflow} { namespace_tick(&s.w, ns) }
+pub fn next_entity(s: &WorldStore, ns: u64): Option(u64) { next_id_of(&s.w, ns) }
+
+// ---- numbering the stored types ----------------------------------------------------------
+
+fn bindings_of(ts: &Types, xs: List(TypeBinding)): Result(List(Binding), Text) {
+  match xs {
+    Nil => Ok(Nil)
+    Cons(b, rest) => match at(&ts, b.descriptor) {
+      None => Err("a stored type has no descriptor")
+      Some(d) => match bindings_of(&ts, rest) { Ok(more) => Ok(Cons(Binding { key: type_key(b.key), layout: layout_of(&d) }, more)), Err(e) => Err(e) }
+    }
+  }
+}
+// (descriptor, world type) and (NIR type, world type) of `xs` in binding order.
+fn paired(ts: &Types, xs: List(TypeBinding), numbers: List(u64), pairs: &mut List(u64 × u64), types: &mut List(NTy × u64)): Unit ! {div} {
+  match #(xs, numbers) {
+    #(Cons(b, rest), Cons(k, more)) => {
+      *pairs := Cons(#(b.descriptor, k), pairs)
+      match at(&ts, b.descriptor) { Some(d) => { *types := Cons(#(d.ty, k), types) }, None => {} }
+      paired(&ts, rest, more, &mut pairs, &mut types)
+    }
+    _ => {}
+  }
+}
+fn numbering(ts: &Types, w: &World, im: &Image, bindings: List(TypeBinding), kept: List(TypeBinding)): Numbering ! {div, overflow} {
+  var pairs: List(u64 × u64) := Nil
+  var types: List(NTy × u64) := Nil
+  paired(&ts, kept, im.kept, &mut pairs, &mut types)
+  paired(&ts, bindings, im.numbers, &mut pairs, &mut types)
+  // by_descriptor: world type + 1 at each descriptor number (0: none).
+  var index: Vec(u64) := Vec::new()
+  var rest := pairs
+  var more := true
+  while more { match rest { Nil => { more := false }, Cons(p, tail) => {
+    while Vec::len(&index) <= p.fst { Vec::push(&mut index, 0) }
+    match Vec::get_mut(&mut index, p.fst) { Some(s) => { *s := p.snd + 1 }, None => {} }
+    rest := tail
+  } } }
+  Numbering { pairs: pairs, by_descriptor: index, types: WorldTypes { pairs: types }, reg: copy_registry(catalog(&w)) }
+}
+pub fn bind_stored_types(s: &mut WorldStore, ts: &Types, bindings: List(TypeBinding)): Result(Numbering, Text) ! {div, overflow} {
+  bind_stored_types_keeping(&mut s, &ts, bindings, Nil)
+}
+pub fn bind_stored_types_keeping(s: &mut WorldStore, ts: &Types, bindings: List(TypeBinding), kept: List(TypeBinding)): Result(Numbering, Text) ! {div, overflow} {
+  match #(bindings_of(&ts, bindings), bindings_of(&ts, kept)) {
+    #(Ok(bs), Ok(ks)) => match bind_image(&mut s.w, bs, ks) {
+      Err(e) => Err(e)
+      Ok(im) => Ok(numbering(&ts, &s.w, &im, bindings, kept))
+    }
+    #(Err(e), _) | #(_, Err(e)) => Err(e)
+  }
+}
+pub fn type_number(n: &Numbering, descriptor: u64): Option(u64) {
+  match Vec::get(&n.by_descriptor, descriptor) { Some(w) => if U64::or(w, 0) == 0 { None } else { Some(U64::wrapping_sub(U64::or(w, 0), 1)) }, None => None }
+}
+pub fn state_keys_of(s: &WorldStore): StateKeys ! {div, overflow} { StateKeys { keys: state_types(&s.w) } }
+pub fn issue_state_slot(s: &mut WorldStore, owner: Text, world_type: u64): Option(u64) ! {div, overflow} { bind_state(&mut s.w, owner, world_type) }
+pub fn stored_type_number(s: &WorldStore, name: TypeName): Option(u64) ! {div, overflow} { load_type_key(&s.w, type_key(name)) }
+
+// ---- the filters of the start decisions and of sharing ---------------------------------------
+
+pub(open) enum FilterTerm { NeedsType(u64), MayHaveType(u64), WithType(u64), WithoutType(u64), HasType(u64), WithAnyType(List(u64)) }
+pub struct RowFilter { f: Filter }
+pub struct Filters { fs: List(Filter) }
+
+fn clause_of(t: FilterTerm): Clause {
+  match t { NeedsType(k) => Required(k), MayHaveType(k) => Optional(k), WithType(k) => With(k), WithoutType(k) => Without(k), HasType(k) => Has(k), WithAnyType(ks) => WithAny(ks) }
+}
+fn term_of(c: Clause): FilterTerm {
+  match c { Required(k) => NeedsType(k), Optional(k) => MayHaveType(k), With(k) => WithType(k), Without(k) => WithoutType(k), Has(k) => HasType(k), WithAny(ks) => WithAnyType(ks) }
+}
+fn clauses_of(ts: List(FilterTerm)): List(Clause) { match ts { Nil => Nil, Cons(t, rest) => Cons(clause_of(t), clauses_of(rest)) } }
+fn terms_of(cs: List(Clause)): List(FilterTerm) { match cs { Nil => Nil, Cons(c, rest) => Cons(term_of(c), terms_of(rest)) } }
+pub fn filter_of_terms(ts: List(FilterTerm)): RowFilter { RowFilter { f: Filter { clauses: clauses_of(ts) } } }
+pub fn filter_terms(f: &RowFilter): List(FilterTerm) { terms_of(f.f.clauses) }
+pub fn wrap_filter(f: Filter): RowFilter { RowFilter { f: f } }
+fn inner_filters(xs: List(RowFilter)): List(Filter) { match xs { Nil => Nil, Cons(x, rest) => Cons(x.f, inner_filters(rest)) } }
+fn outer_filters(xs: &List(Filter)): List(RowFilter) { match xs { Nil => Nil, Cons(x, rest) => Cons(RowFilter { f: x }, outer_filters(rest)) } }
+pub fn filters_of_list(xs: List(RowFilter)): Filters { Filters { fs: inner_filters(xs) } }
+pub fn no_filters(): Filters { Filters { fs: Nil } }
+pub fn filters_empty(f: &Filters): Bool { match f.fs { Nil => true, _ => false } }
+pub fn filters_items(f: &Filters): List(RowFilter) { outer_filters(&f.fs) }
+pub fn filter_types(f: &RowFilter): List(u64) { filter_components(&f.f) }
+fn types_of(fs: &List(Filter)): List(u64) ! {div} {
+  match fs { Nil => Nil, Cons(x, rest) => List::append(filter_components(x), types_of(rest)) }
+}
+pub fn filters_types(f: &Filters): List(u64) ! {div} { types_of(&f.fs) }
+
+pub fn any_live(h: &Heap, s: &WorldStore, ns: u64, f: &Filters): Result(Bool, Text) ! {div, overflow} { any_live_match(&s.w, ns, &f.fs) }
+pub fn any_live_active(h: &Heap, s: &WorldStore, f: &Filters): Result(Bool, Text) ! {div, overflow} { any_active_live_match(&s.w, &f.fs) }
+fn key_ids(ks: List(TypeKey)): List(Text) { match ks { Nil => Nil, Cons(k, rest) => Cons(k.id, key_ids(rest)) } }
+pub fn world_state_ids(h: &Heap, s: &WorldStore, ns: u64): Result(List(Text), Text) ! {div, overflow} {
+  match world_state_keys(&s.w, ns) { Ok(ks) => Ok(key_ids(ks)), Err(e) => Err(e) }
+}
+
+// ---- undoing a failed step: savepoints -----------------------------------------------------
+
+pub struct Undo { s: Savepoint }
+pub fn undo_point(h: &mut Heap, s: &WorldStore): Result(Undo, Text) ! {div, overflow} { Ok(Undo { s: savepoint(&s.w) }) }
+pub fn undo_to(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, u: &Undo): Result(Unit, Text) ! {div, overflow} {
+  rollback(&mut s.w, &u.s)
+}
+pub fn release_undo(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, u: Undo): Bool ! {div, overflow} { true }
+
+// ---- the versions read across worlds, syncs and branches ----------------------------------------
+
+// The point holds the source's version itself (store2 `SyncPoint`) and the
+// namespace it was taken from.
+pub struct Point { p: SyncPoint, ns: u64 }
+pub fn point_version(x: &Point): Version { pin(&x.p.version) }
+pub fn point_now(s: &WorldStore): Option(Point) {
+  match sync_point(&s.w) { Some(p) => Some(Point { p: p, ns: primary_namespace(&s.w) }), None => None }
+}
+pub fn point_namespace(x: &Point): u64 { x.ns }
+// Nothing to give back: a version goes when its last holder drops it.
+pub fn forget_unread(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, ns: u64, held: List(Point)): Result(Unit, Text) ! {div, overflow} { Ok(()) }
+
+pub struct Snapshot { t: Taken }
+pub fn sync_ready(target: &WorldStore, source: &WorldStore): Result(Unit, Text) ! {div, overflow} { sync_check(&target.w, &source.w) }
+pub fn take_snapshot(h: &mut Heap, p: &mut Pool, source: &WorldStore, at: &Point): Result(Snapshot, Text) ! {div, overflow} {
+  match sync_take(&source.w, Some(SyncPoint { version: pin(&at.p.version), next_id: at.p.next_id })) { Ok(t) => Ok(Snapshot { t: t }), Err(e) => Err(e) }
+}
+pub fn drop_snapshot(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, x: Snapshot): Bool ! {div, overflow} { true }
+pub fn give_snapshot(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, target: &mut WorldStore, x: Snapshot): Result(Unit, Text) ! {div, overflow} {
+  sync_give(&mut target.w, x.t)
+}
+pub fn branch_namespace_of(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, target: u64, source: u64): Result(Unit, Text) ! {div, overflow} {
+  branch(&mut s.w, target, source)
+}
+
+// ---- one execution for several namespaces ----------------------------------------------------
+
+pub struct Pin { v: Version }
+pub struct Change { c: Changes }
+pub struct Watch { o: Observe }
+
+pub fn pin_current(h: &mut Heap, s: &WorldStore, ns: u64): Option(Pin) ! {overflow} {
+  match hold_current(&s.w, ns) { Some(v) => Some(Pin { v: v }), None => None }
+}
+pub fn release_pin(h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, x: &Pin): Bool ! {div, overflow} { true }
+pub fn last_change(s: &WorldStore, ns: u64): Option(Change) { match newest_change(&s.w, ns) { Some(c) => Some(Change { c: c }), None => None } }
+pub fn watch_of(f: &Filters, lookups: Bool, states: List(u64)): Watch { Watch { o: Observe { filters: f.fs, lookups: lookups, states: states } } }
+pub fn reads_same_now(h: &Heap, s: &WorldStore, ns: u64, before: &Pin, w: &Watch): Bool ! {div, overflow} {
+  match current_root(&s.w, ns) { Some(now) => same_reads(&before.v, &now, &w.o), None => false }
+}
+pub fn take_execution(
+  h: &mut Heap, p: &mut Pool, ts: &Types, n: &Numbering, k: &StateKeys, s: &mut WorldStore, ns: u64,
+  before: &Pin, after: &Pin, next_id: u64, change: &Change
+): Result(Bool, Text) ! {div, overflow} {
+  share_commit(&mut s.w, ns, &before.v, &after.v, next_id, change.c)
+}
+pub fn same_column_of(h: &Heap, s: &WorldStore, x: u64, y: u64, ty: u64): Bool ! {div, overflow} { same_column(&s.w, x, y, ty) }
+
+// ---- the audit -------------------------------------------------------------------------------
+
+// What does not add up, of every store audited (store2 `audit_world`).
+pub struct StoreAudit { found: List(Text), stores: u64 }
+pub fn audit_start(): StoreAudit { StoreAudit { found: Nil, stores: 0 } }
+pub fn audit_store(h: &Heap, ts: &Types, n: &Numbering, k: &StateKeys, a: &mut StoreAudit, s: &WorldStore): Unit ! {div, overflow} {
+  let name := s.name
+  a.found := List::append(a.found, List::map((t: Text) => Text::join("", ["world ", name, ": ", t]), audit_world(&s.w)))
+  a.stores := a.stores + 1
+}
+// store2 holds no heap boxes: nothing to account for.
+pub fn audit_held_box(h: &Heap, ts: &Types, a: &mut StoreAudit, held: External): Unit ! {div, overflow} {}
+// The number of stores audited, or what does not add up.
+pub fn audit_finish(h: &Heap, p: &Pool, a: &StoreAudit): Result(u64, Text) ! {div, overflow} {
+  match a.found { Nil => Ok(a.stores), xs => Err(Text::join("; ", xs)) }
+}

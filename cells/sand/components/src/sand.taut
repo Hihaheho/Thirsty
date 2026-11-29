@@ -1,0 +1,9 @@
+// A grain of sand. Falls in fall_sand.
+import macros::component { component }
+
+@component!("sand::sand") => instance Component
+pub(open) enum Sand {
+  Grain,
+}
+
+// The only constructor.

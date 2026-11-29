@@ -1,0 +1,11 @@
+// Health contributed onto wood::beam-end.
+
+$variant: entity
+id: wood::beam-end
+$world.update: keep_dirty
+
+components {
+  @ "health::health"
+  current = 4
+  maximum = 4
+}

@@ -1,0 +1,11 @@
+// One phase, Go: probe.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("get.systems::primary::Go")],
+    systems: [
+      SystemPlacement { phase: phase("get.systems::primary::Go"), body: system("get.systems::probe") }
+    ],
+  }
+}

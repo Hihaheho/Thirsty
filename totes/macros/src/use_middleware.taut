@@ -1,0 +1,13 @@
+import "use_effect.taut" { HealArg, heal, heal_sealed }
+import "middleware.taut" { middleware }
+
+@middleware!(heal) => fn log_heal_link, fn log_heal_delegate
+pub fn log_heal(arg: HealArg): heal_sealed::Execution {
+  heal_sealed::Execution::Ret(#())
+}
+
+fn logged(arg: HealArg): Unit { log_heal_link(arg) }
+
+fn delegated(arg: HealArg): heal_sealed::Execution {
+  log_heal_delegate(arg, (_a, exec) => exec)
+}

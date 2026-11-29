@@ -1,0 +1,67 @@
+import nir::model { NExpr, NKind, NTy, NLocal, NParam, NOpArm, NArm, NStmt, NBlock, NRepr, NUse }
+import nir::blocks { b_children, b_pat_binds, b_pats_binds }
+
+// Include unused binders: they still have entries in a suspended frame.
+pub fn after_id(next: Nat, id: Nat): Nat { if next > id { next } else { Succ(id) } }
+pub fn after_params(xs: List(NParam), next: Nat): Nat {
+  match xs { Nil => next, Cons(x, rest) => after_params(rest, after_id(next, x.local.id)) }
+}
+fn after_stmts(xs: List(NStmt), next: Nat): Nat {
+  match xs { Nil => next, Cons(s, rest) => after_stmts(rest, match s {
+    NLet(l, _, _, _) => after_id(next, l.id)
+    NVar(l, _, _) => after_id(next, l.id)
+    _ => next
+  }) }
+}
+fn after_arms(xs: List(NArm), next: Nat): Nat {
+  match xs { Nil => next, Cons(a, rest) => after_arms(rest, after_params(b_pat_binds(a.pat), next)) }
+}
+fn after_op_arms(xs: List(NOpArm), next: Nat): Nat {
+  match xs { Nil => next, Cons(a, rest) => {
+    let params := after_params(b_pats_binds(a.pats), next)
+    after_op_arms(rest, match a.k { None => params, Some(k) => after_id(params, k.id) })
+  } }
+}
+mutual {
+  pub fn after_binders(e: NExpr, next: Nat): Nat ! {div} {
+    let n := match e.kind {
+      NBlockOf(b) => after_stmts(b.stmts, next)
+      NMatchOf(m) => after_arms(m.arms, next)
+      NHandleOf(h) => after_op_arms(h.arms, match h.ret {
+        Some(a) => after_params(b_pat_binds(a.pat), next), None => next
+      })
+      _ => next
+    }
+    match e.kind { NClosureOf(_) => n, _ => after_children(b_children(e, true), n) }
+  }
+  fn after_children(xs: List(NExpr), next: Nat): Nat ! {div} {
+    match xs { Nil => next, Cons(e, rest) => after_children(rest, after_binders(e, next)) }
+  }
+}
+mutual {
+  fn has_call(e: NExpr): Bool ! {div} {
+    match e.kind {
+      NCallOf(_) => true
+      NPerformOf(_) => true
+      NClosureOf(_) => false
+      _ => nested_call(b_children(e, true))
+    }
+  }
+  pub fn nested_call(xs: List(NExpr)): Bool ! {div} {
+    match xs { Nil => false, Cons(e, rest) => has_call(e) || nested_call(rest) }
+  }
+}
+
+// Assign every eagerly evaluated operand a local before consuming any of
+// them. Conditional arms and closure bodies are compiled in their own scope.
+pub fn bind_operands(xs: List(NExpr), next: &mut Nat): List(NStmt) × List(NExpr) ! {div} {
+  match xs {
+    Nil => #(Nil, Nil)
+    Cons(e, rest) => {
+      let l := NLocal { name: "anf", id: next, repr: NPlain }
+      *next := Succ(next)
+      let tail := bind_operands(rest, &mut next)
+      #(Cons(NLet(l, e.ty, e, false), tail.fst), Cons(NExpr { kind: NRead(l, NMove), ty: e.ty }, tail.snd))
+    }
+  }
+}

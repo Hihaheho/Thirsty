@@ -1,0 +1,149 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Reload while a call is parked inside an action. Run from thirsty/ with read
+// access to fixtures/ and permission to invoke the compiler. fixtures/reloading:
+// `sit` performs the action `rest` at its first two starts; `rest` writes 1
+// into the Log, waits two ticks and writes 2. The case edits the compiled image
+// (the body of `rest` becomes empty) and reloads it while the first call is
+// parked, the way cases/play.taut edits a compiled function.
+import api::entity_spec { InitField, InitScalar }
+import nir::model { NExpr, NKind, NPackage, NTy }
+import nir::print { nir_print }
+import nir::read { nir_read }
+import nir::syntax { nir, nir::Closed }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { parked_in, reload, started, stepped }
+import "../src/project.taut" { Project, parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn load_content(): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/reloading/Thirsty.eure")))
+    #(project, result(compile_content_cached("fixtures/reloading", project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(result(stepped(e)), n - 1) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `name` of the WorldState `ty` of main; 0 if unset.
+fn state(e: &Engine, ty: Text, name: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_field(p.value.fields, name)
+    Nil => 0
+  }
+}
+
+fn log(e: &Engine): i64 ! {scenario_failed, div, overflow} { state(e, "Log", "digits") }
+fn runs(e: &Engine): i64 ! {scenario_failed, div, overflow} { state(e, "Runs", "n") }
+fn parked(e: &Engine): Bool ! {div, overflow} { Nat::eq(parked_in(e, "main"), Succ(Zero)) }
+fn idle(e: &Engine): Bool ! {div, overflow} { Nat::eq(parked_in(e, "main"), Zero) }
+
+// Fixtures edit only the compiled candidate in memory. Keep function IDs,
+// signatures and declaration functions from the same original compilation.
+fn function_named(f: NFn, target: Text): Bool ! {div, overflow} {
+  f.source == target || Text::ends_with(f.source, concat("::", target))
+}
+
+fn without_body(f: NFn): NFn {
+  NFn {
+    id: f.id, source: f.source, generics: f.generics, params: f.params,
+    ret: f.ret, tier: f.tier, lends: f.lends, fn_region: f.fn_region,
+    body: NExpr { kind: NUnitLit, ty: NUnit },
+  }
+}
+
+fn changed_functions(fns: List(NFn), target: Text, selected: Nat): List(NFn) ! {
+  div, overflow, scenario_failed,
+} {
+  match fns {
+    Nil => if selected == Succ(Zero) { Nil } else { perform scenario_failed(concat("expected exactly one compiled function: ", target)) }
+    Cons(f, rest) => if function_named(f, target) {
+      Cons(without_body(f), changed_functions(rest, target, Succ(selected)))
+    } else {
+      Cons(f, changed_functions(rest, target, selected))
+    }
+  }
+}
+
+fn replace_functions(p: NPackage, fns: List(NFn)): NPackage {
+  NPackage {
+    declarations: p.declarations, syntax_parsers: p.syntax_parsers,
+    datas: p.datas, unions: p.unions, ops: p.ops, externs: p.externs,
+    fns: fns, top: p.top, exports: p.exports, sync: p.sync,
+    permissions: p.permissions, unsupported: p.unsupported,
+    evidence_ops: p.evidence_ops, evidence_fns: p.evidence_fns,
+    evidence_handles: p.evidence_handles, block_fns: Nil,
+  }
+}
+
+fn without_compiled_body(source: Compiled, target: Text): Compiled ! {
+  div, overflow, scenario_failed,
+} {
+  let tree := match nir::parse(source.nir) {
+    Ok(value) => value
+    Err(diagnostic) => perform scenario_failed(diagnostic.message)
+  }
+  let package := result(nir_read(tree))
+  let fns := changed_functions(package.fns, target, Zero)
+  Compiled { nir: nir_print(replace_functions(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
+}
+
+fn reloading_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("reloading.taut::a call parked in an action resumes its old image while new calls use the reload", () => {
+  handle {
+    let source := load_content()
+    // The uninterrupted run, for comparison: both calls of `rest` run whole (sit starts at ticks 0, 3, 6 and 7).
+    let control := steps(result(started(source.fst, source.snd)), 8)
+    expect(log(&control) == 1212 && runs(&control) == 4, concat("without a reload: ", Text::of_i64(log(&control))))
+
+    var one := steps(result(started(source.fst, source.snd)), 1)
+    expect(log(&one) == 1 && runs(&one) == 1 && parked(&one), "the first call wrote 1 and is parked in wait(2)")
+    let edited := without_compiled_body(source.snd, "rest_body")
+    result(reload(&mut one, source.fst, edited))
+    let replaced := one
+    expect(log(&replaced) == 1 && parked(&replaced), "the reload kept the Log and the parked call")
+    let two := steps(replaced, 1)
+    expect(log(&two) == 1 && parked(&two) && runs(&two) == 1, "still parked, and the system did not start a second call")
+    let three := steps(two, 1)
+    expect(log(&three) == 12 && idle(&three), concat("the parked call resumed on the old code and wrote 2: ", Text::of_i64(log(&three))))
+    let rest := steps(three, 5)
+    expect(runs(&rest) == 6, concat("sit started at every free tick: ", Text::of_i64(runs(&rest))))
+    expect(log(&rest) == 12 && idle(&rest), concat("the new call ran the empty body: no 1, no wait, no 2: ", Text::of_i64(log(&rest))))
+    expect(rest.diagnostics == Nil, Text::join(" | ", rest.diagnostics))
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn reloading_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  reloading_test_1()
+}

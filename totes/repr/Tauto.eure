@@ -1,0 +1,24 @@
+package {
+  name = "repr"
+  version = "0.1.0"
+  additional-sources = ["tests"]
+}
+
+dependencies {
+  sha256 {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/sha256"
+  }
+  api { path = "../api" }
+  nir {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/nir"
+  }
+  llvm {
+    git = "https://github.com/Hihaheho/tauto.git"
+    ref = "refs/heads/main"
+    dir = "totes/llvm"
+  }
+}

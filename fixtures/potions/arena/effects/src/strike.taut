@@ -1,0 +1,22 @@
+// The action `strike`: lowers a Health, never below 0, and appends 2 to the Trace.
+import api::world { Entity, System, get, update, world_state_get, world_state_set }
+import macros::effect { r#effect }
+import arena::arena { Health, Trace }
+
+pub(open) struct StrikeArg { target: Entity, amount: i64 }
+
+pub struct Hurts { entity: Entity, health: &Health }
+
+@effect!("strike") => replace fn strike, fn strike_body, module strike_sealed, enum strike_sealed::Execution, effect strike_sealed::strike, fn strike_sealed::strike_run, fn thirsty_action_strike
+pub fn strike(arg: StrikeArg): Unit ! {
+  get(Hurts), System, update(Health), world_state_get(Trace), world_state_set(Trace), overflow,
+} {
+  let target := perform get(<T: Hurts>, arg.target)
+  let raw := target.health.current - arg.amount
+  perform update(target.entity, Health {
+    current: if raw < 0 { 0 } else { raw },
+    maximum: target.health.maximum,
+  })
+  let seen := perform world_state_get(Trace { digits: 0 })
+  perform world_state_set(Trace { digits: seen.digits * 10 + 2 })
+}

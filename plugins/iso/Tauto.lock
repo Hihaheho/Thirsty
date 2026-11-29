@@ -1,0 +1,39 @@
+// Written by `tauto lock` and `tauto update`: the exact commit and content
+// of each tote fetched from Git. Commit it with the project.
+format = 1
+
+@ totes[] {
+  name = "llvm"
+  git = "https://github.com/Hihaheho/tauto.git"
+  ref = "refs/heads/main"
+  dir = "totes/llvm"
+  rev = "sha1:d290fa6187c7a7140963ddacf87e6011cc60d00a"
+  source = "sha256:3caa8c8135ebe2e5bd608a199b0ed2565b2c33ffc6291968d441099fe8879384"
+}
+
+@ totes[] {
+  name = "nir"
+  git = "https://github.com/Hihaheho/tauto.git"
+  ref = "refs/heads/main"
+  dir = "totes/nir"
+  rev = "sha1:d290fa6187c7a7140963ddacf87e6011cc60d00a"
+  source = "sha256:3caa8c8135ebe2e5bd608a199b0ed2565b2c33ffc6291968d441099fe8879384"
+}
+
+@ totes[] {
+  name = "sha256"
+  git = "https://github.com/Hihaheho/tauto.git"
+  ref = "refs/heads/main"
+  dir = "totes/sha256"
+  rev = "sha1:d290fa6187c7a7140963ddacf87e6011cc60d00a"
+  source = "sha256:3caa8c8135ebe2e5bd608a199b0ed2565b2c33ffc6291968d441099fe8879384"
+}
+
+@ totes[] {
+  name = "wgpu"
+  git = "https://github.com/tauto-lang/draw.git"
+  ref = "refs/heads/main"
+  dir = "totes/wgpu"
+  rev = "sha1:fd7399ddac182fd4d176300dc06b1aeb52247fab"
+  source = "sha256:cb43974bb24805f7cfead33db0ed6b81ef46be1285604a7e94db7f4298305452"
+}

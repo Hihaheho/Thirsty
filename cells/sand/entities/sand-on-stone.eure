@@ -1,0 +1,14 @@
+// Stone is at (1, 0), so this grain takes a lower diagonal.
+
+$variant: entity
+id: sand::sand-on-stone
+$world.update: keep_dirty
+
+components {
+  @ "world::position"
+  x = 1
+  y = 1
+
+  @ "sand::sand"
+  $variant: Grain
+}

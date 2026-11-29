@@ -1,0 +1,81 @@
+import "nested_each_nir.taut" { nested_each_nir }
+import "../src/pages.taut" { Heap, heap, allocate }
+import "../src/pool.taut" { Pool, store_pool }
+import "../src/compile.taut" { compile }
+import "../src/isa.taut" { Image, image_name }
+import "../src/interpreter.taut" { Halt, Machine, start, drive, active_frame, release_machine }
+import "../src/fiber.taut" { park, save_fiber, load_fiber, resume_loaded, loaded_image, release_fiber, release_loaded }
+import "../src/memory.taut" { read_word }
+import "../src/build.taut" { unit_value }
+
+fn advance(h: &mut Heap, p: &mut Pool, img: &Image, m: &mut Machine, expected: Option(Text × u64)): Result(Option(Text), Text) ! {div, overflow, divzero} {
+  let stopped := drive(&mut h, &img, &mut m).halt
+  let result := match #(stopped, expected) {
+    #(Value(_), None) => Ok(None)
+    #(Stuck(e), _) => Err(e)
+    #(Trapped(e), _) => Err(e)
+    #(Performed(id), Some(pair)) => match Vec::get(&img.effects, id) {
+      Some(op) => match op.args {
+        Cons(arg, Nil) => if image_name(&img, op.name) == pair.fst && read_word(&h.mem, active_frame(&m) + 3 + arg.offset) == Some(pair.snd) {
+          match park(&mut h, &mut p, &img, &m, 1) {
+            Err(e) => Err(e)
+            Ok(f) => {
+              var parked := f
+              let file := save_fiber(&mut h, &img, nested_each_nir(), &parked, unit_value())
+              let freed := release_fiber(&mut h, &mut p, &img, &mut parked)
+              match file { Ok(text) => if freed { Ok(Some(text)) } else { Err("release failed") }, Err(e) => Err(e) }
+            }
+          }
+        } else { Err("unexpected operation or argument") }
+        _ => Err("unexpected argument count")
+      }
+      None => Err("missing operation")
+    }
+    _ => Err("unexpected halt")
+  }
+  if release_machine(&mut h, &mut p, &img, &mut m) { result } else { Err("machine release failed") }
+}
+
+fn step(file: Option(Text), expected: Option(Text × u64)): Result(Option(Text), Text) ! {div, overflow, divzero} {
+  var h := heap(true)
+  var p := store_pool()
+  let dst := allocate(&mut h, 1)
+  match file {
+    None => match compile(nested_each_nir()) {
+      Err(e) => Err(e)
+      Ok(img) => match start(&mut h, &img, 0, Nil, 0, dst, 40) {
+        Err(e) => Err(e)
+        Ok(initial) => { var m := initial; advance(&mut h, &mut p, &img, &mut m, expected) }
+      }
+    }
+    Some(text) => match load_fiber(&mut h, &mut p, 2, text) {
+      Err(e) => Err(e)
+      Ok(f) => {
+        var loaded := f
+        let result := match resume_loaded(&mut h, &mut loaded, dst) {
+          Err(e) => Err(e)
+          Ok(initial) => { var m := initial; advance(&mut h, &mut p, loaded_image(&loaded), &mut m, expected) }
+        }
+        if release_loaded(&mut h, &mut p, &mut loaded) { result } else { Err("loaded fiber release failed") }
+      }
+    }
+  }
+}
+fn visits(file: Option(Text), remaining: List(u64)): Result(Unit, Text) ! {div, overflow, divzero} {
+  match remaining {
+    Nil => match step(file, None) { Ok(None) => Ok(()), Err(e) => Err(e), _ => Err("extra visit") }
+    Cons(n, rest) => match step(file, Some(#("visit", n))) {
+      Ok(Some(seen)) => match step(Some(seen), Some(#("api::src::world::wait", 3))) {
+        Ok(Some(waited)) => visits(Some(waited), rest)
+        Err(e) => Err(e)
+        _ => Err("missing wait continuation")
+      }
+      Err(e) => Err(e)
+      _ => Err("missing visit continuation")
+    }
+  }
+}
+perform test("nested each restores each wait and visit into a fresh heap", () => {
+  let r := handle { visits(None, [13, 14, 23, 24]) } with { overflow() => Err("overflow"), divzero() => Err("division by zero") }
+  match r { Ok(_) => expect(true, "completed both loops"), Err(e) => expect(false, e) }
+})

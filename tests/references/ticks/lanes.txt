@@ -1,0 +1,173 @@
+@0.dump 136
+namespace lanes::a slot=0 tick=0 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+namespace lanes::b slot=1 tick=0 inactive
+
+@1.dump 169
+namespace lanes::a slot=0 tick=1 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v2 {count=1}
+namespace lanes::b slot=1 tick=0 inactive
+
+@1.diagnostics 0
+
+@2.dump 169
+namespace lanes::a slot=0 tick=2 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v3 {count=2}
+namespace lanes::b slot=1 tick=0 inactive
+
+@2.diagnostics 0
+
+@3.dump 214
+namespace lanes::a slot=0 tick=3 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v4 {count=3}
+  world_state Snoozes v1 {started=1, woke=2}
+namespace lanes::b slot=1 tick=0 inactive
+
+@3.diagnostics 0
+
+@4.dump 257
+namespace lanes::a slot=0 tick=4 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v5 {count=4}
+  world_state Snoozes v1 {started=1, woke=2}
+  world_state Dozes v1 {started=1, woke=3}
+namespace lanes::b slot=1 tick=0 inactive
+
+@4.diagnostics 0
+
+@5.dump 422
+namespace lanes::a slot=0 tick=5 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v6 {count=5}
+  world_state Snoozes v1 {started=1, woke=2}
+  world_state Dozes v1 {started=1, woke=3}
+namespace lanes::b slot=1 tick=5 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v6 {count=5}
+  world_state Snoozes v1 {started=1, woke=2}
+  world_state Dozes v1 {started=1, woke=3}
+
+@5.diagnostics 0
+
+@6.dump 422
+namespace lanes::a slot=0 tick=6 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v7 {count=6}
+  world_state Snoozes v2 {started=4, woke=5}
+  world_state Dozes v1 {started=1, woke=3}
+namespace lanes::b slot=1 tick=6 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v7 {count=6}
+  world_state Snoozes v2 {started=4, woke=5}
+  world_state Dozes v1 {started=1, woke=3}
+
+@6.diagnostics 0
+
+@7.dump 422
+namespace lanes::a slot=0 tick=7 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v8 {count=7}
+  world_state Snoozes v2 {started=4, woke=5}
+  world_state Dozes v1 {started=1, woke=3}
+namespace lanes::b slot=1 tick=7 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v8 {count=7}
+  world_state Snoozes v2 {started=4, woke=5}
+  world_state Dozes v1 {started=1, woke=3}
+
+@7.diagnostics 0
+
+@8.dump 422
+namespace lanes::a slot=0 tick=8 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v9 {count=8}
+  world_state Snoozes v2 {started=4, woke=5}
+  world_state Dozes v2 {started=5, woke=7}
+namespace lanes::b slot=1 tick=8 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v9 {count=8}
+  world_state Snoozes v2 {started=4, woke=5}
+  world_state Dozes v2 {started=5, woke=7}
+
+@8.diagnostics 0
+
+@9.dump 424
+namespace lanes::a slot=0 tick=9 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v10 {count=9}
+  world_state Snoozes v3 {started=7, woke=8}
+  world_state Dozes v2 {started=5, woke=7}
+namespace lanes::b slot=1 tick=9 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v10 {count=9}
+  world_state Snoozes v3 {started=7, woke=8}
+  world_state Dozes v2 {started=5, woke=7}
+
+@9.diagnostics 0
+
+@10.dump 428
+namespace lanes::a slot=0 tick=10 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v11 {count=10}
+  world_state Snoozes v3 {started=7, woke=8}
+  world_state Dozes v2 {started=5, woke=7}
+namespace lanes::b slot=1 tick=10 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v11 {count=10}
+  world_state Snoozes v3 {started=7, woke=8}
+  world_state Dozes v2 {started=5, woke=7}
+
+@10.diagnostics 0
+
+@11.dump 428
+namespace lanes::a slot=0 tick=11 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v12 {count=11}
+  world_state Snoozes v3 {started=7, woke=8}
+  world_state Dozes v2 {started=5, woke=7}
+namespace lanes::b slot=1 tick=11 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v12 {count=11}
+  world_state Snoozes v3 {started=7, woke=8}
+  world_state Dozes v2 {started=5, woke=7}
+
+@11.diagnostics 0
+
+@12.dump 433
+namespace lanes::a slot=0 tick=12 primary active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v13 {count=12}
+  world_state Snoozes v4 {started=10, woke=11}
+  world_state Dozes v3 {started=9, woke=11}
+namespace lanes::b slot=1 tick=12 active
+  lanes::marker id=0
+    lanes::lane v1 {n=0}
+  world_state Ticks v13 {count=12}
+  world_state Snoozes v4 {started=10, woke=11}
+  world_state Dozes v2 {started=5, woke=7}
+
+@12.diagnostics 0
+

@@ -1,0 +1,13 @@
+// One phase, Go: finder, bumper, clock in that order.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("lookup.systems::primary::Go")],
+    systems: [
+      SystemPlacement { phase: phase("lookup.systems::primary::Go"), body: system("lookup.systems::finder") },
+      SystemPlacement { phase: phase("lookup.systems::primary::Go"), body: system("lookup.systems::bumper") },
+      SystemPlacement { phase: phase("lookup.systems::primary::Go"), body: system("lookup.systems::clock") }
+    ],
+  }
+}

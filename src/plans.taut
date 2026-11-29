@@ -1,0 +1,70 @@
+import std::base
+import std::list
+import std::text_ops
+import scheduler::schedule { Mode, Node, PlanInput, wake_table }
+
+// The plans a tick computed, kept for the next ticks (src/play.taut `tick`).
+//
+// `scheduler::schedule::plan_for_nodes` validates and orders the whole
+// schedule every time; with about 60 systems that was ~50 ms of every
+// namespace tick (measured with `--profile`). Its result depends on the tick
+// only through which nodes are awake (`every`/`offset`), so a plan is kept
+// under the mode, the active ids and the awake ids, and computed again only
+// for a new combination or a new schedule (a reload).
+pub(open) struct PlanMemo { key: Text, ids: List(i64) }
+pub(open) struct PlanCache { schedule: Text, wakes: List(i64 × i64 × i64), plans: List(PlanMemo) }
+
+pub fn plans_empty(): PlanCache { PlanCache { schedule: "", wakes: Nil, plans: Nil } }
+
+fn ids_text(xs: List(i64)): Text ! {div} { Text::join(",", List::map((i: i64) => Text::of_i64(i), xs)) }
+
+// What the plans of `input` are kept under.
+pub fn schedule_text(input: &PlanInput): Text ! {div} {
+  Text::join(" ", List::map((n: Node) => concat(Text::of_i64(n.id), n.label), input.nodes))
+}
+
+fn has(xs: &List(i64), id: i64): Bool { match xs { Nil => false, Cons(x, t) => x == id || has(t, id) } }
+
+fn awake(w: &List(i64 × i64 × i64), active: &List(i64), tick: i64): List(i64) ! {div} {
+  match w {
+    Nil => Nil
+    Cons(r, t) => {
+      let rest := awake(t, active, tick)
+      let up := handle { r.snd.fst > 0 && mod(tick - r.snd.snd, r.snd.fst) == 0 } with { divzero() => true, overflow() => true }
+      if up && has(active, r.fst) { Cons(r.fst, rest) } else { rest }
+    }
+  }
+}
+
+fn mode_text(m: Mode): Text { match m { Serial => "serial", Scheduled => "scheduled", Speculative => "speculative" } }
+
+// The cache brought to `input` (emptied when the schedule changed) and the
+// key of a plan at `tick` for the `active` ids.
+pub fn plan_key(c: PlanCache, input: &PlanInput, mode: Mode, tick: i64, active: &List(i64)): PlanCache × Text ! {div} {
+  let s := schedule_text(input)
+  let fresh := if c.schedule == s { c } else { PlanCache { schedule: s, wakes: wake_table(PlanInput { nodes: input.nodes, phases: input.phases, children: input.children, mode: input.mode }), plans: Nil } }
+  let key := Text::join("|", [mode_text(mode), ids_text(awake(&fresh.wakes, active, tick))])
+  #(fresh, key)
+}
+
+// The same for a cache that its owner empties whenever the schedule is
+// replaced (src/engine.taut, on a reload): the schedule is written out
+// once, for the wake table, and not again to compare it on every tick.
+pub fn plan_key_kept(c: PlanCache, input: &PlanInput, mode: Mode, tick: i64, active: &List(i64)): PlanCache × Text ! {div} {
+  let fresh := if c.schedule != "" { c } else { PlanCache { schedule: schedule_text(input), wakes: wake_table(PlanInput { nodes: input.nodes, phases: input.phases, children: input.children, mode: input.mode }), plans: Nil } }
+  let key := Text::join("|", [mode_text(mode), ids_text(awake(&fresh.wakes, active, tick))])
+  #(fresh, key)
+}
+
+pub fn kept_plan(c: &PlanCache, key: Text): Option(List(i64)) {
+  match List::filter((m: &PlanMemo) => m.key == key, &c.plans) { Cons(m, _) => Some(m.ids), Nil => None }
+}
+
+fn take(xs: List(PlanMemo), n: i64): List(PlanMemo) {
+  if n <= 0 { Nil } else { match xs { Nil => Nil, Cons(h, t) => Cons(h, take(t, handle { n - 1 } with { overflow() => 0 })) } }
+}
+
+// `c` keeping `ids` under `key` (the 64 latest).
+pub fn keep_plan(c: PlanCache, key: Text, ids: List(i64)): PlanCache {
+  PlanCache { schedule: c.schedule, wakes: c.wakes, plans: Cons(PlanMemo { key: key, ids: ids }, take(c.plans, 63)) }
+}

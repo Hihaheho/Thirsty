@@ -1,0 +1,362 @@
+import std::base
+import std::list
+import std::map
+import "value.taut" { Value, Layout, Registry, layout_of, word_at, words_list }
+import "chunk.taut" { Chunk, Row, chunk_row, chunk_row_sharing, stride, has }
+import "pages.taut" { Pages, Page, page_at, page_count }
+import "nodes.taut" { at, size }
+import "version.taut" { Version, Arch, Component, location, unpacked, arch_at, arch_count, type_column, type_list, row_id, ids_of }
+import "txn.taut" { Transaction, Move, shape, component, cmp }
+import "world.taut" { World, meta, version_of, pool_size }
+
+pub(open) enum Clause { Required(u64), Optional(u64), With(u64), Without(u64), Has(u64), WithAny(List(u64)) }
+pub(open) struct Filter { clauses: List(Clause) }
+pub(open) struct Entity { namespace: u64, id: u64 }
+pub(open) enum FieldValue { RequiredValue(Row), OptionalValue(Option(Row)), WithMark, HasMark(Bool), WithAnyMark(u64) }
+pub(open) struct Hit { entity: Entity, fields: List(FieldValue) }
+// What a query reads: a pinned version, and the log of the transaction
+// laid over it (empty for a plain read of a version).
+pub(open) struct View { namespace: u64, version: Version, changes: List(Move), entities: Ordmap(u64, Option(List(Component))) }
+
+pub fn snapshot(ns: u64, v: Version): View { View { namespace: ns, version: v, changes: Nil, entities: Ordmap::empty() } }
+pub fn txn_visible(tx: &Transaction): View { View { namespace: tx.namespace, version: tx.base, changes: tx.membership, entities: tx.entities } }
+
+pub fn contains(types: List(u64), ty: u64): Bool { match types { Nil => false, Cons(t, rest) => ty == t || contains(rest, ty) } }
+pub fn first_type(types: List(u64), wanted: List(u64)): Option(u64) {
+  match wanted { Nil => None, Cons(t, rest) => if contains(types, t) { Some(t) } else { first_type(types, rest) } }
+}
+pub fn matches(types: List(u64), cs: List(Clause)): Bool {
+  match cs { Nil => true, Cons(c, rest) => {
+    let ok := match c {
+      Required(t) | With(t) => contains(types, t)
+      Without(t) => not(contains(types, t))
+      WithAny(ts) => first_type(types, ts) != None
+      _ => true
+    }
+    ok && matches(types, rest)
+  } }
+}
+pub fn membership_of(cs: List(Clause)): List(u64 × Bool) {
+  match cs {
+    Nil => Nil
+    Cons(c, rest) => match c {
+      Required(t) | With(t) => Cons(#(t, true), membership_of(rest))
+      Without(t) => Cons(#(t, false), membership_of(rest))
+      _ => membership_of(rest)
+    }
+  }
+}
+// The archetypes of `v` a filter matches, in archetype order: the match set.
+pub fn match_set(v: &Version, f: &Filter): List(u64) ! {div, overflow} {
+  var a := arch_count(&v)
+  var out: List(u64) := Nil
+  while a > 0 { a := a - 1; match arch_at(&v, a) { Some(x) => if matches(type_list(&x.types), f.clauses) { out := Cons(a, out) }, None => {} } }
+  out
+}
+
+// Where each field of a filter comes from in one archetype.
+enum Source { Column(u64, Layout, Bool), Constant(FieldValue), Nothing }
+fn sources(r: &Registry, x: &Arch, types: List(u64), cs: List(Clause)): Result(List(Source), Text) ! {div, overflow} {
+  match cs {
+    Nil => Ok(Nil)
+    Cons(c, rest) => {
+      let s := match c {
+        Required(t) | Optional(t) => match #(type_column(&x.types, t), layout_of(&r, t)) {
+          #(Some(i), Some(l)) => Some(Column(i, l, match c { Optional(_) => true, _ => false }))
+          #(None, _) => match c { Optional(_) => Some(Constant(OptionalValue(None))), _ => None }
+          _ => None
+        }
+        With(_) => Some(Constant(WithMark))
+        Without(_) => Some(Nothing)
+        Has(t) => Some(Constant(HasMark(contains(types, t))))
+        WithAny(keys) => match first_type(types, keys) { Some(t) => Some(Constant(WithAnyMark(t))), None => None }
+      }
+      match s {
+        None => Err("query column has no matching type or descriptor")
+        Some(first) => match sources(&r, &x, types, rest) { Ok(xs) => Ok(Cons(first, xs)), Err(e) => Err(e) }
+      }
+    }
+  }
+}
+// The sources of one page: each column source with its chunk taken once.
+enum PageSource { PageColumn(Chunk, Layout, Bool), PageConstant(FieldValue), PageNothing }
+fn page_sources(p: &Page, xs: List(Source)): Result(List(PageSource), Text) {
+  match xs {
+    Nil => Ok(Nil)
+    Cons(s, rest) => match page_sources(&p, rest) {
+      Err(e) => Err(e)
+      Ok(more) => match s {
+        Column(col, l, optional) => match at(&p.cols, col) { Some(ch) => Ok(Cons(PageColumn(ch, l, optional), more)), None => Err("missing column chunk") }
+        Constant(f) => Ok(Cons(PageConstant(f), more))
+        Nothing => Ok(Cons(PageNothing, more))
+      }
+    }
+  }
+}
+// The fields of row `slot`; `bad` is set when a column lacks the row.
+fn fields_of_row(xs: &List(PageSource), slot: u64, none: &rc Vec(u64), bad: &mut Bool): List(FieldValue) ! {div, overflow} {
+  match xs {
+    Nil => Nil
+    Cons(s, rest) => match s {
+      PageColumn(ch, l, optional) => match chunk_row_sharing(&ch, &l, slot, none) {
+        Some(v) => Cons(if optional { OptionalValue(Some(v)) } else { RequiredValue(v) }, fields_of_row(&rest, slot, none, &mut bad))
+        None => { *bad := true; Nil }
+      }
+      PageConstant(f) => Cons(f, fields_of_row(&rest, slot, none, &mut bad))
+      PageNothing => fields_of_row(&rest, slot, none, &mut bad)
+    }
+  }
+}
+fn page_fields(xs: &List(PageSource), slot: u64, none: &rc Vec(u64)): Result(List(FieldValue), Text) ! {div, overflow} {
+  var bad := false
+  let fs := fields_of_row(&xs, slot, none, &mut bad)
+  if bad { Err("occupied query row has no component value") } else { Ok(fs) }
+}
+fn is_empty<V: Shared>(m: Ordmap(u64, V)): Bool { match Ordmap::tree(m) { OrdmapLeaf => true, _ => false } }
+fn fields_at(p: &Page, slot: u64, xs: List(Source)): Result(List(FieldValue), Text) ! {div, overflow} {
+  match xs {
+    Nil => Ok(Nil)
+    Cons(s, rest) => match fields_at(&p, slot, rest) {
+      Err(e) => Err(e)
+      Ok(more) => match s {
+        Column(col, l, optional) => match at(&p.cols, col) {
+          Some(ch) => match chunk_row(&ch, &l, slot) {
+            Some(v) => Ok(Cons(if optional { OptionalValue(Some(v)) } else { RequiredValue(v) }, more))
+            None => Err("occupied query row has no component value")
+          }
+          None => Err("missing column chunk")
+        }
+        Constant(f) => Ok(Cons(f, more))
+        Nothing => Ok(more)
+      }
+    }
+  }
+}
+fn record_fields(xs: List(Component), keys: List(u64), cs: List(Clause)): List(FieldValue) {
+  match cs {
+    Nil => Nil
+    Cons(c, rest) => {
+      let tail := record_fields(xs, keys, rest)
+      match c {
+        Required(t) => match component(xs, t) { Some(v) => Cons(RequiredValue(v), tail), None => tail }
+        Optional(t) => Cons(OptionalValue(component(xs, t)), tail)
+        Has(t) => Cons(HasMark(contains(keys, t)), tail)
+        With(_) => Cons(WithMark, tail)
+        WithAny(ts) => match first_type(keys, ts) { Some(t) => Cons(WithAnyMark(t), tail), None => tail }
+        Without(_) => tail
+      }
+    }
+  }
+}
+fn record_hit(ns: u64, id: u64, xs: List(Component), cs: List(Clause)): Option(Hit) {
+  let keys := shape(xs)
+  if matches(keys, cs) { Some(Hit { entity: Entity { namespace: ns, id: id }, fields: record_fields(xs, keys, cs) }) } else { None }
+}
+
+// Why an entity is not a row: it is not visible at all, or it is visible
+// with components the filter rejects.
+pub(open) enum Found { Missing, Unmatched, Matched(Hit) }
+pub fn find_hit(r: &Registry, view: &View, f: Filter, id: u64): Result(Found, Text) ! {div, overflow} {
+  match Ordmap::get(view.entities, id, cmp) {
+    Some(Some(xs)) => match record_hit(view.namespace, id, xs, f.clauses) { Some(hit) => Ok(Matched(hit)), None => Ok(Unmatched) }
+    Some(None) => Ok(Missing)
+    None => match unpacked(location(&view.version, id)) {
+      None => Ok(Missing)
+      Some(pos) => match arch_at(&view.version, pos.arch) {
+        None => Ok(Missing)
+        Some(x) => {
+          let keys := type_list(&x.types)
+          if not(matches(keys, f.clauses)) { Ok(Unmatched) } else {
+            match sources(&r, &x, keys, f.clauses) {
+              Err(e) => Err(e)
+              Ok(src) => match page_at(&x.pages, U64::shr(pos.row, 6)) {
+                None => Ok(Missing)
+                Some(p) => match fields_at(&p, U64::and(pos.row, 63), src) {
+                  Err(e) => Err(e)
+                  Ok(fs) => Ok(Matched(Hit { entity: Entity { namespace: view.namespace, id: id }, fields: fs }))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+pub fn get(r: &Registry, view: &View, f: Filter, id: u64): Result(Option(Hit), Text) ! {div, overflow} {
+  match find_hit(&r, &view, f, id) { Err(e) => Err(e), Ok(Matched(hit)) => Ok(Some(hit)), Ok(_) => Ok(None) }
+}
+
+// Changes are newest first. A moved entity appears at its last Enter, after
+// the original rows of that archetype. New archetypes keep first-appearance
+// order.
+pub(open) struct Group { types: List(u64), ids: List(u64) }
+pub(open) struct Movement { seen: Ordmap(u64, Unit), groups: List(Group) }
+fn add_group(groups: List(Group), keys: List(u64), id: Option(u64)): List(Group) {
+  match groups {
+    Nil => [Group { types: keys, ids: match id { None => Nil, Some(v) => [v] } }]
+    Cons(g, rest) => if g.types == keys {
+      Cons(Group { types: keys, ids: match id { None => g.ids, Some(v) => Cons(v, g.ids) } }, rest)
+    } else { Cons(g, add_group(rest, keys, id)) }
+  }
+}
+fn order_groups(cs: List(Move)): List(Group) ! {div} {
+  var rest := List::reverse(cs)
+  var groups: List(Group) := Nil
+  var done := false
+  while not(done) { match rest {
+    Nil => { done := true }
+    Cons(c, tail) => { match c { Enter(_, record) => { groups := add_group(groups, shape(record), None) }, _ => {} }; rest := tail }
+  } }
+  groups
+}
+pub fn movement(cs: List(Move)): Movement ! {div} {
+  var groups := order_groups(cs)
+  var seen: Ordmap(u64, Unit) := Ordmap::empty()
+  var rest := cs
+  var done := false
+  while not(done) { match rest {
+    Nil => { done := true }
+    Cons(c, tail) => {
+      let id := match c { Leave(v) | Enter(v, _) => v }
+      if Ordmap::get(seen, id, cmp) == None {
+        match c { Enter(_, record) => { groups := add_group(groups, shape(record), Some(id)) }, _ => {} }
+        seen := Ordmap::insert(seen, id, (), cmp)
+      }
+      rest := tail
+    }
+  } }
+  Movement { seen: seen, groups: groups }
+}
+pub fn take_group(groups: List(Group), keys: List(u64)): List(u64) × List(Group) {
+  match groups {
+    Nil => #(Nil, Nil)
+    Cons(g, rest) => if g.types == keys { #(g.ids, rest) } else {
+      let next := take_group(rest, keys)
+      #(next.fst, Cons(g, next.snd))
+    }
+  }
+}
+fn add_enters(view: &View, ids: List(u64), cs: List(Clause), acc: List(Hit)): List(Hit) {
+  match ids {
+    Nil => acc
+    Cons(id, rest) => {
+      let next := match Ordmap::get(view.entities, id, cmp) {
+        Some(Some(xs)) => match record_hit(view.namespace, id, xs, cs) { Some(hit) => Cons(hit, acc), None => acc }
+        _ => acc
+      }
+      add_enters(&view, rest, cs, next)
+    }
+  }
+}
+
+// Every row of `f` the view sees, archetype by archetype, chunk by chunk.
+pub fn hits_in(r: &Registry, view: &View, f: Filter): Result(List(Hit), Text) ! {div, overflow} {
+  var ids := match_set(&view.version, &f)
+  let moves := movement(view.changes)
+  let none: &rc Vec(u64) := &rc Vec::new()
+  var groups := moves.groups
+  // A read of a version with no log takes no map lookup per row.
+  let plain := is_empty(moves.seen) && is_empty(view.entities)
+  var out: List(Hit) := Nil
+  var error: Option(Text) := None
+  var done := false
+  while not(done) && error == None { match ids {
+    Nil => { done := true }
+    Cons(ai, rest) => {
+      match arch_at(&view.version, ai) {
+        None => {}
+        Some(x) => {
+          let keys := type_list(&x.types)
+          match sources(&r, &x, keys, f.clauses) {
+            Err(e) => { error := Some(e) }
+            Ok(src) => {
+              var pi: u64 := 0
+              while pi < page_count(&x.pages) && error == None {
+                match page_at(&x.pages, pi) {
+                  None => {}
+                  Some(p) => match #(ids_of(&p), page_sources(&p, src)) {
+                    #(_, Err(e)) => { error := Some(e) }
+                    #(None, _) => {}
+                    #(Some(idc), Ok(ps)) => {
+                      var slot: u64 := 0
+                      while slot < 64 && error == None {
+                        if has(idc.present, slot) {
+                          let id := word_at(&idc.words, slot * 2 + 1)
+                          if plain || Ordmap::get(moves.seen, id, cmp) == None {
+                            match if plain { None } else { Ordmap::get(view.entities, id, cmp) } {
+                              Some(Some(xs)) => match record_hit(view.namespace, id, xs, f.clauses) { Some(v) => { out := Cons(v, out) }, None => {} }
+                              Some(None) => {}
+                              None => match page_fields(&ps, slot, none) {
+                                Err(e) => { error := Some(e) }
+                                Ok(fs) => { out := Cons(Hit { entity: Entity { namespace: view.namespace, id: id }, fields: fs }, out) }
+                              }
+                            }
+                          }
+                        }
+                        slot := slot + 1
+                      }
+                    }
+                  }
+                }
+                pi := pi + 1
+              }
+            }
+          }
+          let group := take_group(groups, keys)
+          groups := group.snd
+          out := add_enters(&view, group.fst, f.clauses, out)
+        }
+      }
+      ids := rest
+    }
+  } }
+  var more := true
+  while more { match groups {
+    Nil => { more := false }
+    Cons(g, rest) => { if matches(g.types, f.clauses) { out := add_enters(&view, g.ids, f.clauses, out) }; groups := rest }
+  } }
+  match error { Some(e) => Err(e), None => Ok(List::reverse(out)) }
+}
+
+pub fn note_query(tx: &mut Transaction, f: &Filter): Unit {
+  let q := membership_of(f.clauses)
+  if not(List::any((old: List(u64 × Bool)) => old == q, tx.reads.queries)) { tx.reads.queries := Cons(q, tx.reads.queries) }
+}
+pub fn txn_query(r: &Registry, tx: &mut Transaction, f: Filter): Result(List(Hit), Text) ! {div, overflow} {
+  let view := txn_visible(&tx)
+  note_query(&mut tx, &f)
+  hits_in(&r, &view, f)
+}
+// The transaction in its own namespace, the current version of every other
+// active namespace: each is just a query of another version.
+pub fn txn_query_across(w: &World, tx: &mut Transaction, f: Filter): Result(List(Hit), Text) ! {div, overflow} {
+  var ns := pool_size(&w)
+  var hits: List(Hit) := Nil
+  var error: Option(Text) := None
+  note_query(&mut tx, &f)
+  while ns > 0 && error == None {
+    ns := ns - 1
+    match #(meta(&w, ns), version_of(&w, ns)) {
+      #(Some(m), Some(v)) => if m.active {
+        let view := if ns == tx.namespace { txn_visible(&tx) } else { snapshot(ns, v) }
+        match hits_in(&w.catalog, &view, f) { Err(e) => { error := Some(e) }, Ok(xs) => { hits := List::append(xs, hits) } }
+      }
+      _ => { error := Some("unknown namespace") }
+    }
+  }
+  match error { None => Ok(hits), Some(e) => Err(e) }
+}
+pub fn txn_find(r: &Registry, tx: &mut Transaction, f: Filter, id: u64): Result(Found, Text) ! {div, overflow} {
+  let view := txn_visible(&tx)
+  note_query(&mut tx, &f)
+  find_hit(&r, &view, f, id)
+}
+pub fn txn_find_across(w: &World, tx: &mut Transaction, f: Filter, entity: Entity): Result(Found, Text) ! {div, overflow} {
+  if entity.namespace == tx.namespace { txn_find(&w.catalog, &mut tx, f, entity.id) } else {
+    match #(meta(&w, entity.namespace), version_of(&w, entity.namespace)) {
+      #(Some(m), Some(v)) => if not(m.active) { Err("entity namespace is idle") } else { note_query(&mut tx, &f); find_hit(&w.catalog, &snapshot(entity.namespace, v), f, entity.id) }
+      _ => Err("unknown entity namespace")
+    }
+  }
+}

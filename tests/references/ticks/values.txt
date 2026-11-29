@@ -1,0 +1,110 @@
+@0.dump 94
+namespace main::main slot=0 tick=0 primary active
+  values::box id=0
+    values::box v1 {n=0}
+
+@1.dump 94
+namespace main::main slot=0 tick=1 primary active
+  values::box id=0
+    values::box v2 {n=1}
+
+@1.diagnostics 0
+
+@2.dump 281
+namespace main::main slot=0 tick=2 primary active
+  values::box id=0
+    values::box v3 {n=2}
+    values::rich v1 {weight=0.5, mood=Angry(level=2), friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil), name="box", best=None}
+
+@2.diagnostics 0
+
+@3.dump 549
+namespace main::main slot=0 tick=3 primary active
+  values::box id=0
+    values::box v4 {n=3}
+    values::rich v2 {weight=2, mood=Calm, friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)), name="box+", best=Some(2)}
+  world_state Tally v2 {total=2, names=Cons("box+" Nil), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapLeaf 1) size=1)}
+
+@3.diagnostics 0
+
+@4.dump 807
+namespace main::main slot=0 tick=4 primary active
+  values::box id=0
+    values::box v5 {n=4}
+    values::rich v3 {weight=5, mood=Angry(level=5), friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))), name="box++", best=Some(3)}
+  world_state Tally v3 {total=7, names=Cons("box++" Cons("box+" Nil)), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapNode(OrdmapLeaf "box++" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))) OrdmapLeaf 1) 2) size=2)}
+
+@4.diagnostics 0
+
+@5.dump 549
+namespace main::main slot=0 tick=3 primary active
+  values::box id=0
+    values::box v4 {n=3}
+    values::rich v2 {weight=2, mood=Calm, friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)), name="box+", best=Some(2)}
+  world_state Tally v2 {total=2, names=Cons("box+" Nil), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapLeaf 1) size=1)}
+
+@5.diagnostics 0
+
+@6.dump 807
+namespace main::main slot=0 tick=4 primary active
+  values::box id=0
+    values::box v5 {n=4}
+    values::rich v3 {weight=5, mood=Angry(level=5), friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))), name="box++", best=Some(3)}
+  world_state Tally v3 {total=7, names=Cons("box++" Cons("box+" Nil)), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapNode(OrdmapLeaf "box++" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))) OrdmapLeaf 1) 2) size=2)}
+
+@6.diagnostics 0
+
+@7.dump 549
+namespace main::main slot=0 tick=3 primary active
+  values::box id=0
+    values::box v4 {n=3}
+    values::rich v2 {weight=2, mood=Calm, friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)), name="box+", best=Some(2)}
+  world_state Tally v2 {total=2, names=Cons("box+" Nil), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapLeaf 1) size=1)}
+
+@7.diagnostics 0
+
+@8.dump 807
+namespace main::main slot=0 tick=4 primary active
+  values::box id=0
+    values::box v5 {n=4}
+    values::rich v3 {weight=5, mood=Angry(level=5), friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))), name="box++", best=Some(3)}
+  world_state Tally v3 {total=7, names=Cons("box++" Cons("box+" Nil)), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapNode(OrdmapLeaf "box++" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))) OrdmapLeaf 1) 2) size=2)}
+
+@8.diagnostics 0
+
+@9.dump 549
+namespace main::main slot=0 tick=3 primary active
+  values::box id=0
+    values::box v4 {n=3}
+    values::rich v2 {weight=2, mood=Calm, friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)), name="box+", best=Some(2)}
+  world_state Tally v2 {total=2, names=Cons("box+" Nil), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapLeaf 1) size=1)}
+
+@9.diagnostics 0
+
+@10.dump 807
+namespace main::main slot=0 tick=4 primary active
+  values::box id=0
+    values::box v5 {n=4}
+    values::rich v3 {weight=5, mood=Angry(level=5), friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))), name="box++", best=Some(3)}
+  world_state Tally v3 {total=7, names=Cons("box++" Cons("box+" Nil)), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapNode(OrdmapLeaf "box++" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))) OrdmapLeaf 1) 2) size=2)}
+
+@10.diagnostics 0
+
+@11.dump 549
+namespace main::main slot=0 tick=3 primary active
+  values::box id=0
+    values::box v4 {n=3}
+    values::rich v2 {weight=2, mood=Calm, friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)), name="box+", best=Some(2)}
+  world_state Tally v2 {total=2, names=Cons("box+" Nil), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapLeaf 1) size=1)}
+
+@11.diagnostics 0
+
+@12.dump 807
+namespace main::main slot=0 tick=4 primary active
+  values::box id=0
+    values::box v5 {n=4}
+    values::rich v3 {weight=5, mood=Angry(level=5), friend=Mk(id=0 world="main" namespace=Mk(slot=0)), seen=Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))), name="box++", best=Some(3)}
+  world_state Tally v3 {total=7, names=Cons("box++" Cons("box+" Nil)), by_name=Mk(tree=OrdmapNode(OrdmapLeaf "box+" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil)) OrdmapNode(OrdmapLeaf "box++" Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Cons(Mk(id=0 world="main" namespace=Mk(slot=0)) Nil))) OrdmapLeaf 1) 2) size=2)}
+
+@12.diagnostics 0
+

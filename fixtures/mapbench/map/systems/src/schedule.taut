@@ -1,0 +1,9 @@
+// One phase, Go: touch.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("map.systems::primary::Go")],
+    systems: [SystemPlacement { phase: phase("map.systems::primary::Go"), body: system("map.systems::touch") }],
+  }
+}

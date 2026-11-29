@@ -1,0 +1,10 @@
+// Right end, flammable, not burning yet.
+
+$variant: entity
+id: wood::beam-end
+$world.update: keep_dirty
+
+components {
+  @ "fire::flammable"
+  $variant: Dry
+}

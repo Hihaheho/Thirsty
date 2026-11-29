@@ -1,0 +1,13 @@
+// Fixture for cases/paused.taut: a world that starts paused, runs only its
+// `while_paused` system and trigger while paused, and is resumed and paused
+// again by content; entities that name their world; a namespace declared
+// active from the start.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: sleeper.systems::primary::Tick
+
+@ content
+mods = ["sleeper"]

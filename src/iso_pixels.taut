@@ -1,0 +1,68 @@
+// The offscreen pixel test of the pipeline plugin `iso`
+// (docs/users-guide/rendering.md 「iso」): two boxes drawn on a headless device
+// through the engine's offscreen path (src/window.taut), and four pixels read
+// back: the background, the three lights of a box's faces, and that the
+// nearer box stays in front of a further one drawn after it (the depth
+// buffer). Where no GPU adapter exists it says so and exits with 77
+// (skipped), not 1.
+//   tauto build --yes --release --backend rust src/iso_pixels.taut   (from thirsty/; then run it)
+// It needs a GPU (outside a sandbox).
+import std::base
+import std::list
+import std::text_ops
+import std::builtin::host { exit, stderr, stdout }
+import iso::scene { Box, Eye, Scene }
+import iso::iso { iso_plugin }
+import "window.taut" { render_offscreen }
+import wgpu::render { Device }
+
+// 64 × 64 pixels showing 400 units of height: 0.16 pixels per unit. The
+// first box is the cube of side 100 around the eye's ground point, colour
+// (200, 100, 50). The second, (50, 100, 200), is further away (north-east),
+// taller, and later in the list: the line of sight through the middle of the
+// first one's top goes on into it.
+fn scene(): Scene {
+  Scene {
+    eye: Eye { x: 0, y: 0, zoom: 400 }, width: 64, height: 64, clear: 538974463,
+    boxes: [Box { x: -50, y: -50, z: 0, w: 100, d: 100, h: 100, rgba: 3362009855 }, Box { x: 50, y: 50, z: 0, w: 100, d: 100, h: 250, rgba: 845465855 }],
+  }
+}
+
+fn byte(px: &Vec(u8), i: u64): i64 { match Vec::get(&px, i) { Some(b) => I64::of_u64(U64::of_u8(b)), None => -1000 } }
+fn close_to(a: i64, b: i64): Bool ! {overflow} { a - b <= 2 && b - a <= 2 }
+
+// Whether the pixel (`x`, `y`), top row first, is (`r`, `g`, `b`) within 2.
+fn is(px: &Vec(u8), x: u64, y: u64, r: i64, g: i64, b: i64): Bool ! {overflow} {
+  let i := (y * 64 + x) * 4
+  close_to(byte(&px, i), r) && close_to(byte(&px, i + 1), g) && close_to(byte(&px, i + 2), b)
+}
+
+fn wrong(px: &Vec(u8)): List(Text) ! {overflow} {
+  let checks := [
+    #(Vec::len(&px) == 16384, "the image is not 64 × 64 RGBA"),
+    #(is(&px, 2, 2, 32, 32, 24), "the corner is not the background"),
+    #(is(&px, 32, 19, 200, 100, 50), "the middle of the near box's top is not its colour: the further box drawn later covers it (no depth test?)"),
+    #(is(&px, 26, 29, 160, 80, 40), "the face toward -x is not at 0.8 of the colour"),
+    #(is(&px, 38, 29, 124, 62, 31), "the face toward -y is not at 0.62 of the colour"),
+    #(is(&px, 26, 9, 40, 80, 160), "the further box does not show above the near one")
+  ]
+  failed(checks)
+}
+fn failed(cs: List(Bool × Text)): List(Text) {
+  match cs { Nil => Nil, Cons(c, rest) => if c.fst { failed(rest) } else { Cons(c.snd, failed(rest)) } }
+}
+
+perform main(() => match Device::headless() {
+  Err(e) => { perform stderr(concat("skipped: no GPU adapter: ", concat(e, "\n"))); perform exit(77) }
+  Ok(device) => {
+    var d := device
+    let f := scene()
+    match render_offscreen(iso_plugin(), &mut d, &f, 64, 64) {
+      Err(e) => { perform stderr(concat("render failed: ", concat(e, "\n"))); perform exit(1) }
+      Ok(px) => match wrong(&px) {
+        Nil => perform stdout("iso: 5 pixels match\n")
+        bad => { perform stderr(concat(Text::join("\n", bad), "\n")); perform exit(1) }
+      }
+    }
+  }
+})

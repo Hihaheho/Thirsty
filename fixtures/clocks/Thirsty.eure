@@ -1,0 +1,13 @@
+// Fixture for cases/placing.taut: world clocks (concurrency.md 「今の実装」).
+// `clocks::ahead` runs free, three steps after each tick of main;
+// `clocks::behind` follows main.
+
+@ simulation
+tick-duration-ms = 50
+free-steps-per-tick = 3
+
+@ defaults.schedule
+phase: clocks.systems::primary::Go
+
+@ content
+mods = ["clocks"]

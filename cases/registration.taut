@@ -1,0 +1,83 @@
+import std::text_ops
+import "../src/registration.taut" { LocatedRegistration, Registered, default_namespace_id, main_of, register_worlds }
+import api::worlds { NamespaceDeclaration, WorldDeclaration, WorldRegistration }
+import std::base
+import std::list
+
+fn world(package: Text, id: Text): LocatedRegistration {
+  LocatedRegistration { package: package, registration: RegisteredWorld(WorldDeclaration { id: id, saved: true, free: false, paused: false }) }
+}
+
+fn ns(package: Text, world: Text, id: Text, primary: Bool): LocatedRegistration {
+  LocatedRegistration { package: package, registration: RegisteredNamespace(NamespaceDeclaration { world: world, id: id, primary: primary, active: false }) }
+}
+
+fn all_in(reason: Text, parts: List(Text)): Bool ! {div, overflow} {
+  match parts {
+    Nil => true
+    Cons(p, rest) => Text::contains(reason, p) && all_in(reason, rest)
+  }
+}
+
+// The registration is rejected with a diagnostic that contains every part.
+fn rejected_with(items: List(LocatedRegistration), parts: List(Text)): Bool ! {div, overflow} {
+  match register_worlds(items) {
+    Ok(_) => false
+    Err(reason) => all_in(reason, parts)
+  }
+}
+
+fn registration_test_1(): Unit ! {test(() -> Unit ! {})} {
+perform test("registration.taut::a game that declares nothing gets main with one primary namespace", () => {
+  match register_worlds(Nil) {
+    Err(e) => expect(false, e)
+    Ok(r) => {
+      let main := main_of(&r)
+      expect(main.id == "main", "the default world is main")
+      expect(Nat::eq(List::length(main.names), Succ(Zero)) && Nat::eq(main.primary, Zero), "one namespace, primary")
+      expect(List::any((n: &Text) => n == default_namespace_id(), &main.names), "named main::main")
+    }
+  }
+})
+}
+
+fn registration_test_2(): Unit ! {test(() -> Unit ! {})} {
+perform test("registration.taut::namespaces added to main follow registration order and their primary mark", () => {
+  match register_worlds([ns("world.systems", "main", "world::floor", true), ns("world.systems", "main", "world::spare", false)]) {
+    Err(e) => expect(false, e)
+    Ok(r) => {
+      let main := main_of(&r)
+      expect(Nat::eq(List::length(main.names), Succ(Succ(Zero))) && Nat::eq(main.primary, Zero), "floor is slot 0 and primary")
+    }
+  }
+})
+}
+
+fn registration_test_3(): Unit ! {test(() -> Unit ! {})} {
+perform test("registration.taut::registration rejects inconsistent worlds and namespaces, naming the declaration", () => {
+  expect(rejected_with([world("maps.worlds", "maps::mini"), world("maps.other", "maps::mini"), ns("maps.worlds", "maps::mini", "maps::a", true)],
+    ["duplicate world", "maps::mini", "maps.other"]), "duplicate world")
+  expect(rejected_with([ns("world.systems", "main", "world::floor", true), ns("world.extra", "main", "world::floor", false)],
+    ["duplicate namespace", "world::floor", "world.extra"]), "duplicate namespace")
+  expect(rejected_with([ns("world.systems", "maps::gone", "world::floor", true)],
+    ["world::floor", "unknown world", "maps::gone"]), "namespace of an unknown world")
+  expect(rejected_with([world("maps.worlds", "maps::mini")],
+    ["maps::mini", "no namespace"]), "world without a namespace")
+  expect(rejected_with([world("maps.worlds", "maps::mini"), ns("maps.worlds", "maps::mini", "maps::a", false)],
+    ["maps::mini", "no primary"]), "world without a primary")
+  expect(rejected_with([ns("world.systems", "main", "world::a", true), ns("world.systems", "main", "world::b", true)],
+    ["more than one primary", "world::a", "world::b"]), "two primaries")
+  expect(rejected_with([world("maps.worlds", "maps::mini"), ns("maps.worlds", "maps::mini", "maps::a", false), ns("mods.worlds", "maps::mini", "mods::b", true)],
+    ["mods::b", "maps.worlds", "decides"]), "primary chosen by another tote")
+  expect(rejected_with([ns("fire.systems", "main", "world::floor", true)],
+    ["world::floor", "fire.systems", "fire::<name>"]), "ID not qualified by the declaring feature")
+  expect(rejected_with([world("maps.worlds", "main")], ["world main", "maps.worlds"]), "main declared again")
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn registration_tests(): Unit ! {test(() -> Unit ! {})} {
+  registration_test_1()
+  registration_test_2()
+  registration_test_3()
+}

@@ -1,0 +1,278 @@
+@0.dump 395
+namespace main::main slot=0 tick=0 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v1 {n=1}
+  lookup::b id=1
+    lookup::spot v1 {x=2}
+    lookup::name v1 {n=2}
+  lookup::d id=3
+    lookup::spot v1 {x=1}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v1 {n=3}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v1 {n=0}
+
+@1.dump 720
+namespace main::main slot=0 tick=1 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v2 {n=11}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v2 {n=12}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v2 {n=13}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v2 {n=1}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v1 {rows=10304}
+  world_state Walk v1 {rows=10304}
+  world_state Empty v1 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@1.diagnostics 0
+
+@2.dump 722
+namespace main::main slot=0 tick=2 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v3 {n=21}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v3 {n=22}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v3 {n=23}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v3 {n=2}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v2 {rows=111213}
+  world_state Walk v2 {rows=111213}
+  world_state Empty v2 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@2.diagnostics 0
+
+@3.dump 722
+namespace main::main slot=0 tick=3 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v4 {n=31}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v4 {n=32}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v4 {n=33}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v4 {n=3}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v3 {rows=212223}
+  world_state Walk v3 {rows=212223}
+  world_state Empty v3 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@3.diagnostics 0
+
+@4.dump 722
+namespace main::main slot=0 tick=4 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v5 {n=41}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v5 {n=42}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v5 {n=43}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v5 {n=4}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v4 {rows=313233}
+  world_state Walk v4 {rows=313233}
+  world_state Empty v4 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@4.diagnostics 0
+
+@5.dump 722
+namespace main::main slot=0 tick=5 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v6 {n=51}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v6 {n=52}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v6 {n=53}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v6 {n=5}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v5 {rows=414243}
+  world_state Walk v5 {rows=414243}
+  world_state Empty v5 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@5.diagnostics 0
+
+@6.dump 722
+namespace main::main slot=0 tick=6 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v7 {n=61}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v7 {n=62}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v7 {n=63}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v7 {n=6}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v6 {rows=515253}
+  world_state Walk v6 {rows=515253}
+  world_state Empty v6 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@6.diagnostics 0
+
+@7.dump 722
+namespace main::main slot=0 tick=7 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v8 {n=71}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v8 {n=72}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v8 {n=73}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v8 {n=7}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v7 {rows=616263}
+  world_state Walk v7 {rows=616263}
+  world_state Empty v7 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@7.diagnostics 0
+
+@8.dump 722
+namespace main::main slot=0 tick=8 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v9 {n=81}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v9 {n=82}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v9 {n=83}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v9 {n=8}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v8 {rows=717273}
+  world_state Walk v8 {rows=717273}
+  world_state Empty v8 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@8.diagnostics 0
+
+@9.dump 726
+namespace main::main slot=0 tick=9 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v10 {n=91}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v10 {n=92}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v10 {n=93}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v10 {n=9}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v9 {rows=818283}
+  world_state Walk v9 {rows=818283}
+  world_state Empty v9 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@9.diagnostics 0
+
+@10.dump 734
+namespace main::main slot=0 tick=10 primary active
+  lookup::a id=0
+    lookup::spot v1 {x=1}
+    lookup::name v11 {n=101}
+  lookup::b id=1
+    lookup::spot v2 {x=1}
+    lookup::name v11 {n=102}
+  lookup::d id=3
+    lookup::spot v2 {x=3}
+    lookup::name v1 {n=4}
+  lookup::c id=2
+    lookup::spot v1 {x=1}
+    lookup::name v11 {n=103}
+    lookup::lit v1 {}
+  lookup::seed id=4
+    lookup::clock v11 {n=10}
+  world_state Spots v3 {at=Mk(tree=OrdmapNode(OrdmapLeaf 1 Cons(1 Cons(2 Cons(0 Nil))) OrdmapNode(OrdmapLeaf 3 Cons(3 Nil) OrdmapLeaf 1) 2) size=2)}
+  world_state Found v10 {rows=919293}
+  world_state Walk v10 {rows=919293}
+  world_state Empty v10 {count=0}
+  world_state Staged v1 {rows=103}
+  world_state Own v1 {rows=10203}
+
+@10.diagnostics 0
+

@@ -1,0 +1,52 @@
+import nir::model { NTy, NWidth }
+import "../src/isa.taut" { image, emit, Body, Slot, Opcode }
+import "../src/interpreter.taut" { Halt, execute }
+import "../src/pages.taut" { heap, allocate, constant_text }
+import "../src/memory.taut" { read_word }
+perform test("typed wordcode returns 42", () => {
+  let ok := handle {
+    var img := image()
+    let a := emit(&mut img, BlockEntry, 0, 0, 0)
+    let b := emit(&mut img, Literal, 0, 20, 0)
+    let c := emit(&mut img, Literal, 1, 22, 0)
+    let d := emit(&mut img, AddI64, 2, 0, 1)
+    let e := emit(&mut img, ReturnRow, 2, 1, 0)
+    Vec::push(&mut img.bodies, Body { entry: 0, slots: 3, params: Nil, result: Slot { offset: 2, width: 1, ty: NInt(NW64) }, sites: Nil })
+    var h := heap(false)
+    let dst := allocate(&mut h, 1)
+    let run := execute(&mut h, &img, 0, Nil, 0, dst, 8)
+    match run.halt { Value(p) => read_word(&h.mem, p) == Some(42) && run.ops == 5, _ => false }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "actual wordcode dispatch")
+})
+
+perform test("a run writes only the text literals it reaches, each once", () => {
+  let ok := handle {
+    var img := image()
+    Vec::push(&mut img.literals, "never reached")
+    Vec::push(&mut img.literals, "reached")
+    let a := emit(&mut img, BlockEntry, 0, 0, 0)
+    let b := emit(&mut img, TextLit, 0, 1, 0)
+    let c := emit(&mut img, TextLit, 1, 1, 0)
+    let d := emit(&mut img, WordEq, 2, 0, 1)
+    let e := emit(&mut img, ReturnRow, 0, 3, 0)
+    Vec::push(&mut img.bodies, Body { entry: 0, slots: 3, params: Nil, result: Slot { offset: 0, width: 3, ty: NInt(NW64) }, sites: Nil })
+    var h := heap(false)
+    let dst := allocate(&mut h, 3)
+    let run := execute(&mut h, &img, 0, Nil, 0, dst, 8)
+    let after := h.constant_cursor
+    let again := execute(&mut h, &img, 0, Nil, 0, dst, 8)
+    match #(run.halt, again.halt) {
+      #(Value(p), Value(q)) => {
+        let text := read_word(&h.mem, p)
+        let same := read_word(&h.mem, p + 2) == Some(1) && read_word(&h.mem, q) == text
+        // The second run and asking for the constant find the text of the first run; the other literal is new.
+        let found := Some(constant_text(&mut h, "reached")) == text && h.constant_cursor == after
+        let other := constant_text(&mut h, "never reached")
+        same && found && after != 0 && h.constant_cursor != after && Some(other) != text
+      }
+      _ => false
+    }
+  } with { overflow() => false, divzero() => false }
+  expect(ok, "one constant for the literal that ran")
+})

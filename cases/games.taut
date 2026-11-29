@@ -1,0 +1,52 @@
+// The games cases/ticks.taut steps, tick by tick, against their reference
+// files (tests/references/ticks/, cases/references.taut).
+import std::text_ops { Text }
+import std::base { List }
+
+// `mods`: the MODs in place of those of the project's `Thirsty.eure`, when given.
+pub(open) struct Game { name: Text, root: Text, mods: List(Text), ticks: i64 }
+
+// cells without board, sand and field, plus the fixed scene of cells/scene
+// (the MODs of cases/cellsfire.taut).
+fn scene_mods(): List(Text) { ["world", "stone", "water", "wood", "health", "fire", "scene"] }
+
+// What is compared: boids and cells as src/verify.taut runs them (headless,
+// their own MODs), cells with its fixed scene, the fixtures that stay in
+// main's primary namespace, and those with other worlds and namespaces.
+// `ghosts` is rejected at install; `potions` stops at its sixth tick;
+// `reloading` waits. `clocks` has a free-running world and one that follows
+// main; `follow` has `PhaseDone` triggers, `query_in_world`, `sync_world` and
+// the input queue; `lanes` branches a namespace and makes it active;
+// `placing` places systems by world; `sleeper` has a paused world,
+// `while_paused` content and a world synced from another; `spawning` has a
+// `PhaseDone` trigger that spawns in its own world; `starts` and `trio` have
+// a world that starts empty; `saving` and `values` save and load from
+// content (the save file is written and read at the path the fixture names).
+pub fn games(): List(Game) {
+  [
+    Game { name: "boids", root: "boids", mods: Nil, ticks: 10 },
+    Game { name: "cells", root: "cells", mods: Nil, ticks: 10 },
+    Game { name: "cells-scene", root: "cells", mods: scene_mods(), ticks: 10 },
+    Game { name: "before", root: "fixtures/before", mods: Nil, ticks: 10 },
+    Game { name: "dice", root: "fixtures/dice", mods: Nil, ticks: 10 },
+    Game { name: "events", root: "fixtures/events", mods: Nil, ticks: 10 },
+    Game { name: "ghosts", root: "fixtures/ghosts", mods: Nil, ticks: 10 },
+    Game { name: "lookup", root: "fixtures/lookup", mods: Nil, ticks: 10 },
+    Game { name: "mapbench", root: "fixtures/mapbench", mods: Nil, ticks: 10 },
+    Game { name: "potions", root: "fixtures/potions", mods: Nil, ticks: 10 },
+    Game { name: "reloading", root: "fixtures/reloading", mods: Nil, ticks: 20 },
+    Game { name: "clocks", root: "fixtures/clocks", mods: Nil, ticks: 12 },
+    Game { name: "follow", root: "fixtures/follow", mods: Nil, ticks: 12 },
+    Game { name: "lanes", root: "fixtures/lanes", mods: Nil, ticks: 12 },
+    Game { name: "placing", root: "fixtures/placing", mods: Nil, ticks: 12 },
+    Game { name: "sleeper", root: "fixtures/sleeper", mods: Nil, ticks: 12 },
+    Game { name: "spawning", root: "fixtures/spawning", mods: Nil, ticks: 12 },
+    Game { name: "starts", root: "fixtures/starts", mods: Nil, ticks: 12 },
+    Game { name: "trio", root: "fixtures/trio", mods: Nil, ticks: 12 },
+    Game { name: "saving", root: "fixtures/saving", mods: Nil, ticks: 12 },
+    Game { name: "values", root: "fixtures/values", mods: Nil, ticks: 12 },
+  ]
+}
+
+// The reference file of game `name`: what every tick gave, kept under Git.
+pub fn reference_path(name: Text): Text { Text::join("", ["tests/references/ticks/", name, ".txt"]) }

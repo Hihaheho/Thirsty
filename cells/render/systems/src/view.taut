@@ -1,0 +1,19 @@
+// The render world (worlds.md 「描画はコンテンツ」, docs/users-guide/rendering.md).
+// It holds nothing of the game: a game's own view MOD places a `PhaseDone`
+// trigger in the `Frames` namespace, reads main with `query_in_world`, turns
+// what it reads into rects and calls `present` with them.
+import macros::world { world, namespace }
+import api::world { present_frame }
+import api::worlds { NamespaceDeclaration, WorldDeclaration, world_registration, namespace_registration }
+import "frame.taut" { Camera, Frame, Rect, build_frame }
+
+@world!("render::view") => fn View::world
+pub struct View {}
+
+@namespace!(#(View::world, "render::frames", primary)) => fn Frames::namespace
+pub struct Frames {}
+
+// Builds the frame (src/frame.taut) and hands it to the host.
+pub fn present(camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect)): Unit ! {present_frame(Frame)} {
+  perform present_frame(<T: Frame>, build_frame(camera, width, height, clear, rects))
+}

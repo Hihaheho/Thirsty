@@ -1,0 +1,72 @@
+// Main declares the marker entity, so every system here (all gated on it)
+// runs only where a sync has brought it. `tally` and `nap` are unplaced and
+// run in every active namespace; `bump` runs in trio::two only; `wake` runs
+// in trio::one and, at its first run, makes trio::two and trio::three active.
+import macros::system { system }
+import macros::world { world, namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Placement, named, query, wait, world_state_get, world_state_set, set_namespace_active }
+import api::worlds { NamespaceDeclaration, WorldDeclaration }
+
+@world!("trio::ahead") => fn Ahead::world
+pub struct Ahead {}
+
+@namespace!(#(Ahead::world, "trio::one", primary)) => fn One::namespace
+pub struct One {}
+
+@namespace!(#(Ahead::world, "trio::two")) => fn Two::namespace
+pub struct Two {}
+
+@namespace!(#(Ahead::world, "trio::three")) => fn Three::namespace
+pub struct Three {}
+
+pub(open) struct Ticks { count: i64 }
+pub(open) struct Naps { started: i64, woke: i64 }
+pub(open) struct Woken { done: i64 }
+
+@system!("tally") => fn tally::system
+pub fn tally(): Unit ! {^query(Marks), world_state_get(Ticks), world_state_set(Ticks), overflow} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: t.count + 1 })
+}
+
+// Only in trio::two: makes its Ticks diverge from the other namespaces.
+@system!(#("bump", Placement { namespaces: [named(Two::namespace())] })) => fn bump::system
+pub fn bump(): Unit ! {^query(Marks), world_state_get(Ticks), world_state_set(Ticks), overflow} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: t.count + 100 })
+}
+
+// Keeps the Ticks it saw across `wait(3)`.
+@system!("nap") => fn nap::system
+pub fn nap(): Unit ! {^query(Marks), world_state_get(Ticks), world_state_set(Naps), wait} {
+  let before := perform world_state_get(Ticks { count: 0 })
+  perform wait(3)
+  let after := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Naps { started: before.count, woke: after.count })
+}
+
+@system!(#("wake", Placement { namespaces: [named(One::namespace())] })) => fn wake::system
+pub fn wake(): Unit ! {^query(Marks), world_state_get(Woken), world_state_set(Woken), set_namespace_active} {
+  let w := perform world_state_get(Woken { done: 0 })
+  if w.done == 0 {
+    perform set_namespace_active(named(Two::namespace()), true)
+    perform set_namespace_active(named(Three::namespace()), true)
+    perform world_state_set(Woken { done: 1 })
+  }
+}
+
+@component!("trio::mark") => instance Component
+pub(open) struct Mark { n: i64 }
+
+@entity!("trio::marker") => fn marker::registration
+pub fn marker(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: [init(Mark { n: 0 })] },
+    update: KeepDirty,
+  }
+}
+
+pub(open) struct Marks { entity: Entity, mark: &Mark }

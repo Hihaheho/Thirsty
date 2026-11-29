@@ -1,0 +1,186 @@
+// One tick of the four authored boids: sense, then steer, then move.
+// Values are hundredths of a unit (flock::components).
+// Each system reads the rows it queries and writes back through update.
+
+import api::world {
+  Entity,
+  Rows,
+  WorldNamespace,
+  System,
+  component_already_exists,
+  component_not_found,
+  entity_not_found,
+  query,
+  update,
+}
+import flock::components { Neighborhood, Position, Velocity }
+import "move.taut" { MoveBoids, move, move_boid }
+import "sense.taut" { Boids, sense, sense_boid }
+import "steer.taut" { Flocks, steer, steer_boid }
+
+pub struct Bird {
+  id: i64,
+  position: Position,
+  velocity: Velocity,
+  neighborhood: Neighborhood,
+}
+
+fn quiet(): Neighborhood {
+  Neighborhood {
+    count: 0,
+    sum_x: 0,
+    sum_y: 0,
+    sum_vx: 0,
+    sum_vy: 0,
+    apart_x: 0,
+    apart_y: 0,
+  }
+}
+
+fn bird(id: i64, x: i64, y: i64, vx: i64, vy: i64): Bird {
+  Bird {
+    id: id,
+    position: Position { x: x, y: y },
+    velocity: Velocity { x: vx, y: vy },
+    neighborhood: quiet(),
+  }
+}
+
+fn entity(id: i64): Entity { Entity { id: id, world: "main", namespace: WorldNamespace { slot: 0 } } }
+
+fn put_neighborhood(birds: List(Bird), id: i64, next: Neighborhood): List(Bird) {
+  fold(birds, Nil, (acc, b) => {
+    if b.id == id {
+      Cons(Bird {
+        id: b.id,
+        position: b.position,
+        velocity: b.velocity,
+        neighborhood: next,
+      }, acc)
+    } else {
+      Cons(b, acc)
+    }
+  })
+}
+
+fn put_velocity(birds: List(Bird), id: i64, next: Velocity): List(Bird) {
+  fold(birds, Nil, (acc, b) => {
+    if b.id == id {
+      Cons(Bird {
+        id: b.id,
+        position: b.position,
+        velocity: next,
+        neighborhood: b.neighborhood,
+      }, acc)
+    } else {
+      Cons(b, acc)
+    }
+  })
+}
+
+fn put_position(birds: List(Bird), id: i64, next: Position): List(Bird) {
+  fold(birds, Nil, (acc, b) => {
+    if b.id == id {
+      Cons(Bird {
+        id: b.id,
+        position: next,
+        velocity: b.velocity,
+        neighborhood: b.neighborhood,
+      }, acc)
+    } else {
+      Cons(b, acc)
+    }
+  })
+}
+
+fn find(birds: List(Bird), id: i64): Bird {
+  fold(birds, bird(-1, 0, 0, 0, 0), (acc, b) => if b.id == id { b } else { acc })
+}
+
+fn flock(): List(Bird) {
+  Cons(bird(0, 0, 0, 20, 0),
+    Cons(bird(1, 200, 200, 0, 20),
+      Cons(bird(2, 300, -100, 20, 0),
+        Cons(bird(3, 100, -300, 0, -20), Nil))))
+}
+
+fn sense_rows(birds: List(Bird)): List(Boids) {
+  fold(birds, Nil, (acc, b) => {
+    Cons(sense_boid(entity(b.id), b.position, b.velocity), acc)
+  })
+}
+
+fn steer_rows(birds: List(Bird)): List(Flocks) {
+  fold(birds, Nil, (acc, b) => {
+    Cons(steer_boid(entity(b.id), b.position, b.velocity, b.neighborhood), acc)
+  })
+}
+
+fn move_rows(birds: List(Bird)): List(MoveBoids) {
+  fold(birds, Nil, (acc, b) => {
+    Cons(move_boid(entity(b.id), b.position, b.velocity), acc)
+  })
+}
+
+fn same(got: i64, want: i64): Bool { got == want }
+
+perform test("one tick of the four boids", () => {
+  var birds := flock()
+  handle { sense() } with {
+    query<Boids>(), k => {
+      let snapshot := birds
+      let rows := sense_rows(snapshot)
+      k(Rows { iter: () => rows })
+    }
+    update<Neighborhood>(e, n), k => {
+      birds := put_neighborhood(birds, e.id, n)
+      k(#())
+    }
+    entity_not_found(e) => #()
+    component_not_found(e) => #()
+    component_already_exists(e) => #()
+    return v => v
+  }
+  handle { steer() } with {
+    query<Flocks>(), k => {
+      let snapshot := birds
+      let rows := steer_rows(snapshot)
+      k(Rows { iter: () => rows })
+    }
+    update<Velocity>(e, n), k => {
+      birds := put_velocity(birds, e.id, n)
+      k(#())
+    }
+    entity_not_found(e) => #()
+    component_not_found(e) => #()
+    component_already_exists(e) => #()
+    return v => v
+  }
+  handle { move() } with {
+    query<MoveBoids>(), k => {
+      let snapshot := birds
+      let rows := move_rows(snapshot)
+      k(Rows { iter: () => rows })
+    }
+    update<Position>(e, n), k => {
+      birds := put_position(birds, e.id, n)
+      k(#())
+    }
+    entity_not_found(e) => #()
+    component_not_found(e) => #()
+    component_already_exists(e) => #()
+    return v => v
+  }
+  let lead := find(birds, 0)
+  let left := find(birds, 1)
+  let right := find(birds, 2)
+  let tail := find(birds, 3)
+  expect(same(lead.position.x, 19) && same(lead.position.y, 0), "lead position")
+  expect(same(lead.velocity.x, 19) && same(lead.velocity.y, 0), "lead velocity")
+  expect(same(left.position.x, 203) && same(left.position.y, 214), "left position")
+  expect(same(left.velocity.x, 3) && same(left.velocity.y, 14), "left velocity")
+  expect(same(right.position.x, 318) && same(right.position.y, -100), "right position")
+  expect(same(right.velocity.x, 18) && same(right.velocity.y, 0), "right velocity")
+  expect(same(tail.position.x, 103) && same(tail.position.y, -314), "tail position")
+  expect(same(tail.velocity.x, 3) && same(tail.velocity.y, -14), "tail velocity")
+})

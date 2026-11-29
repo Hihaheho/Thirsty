@@ -1,0 +1,69 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Component and WorldState values beyond i64 and Bool (fixtures/values): a
+// Float, an enum with a Float field, an Entity, a List(Entity), a Text and an
+// Option, changed by a system, saved by content at tick 2, loaded at tick 4.
+// Run from thirsty/ with read access to fixtures/ and permission to invoke
+// the compiler.
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import api::text { split_text }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "harness.taut" { after_io, loaded_only, save_of, started, stepped, text_of }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/values/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/values", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn tick(e: Engine): Engine ! {div, overflow, scenario_failed, fs_read, fs_write, fs_rename} { after_io(result(stepped(e))) }
+
+fn has(text: Text, part: Text): Bool ! {div, overflow} { match split_text(text, part) { Cons(_, Cons(_, _)) => true, _ => false } }
+
+fn values_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("values.taut::Float, enum, Entity, List, Text and Option fields go through a system, a save and a load", () => {
+  handle {
+    let t0 := tick(boot())
+    let t1 := tick(t0)
+    let w1 := text_of(&t1)
+    expect(has(w1, "weight=0.5,") && has(w1, "mood=Angry(level=2)") && has(w1, "name=\"box\"") && has(w1, "best=None"), concat("tick 1\n", w1))
+    let t2 := tick(t1)
+    let w2 := text_of(&t2)
+    // 0.5 * 2 + exp(0) = 2; the mood flips; the box is seen twice; Tally
+    // maps "box+" to `seen`. `saver` saves this world.
+    expect(has(w2, "weight=2,") && has(w2, "mood=Calm") && has(w2, "name=\"box+\"") && has(w2, "best=Some(2)") && has(w2, "Tally v2 {total=2, names=Cons(\"box+\" Nil), by_name=Mk(tree=OrdmapNode(OrdmapLeaf \"box+\" Cons("), concat("tick 2\n", w2))
+    let t3 := tick(t2)
+    let w3 := text_of(&t3)
+    expect(has(w3, "weight=5,") && has(w3, "mood=Angry(level=5)") && has(w3, "best=Some(3)") && has(w3, "total=7,"), concat("tick 3\n", w3))
+    // The load at tick 4 puts back the world saved in tick 2.
+    let t4 := tick(t3)
+    expect(t4.diagnostics == Nil, Text::join(" | ", t4.diagnostics))
+    let w4 := text_of(&t4)
+    expect(has(w4, "weight=2,") && has(w4, "best=Some(2)") && has(w4, "total=2,"), concat("after the load\n", w4))
+    var t5 := tick(t4)
+    let w5 := text_of(&t5)
+    expect(has(w5, "weight=5,") && has(w5, "mood=Angry(level=5)"), concat("a tick after the load\n", w5))
+    // A save made here loads back to the same world in another engine.
+    let text := result(save_of(&mut t5))
+    let other := result(loaded_only(tick(boot()), text))
+    expect(text_of(&other) == w5, concat("loaded elsewhere\n", text_of(&other)))
+    match perform fs_remove("fixtures/values/world.save") { Ok(_) => #(), Err(_) => expect(false, "the save was written") }
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn values_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  values_test_1()
+}

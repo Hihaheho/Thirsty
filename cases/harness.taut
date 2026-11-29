@@ -1,0 +1,169 @@
+// What the cases ask of a running engine, in one place: starting one,
+// stepping it, saving, loading and reloading it, and checking its heap. The
+// engine is not copied (src/engine.taut): the functions of the first part
+// take it by `&mut`; those of the second take it by value and give it back,
+// for a case written as a chain of engines (`let two := result(stepped(one))`).
+// A division by zero inside the engine is an `Err` like any other failure.
+import std::text_ops { Text }
+import std::base { List }
+import std::builtin::host { fs_read, fs_rename, fs_write, monotonic_clock }
+import repr::parked { entries }
+import "../src/compiler.taut" { Compiled }
+import "../src/project.taut" { Project }
+import "../src/profile.taut" { Prof }
+import "../src/engine.taut" { Engine, check_store, new_engine_on, reload_engine, set_observing }
+import "../src/stores/worlds.taut" { filters_items }
+import "../src/play.taut" { advance, advance_profiled, plan_ahead, prof_start, prof_take }
+import "../src/persist.taut" { load_text, run_io, save_text }
+import "../src/across.taut" { branch_namespace_in, observations_text, parked_count, set_namespace_active_in, set_paused, set_primary_namespace_in, sync_world }
+import "../src/inspect.taut" { inspect_world }
+import "../src/program.taut" { RunGate, RunRule }
+
+// ---- by `&mut` -------------------------------------------------------------------------
+
+// A new engine running `c`, on a heap that poisons what it frees, so that a
+// read of a freed value shows.
+pub fn started(p: Project, c: Compiled): Result(Engine, Text) ! {div, overflow} {
+  handle { new_engine_on(p, c, true) } with { divzero() => Err("division by zero") }
+}
+// The same on a plain heap, for measurements (cases/time.taut).
+pub fn started_plain(p: Project, c: Compiled): Result(Engine, Text) ! {div, overflow} {
+  handle { new_engine_on(p, c, false) } with { divzero() => Err("division by zero") }
+}
+
+// Whether the engine builds the text of what `query_across` and `world_inbox`
+// read, which the dump ends with (on in a new engine).
+pub fn observing(e: &mut Engine, on: Bool): Unit { set_observing(&mut e, on) }
+// The plans of every world's first step, as the engine process makes them
+// after an install and a reload (src/play.taut `plan_ahead`).
+pub fn planned_ahead(e: &mut Engine): Unit ! {div, overflow} { plan_ahead(&mut e) }
+// The text of the worlds (`--dump`).
+pub fn dump_of(e: &Engine): Result(Text, Text) ! {div, overflow} { inspect_world(&e) }
+// One step of the engine (src/play.taut `advance`).
+pub fn step(e: &mut Engine): Result(Unit, Text) ! {div, overflow} {
+  handle { advance(&mut e) } with { divzero() => Err("division by zero") }
+}
+// What the engine process does between two steps: the saves and loads
+// content asked for (src/persist.taut `run_io`).
+pub fn io(e: &mut Engine): Unit ! {fs_write, fs_rename, fs_read, div, overflow} { run_io(&mut e) }
+// The save of every saved world as it is now, and the load of such a text.
+pub fn save_of(e: &mut Engine): Result(Text, Text) ! {div, overflow} { save_text(&mut e, None) }
+pub fn load_into(e: &mut Engine, text: Text): Result(List(Text), Text) ! {div, overflow} { load_text(&mut e, text) }
+// The running content replaced by `c` (src/engine.taut `reload_engine`).
+pub fn reload(e: &mut Engine, p: Project, c: Compiled): Result(Unit, Text) ! {div, overflow} {
+  handle { reload_engine(&mut e, p, c) } with { divzero() => Err("division by zero") }
+}
+
+// The text of the worlds alone, without what tools were shown of the last
+// step (that belongs to the engine process, not to the worlds).
+pub fn worlds_text(e: &Engine): Result(Text, Text) ! {div, overflow} {
+  match inspect_world(&e) {
+    Err(m) => Err(m)
+    Ok(all) => {
+      let shown := observations_text(&e)
+      if Text::ends_with(all, shown) { Ok(Text::slice_or_empty(all, 0, Text::len(all) - Text::len(shown))) } else { Ok(all) }
+    }
+  }
+}
+// The continuations parked in every world.
+pub fn parked_everywhere(e: &Engine): u64 ! {div, overflow} {
+  var i: u64 := 0
+  var n: u64 := 0
+  while i < Vec::len(&e.worlds) {
+    match Vec::get(&e.worlds, i) { Some(w) => { n := n + U64::of_nat(List::length(entries(&w.parked))) }, None => {} }
+    i := i + 1
+  }
+  n
+}
+
+// The heap check between ticks (repr.md §7 「検査」): the store's audit with
+// the parked fibers' references, and the run area given back whole. The
+// number of store chunks in use.
+pub fn heap_check(e: &Engine): Result(u64, Text) ! {div, overflow} {
+  match check_store(&e) {
+    Err(m) => Err(m)
+    Ok(chunks) => if e.heap.used != 0 { Err(Text::join("", ["the run area holds ", Text::of_u64(e.heap.used), " words between ticks"])) } else { Ok(chunks) }
+  }
+}
+
+fn gate_text(g: RunGate): Text { match g { QueryBound => "query", ByCells => "cells", Everywhere => "everywhere" } }
+fn rule_lines(rs: List(RunRule)): Text ! {div} {
+  match rs {
+    Nil => ""
+    Cons(r, rest) => Text::join("", ["rule ", r.name, " ", gate_text(r.gate), " local=", Text::of_nat(List::length(filters_items(&r.local))), " across=", Text::of_nat(List::length(filters_items(&r.across))),
+      " cells=", Text::join(",", r.cells), "\n", rule_lines(rest)])
+  }
+}
+// The run rule of every standing system, a line each.
+pub fn rules_text(e: &Engine): Text ! {div} { rule_lines(e.program.rules) }
+
+// For cases/time.taut: the engine's counts and its profile.
+pub(open) struct Counts { ops: u64, runs: u64, asks: u64, commits: u64 }
+pub fn counts(e: &Engine): Counts { Counts { ops: e.ops, runs: e.runs, asks: e.asks, commits: e.commits } }
+pub fn profile(e: &mut Engine, on: Bool): Unit ! {monotonic_clock} { prof_start(&mut e, on) }
+pub fn step_profiled(e: &mut Engine): Result(Unit, Text) ! {div, overflow, monotonic_clock} {
+  handle { advance_profiled(&mut e) } with { divzero() => Err("division by zero") }
+}
+pub fn profile_taken(e: &mut Engine): Prof ! {div, monotonic_clock} { prof_take(&mut e) }
+
+// ---- by value --------------------------------------------------------------------------
+
+fn kept(e: Engine, done: Result(Unit, Text)): Result(Engine, Text) { match done { Ok(_) => Ok(e), Err(m) => Err(m) } }
+
+// The engine one step on, its heap checked. On `Err` the engine is gone: a
+// case that goes on after a failing step calls `step`.
+pub fn stepped(e: Engine): Result(Engine, Text) ! {div, overflow} {
+  var x := e
+  match step(&mut x) {
+    Err(m) => Err(m)
+    Ok(_) => match heap_check(&x) { Ok(_) => Ok(x), Err(m) => Err(concat("after the step: ", m)) }
+  }
+}
+pub fn after_io(e: Engine): Engine ! {fs_write, fs_rename, fs_read, div, overflow} {
+  var x := e
+  run_io(&mut x)
+  x
+}
+pub fn with_paused(e: Engine, world: Text, paused: Bool): Engine ! {div, overflow} {
+  var x := e
+  set_paused(&mut x, world, paused)
+  x
+}
+pub fn synced(e: Engine, target: Text, source: Text): Result(Engine, Text) ! {div, overflow} {
+  var x := e
+  let done := sync_world(&mut x, target, source)
+  kept(x, done)
+}
+pub fn branched(e: Engine, world: Text, target: Text, source: Text): Result(Engine, Text) ! {div, overflow} {
+  var x := e
+  let done := branch_namespace_in(&mut x, world, target, source)
+  kept(x, done)
+}
+pub fn with_active(e: Engine, world: Text, id: Text, on: Bool): Result(Engine, Text) ! {div, overflow} {
+  var x := e
+  let done := set_namespace_active_in(&mut x, world, id, on)
+  kept(x, done)
+}
+pub fn with_primary(e: Engine, world: Text, id: Text): Result(Engine, Text) ! {div, overflow} {
+  var x := e
+  let done := set_primary_namespace_in(&mut x, world, id)
+  kept(x, done)
+}
+// The engine with the save `text` loaded, and what the load reported.
+pub fn loaded(e: Engine, text: Text): Result(Engine × List(Text), Text) ! {div, overflow} {
+  var x := e
+  match load_text(&mut x, text) { Ok(notes) => Ok(#(x, notes)), Err(m) => Err(m) }
+}
+pub fn reloaded(e: Engine, p: Project, c: Compiled): Result(Engine, Text) ! {div, overflow} {
+  var x := e
+  let done := reload(&mut x, p, c)
+  kept(x, done)
+}
+// The text of the worlds, or why it could not be made.
+pub fn text_of(e: &Engine): Text ! {div, overflow} { match inspect_world(&e) { Ok(t) => t, Err(m) => concat("the dump failed: ", m) } }
+// How many continuations world `world` has parked, in all its namespaces.
+pub fn parked_in(e: &Engine, world: Text): Nat ! {div, overflow} { Nat::of_u64(parked_count(&e, world)) }
+// The same, without the report.
+pub fn loaded_only(e: Engine, text: Text): Result(Engine, Text) ! {div, overflow} {
+  match loaded(e, text) { Ok(out) => Ok(out.fst), Err(m) => Err(m) }
+}

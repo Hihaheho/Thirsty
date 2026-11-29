@@ -1,0 +1,11 @@
+// Fixture for cases/get.taut: a system whose row has `get` and no query is
+// rejected at install, as one with no query.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: peek.systems::primary::Go
+
+@ content
+mods = ["peek"]

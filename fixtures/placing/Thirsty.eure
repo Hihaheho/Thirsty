@@ -1,0 +1,12 @@
+// Fixture for cases/placing.taut: `^world(W)` (namespaces.md 「配置」). Main
+// has its one namespace; the spare world has two, spare_a (primary) and
+// spare_b, which `waker` makes active at tick 0.
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: placing.systems::primary::Go
+
+@ content
+mods = ["placing"]

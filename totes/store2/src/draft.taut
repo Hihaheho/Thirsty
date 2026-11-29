@@ -1,0 +1,622 @@
+import std::base
+import std::map
+import std::list
+import "value.taut" { Value, Layout, Registry, layout_of, word_at, vec_of, words_list }
+import "chunk.taut" { Chunk, Open, Row, stride, open_chunk, fresh_open, open_put, open_clear, open_row, open_version, chunk_row, chunk_version, freeze, has }
+import "pages.taut" { Pages, Page, page_at, no_pages, with_pages, page_count }
+import "nodes.taut" { at, size }
+import "id_index.taut" { IdIndex, set_positions, lookup }
+import "table.taut" { Table, table, table_get, table_put, table_remove, sort_pairs }
+import "version.taut" { Version, Arch, Cell, Component, Position, packed, unpacked, location, type_column, id_layout, row_id }
+
+// The working copy a commit builds its new version in. It copies each chunk
+// it writes once (on the first write), keeps every other chunk by
+// reference, and turns all of them into a version at `finish` in one path
+// copy: each touched leaf of each touched page table, each touched
+// archetype, the archetype table and the ID index once per commit.
+
+pub(open) struct OpenPage { arch: u64, page: u64, live: Bool, kept: Vec(Chunk), opens: Vec(Open), which: Vec(u64) }
+// `opened`: the open pages of this archetype (indexes into the open-page
+// vector), so that a compaction forgets them without a walk of all pages.
+pub(open) struct DArch { types: &rc Vec(u64), layouts: &rc Vec(Layout), rows: u64, living: u64, pages: Pages, opened: List(u64) }
+// An entity a commit moves on again before its last move: its archetype
+// and values, kept here instead of a row (`draft_hold`).
+pub(open) struct Held { id: u64, arch: u64, values: List(Component) }
+pub(open) struct Draft {
+  arches: Vec(DArch), open: Vec(OpenPage), cells: Vec(Cell), held_one: Option(Held), held: Ordmap(u64, Held),
+  at: Table, last_at: u64, last_open: u64, base_arches: &rc Vec(Arch), base_ids: IdIndex, moved: Ordmap(u64, u64), moved_words: Vec(u64), bound: u64,
+  base_states: &rc Vec(Cell), cells_open: Bool, tick: u64, stamp: u64
+}
+
+fn cmp(a: u64, b: u64): Ordering { if a < b { Less } else if a == b { Equal } else { Greater } }
+fn key(a: u64, p: u64): u64 ! {overflow} { U64::shl(a, 32) + p }
+
+fn layouts(r: &Registry, types: &Vec(u64)): Result(Vec(Layout), Text) ! {div, overflow} {
+  var out: Vec(Layout) := Vec::new()
+  var i: u64 := 0
+  var bad := false
+  while i < Vec::len(&types) && not(bad) {
+    match layout_of(&r, word_at(&types, i)) { Some(l) => Vec::push(&mut out, l), None => { bad := true } }
+    i := i + 1
+  }
+  if bad { Err("missing component layout") } else { Ok(out) }
+}
+fn draft_arches(v: &Version): Vec(DArch) ! {div, overflow} {
+  var arches: Vec(DArch) := Vec::new()
+  var i: u64 := 0
+  while i < size(&v.arches) {
+    match at(&v.arches, i) {
+      Some(a) => Vec::push(&mut arches, DArch { types: a.types, layouts: a.layouts, rows: a.rows, living: a.living, pages: a.pages, opened: Nil })
+      None => {}
+    }
+    i := i + 1
+  }
+  arches
+}
+pub fn draft_of(v: &Version, stamp: u64): Draft ! {div, overflow} {
+  Draft { arches: draft_arches(&v), open: Vec::new(), cells: Vec::new(), held_one: None, held: Ordmap::empty(), at: table(), last_at: 0, last_open: 0, base_arches: v.arches, base_ids: IdIndex { height: v.ids.height, root: v.ids.root }, moved: Ordmap::empty(), moved_words: Vec::new(), bound: v.bound, base_states: v.states, cells_open: false, tick: v.tick, stamp: stamp }
+}
+pub fn draft_location(d: &Draft, id: u64): u64 ! {div, overflow} {
+  let w := match Ordmap::get(d.moved, U64::shr(id, 6), cmp) { Some(s) => word_at(&d.moved_words, s * 64 + U64::and(id, 63)), None => 0 }
+  if w != 0 { w - 1 } else if id >= d.bound { 0 } else { lookup(&d.base_ids, id) }
+}
+pub fn draft_types(d: &Draft, a: u64): List(u64) ! {div, overflow} {
+  match Vec::get(&d.arches, a) { Some(x) => words_list(&x.types), None => Nil }
+}
+// Column `c` of an open page (the ID chunk is column `n`, after the n
+// component columns): `which[c]` is 0 while the page keeps `kept[c]`, and
+// k + 1 once the commit opened it as `opens[k]`. (Parallel vectors, not
+// an enum slot written through `&mut`.)
+fn col_row(op: &OpenPage, c: u64, l: &Layout, slot: u64): Option(Row) ! {div, overflow} {
+  let k := word_at(&op.which, c)
+  if k == 0 { match Vec::get(&op.kept, c) { Some(ch) => chunk_row(&ch, &l, slot), None => None } } else {
+    match #(Vec::get(&op.opens, k - 1), Vec::get(&op.kept, c)) { #(Some(o), Some(base)) => open_row(&o, &base, &l, slot), _ => None }
+  }
+}
+fn page_id(op: &OpenPage, slot: u64): Option(u64) ! {div, overflow} {
+  match col_row(&op, Vec::len(&op.which) - 1, &id_layout(), slot) { Some(r) => Some(word_at(&r.value.words, 0)), None => None }
+}
+fn cell_row(d: &Draft, a: u64, row: u64, c: u64): Option(Row) ! {div, overflow} {
+  match Vec::get(&d.arches, a) {
+    None => None
+    Some(x) => if row >= x.rows { None } else {
+      match Vec::get(&x.layouts, c) {
+        None => None
+        Some(l) => match table_get(&d.at, key(a, U64::shr(row, 6))) {
+          Some(i) => match Vec::get(&d.open, i) { Some(op) => col_row(&op, c, &l, U64::and(row, 63)), None => None }
+          None => match page_at(&x.pages, U64::shr(row, 6)) {
+            Some(p) => match at(&p.cols, c) { Some(ch) => chunk_row(&ch, &l, U64::and(row, 63)), None => None }
+            None => None
+          }
+        }
+      }
+    }
+  }
+}
+fn row_entity(d: &Draft, a: u64, row: u64): Option(u64) ! {div, overflow} {
+  match Vec::get(&d.arches, a) {
+    None => None
+    Some(x) => if row >= x.rows { None } else {
+      match table_get(&d.at, key(a, U64::shr(row, 6))) {
+        Some(i) => match Vec::get(&d.open, i) { Some(op) => page_id(&op, U64::and(row, 63)), None => None }
+        None => match page_at(&x.pages, U64::shr(row, 6)) { Some(p) => row_id(&p, U64::and(row, 63)), None => None }
+      }
+    }
+  }
+}
+fn held_value(xs: List(Component), ty: u64): Option(Row) { match xs { Nil => None, Cons(x, rest) => if x.ty == ty { Some(x.value) } else { held_value(rest, ty) } } }
+// Held entities: the newest in `held_one` (a commit usually moves one
+// entity several times in a row), the others in `held`.
+fn held_of(d: &Draft, id: u64): Option(Held) {
+  match d.held_one { Some(h) => if h.id == id { Some(h) } else { Ordmap::get(d.held, id, cmp) }, None => Ordmap::get(d.held, id, cmp) }
+}
+// The archetype an entity is held in (`draft_hold`).
+pub fn draft_held(d: &Draft, id: u64): Option(u64) { match held_of(&d, id) { Some(h) => Some(h.arch), None => None } }
+pub fn draft_unhold(d: &mut Draft, id: u64): Unit {
+  let here := match d.held_one { Some(h) => h.id == id, None => false }
+  if here { d.held_one := None } else { d.held := Ordmap::remove(d.held, id, cmp) }
+}
+fn put_held(d: &mut Draft, h: Held): Unit {
+  match d.held_one {
+    None => { d.held_one := Some(h) }
+    Some(old) => { if old.id != h.id { d.held := Ordmap::insert(d.held, old.id, old, cmp) }; d.held_one := Some(h) }
+  }
+}
+// Entity `id` (no row) enters the archetype of `xs` (ascending types) but
+// moves on again in this commit: the archetype is made (numbered in the
+// order of first use, as an append would) and the values are held, so that
+// no page is copied for a row nobody will see. Gives the archetype.
+pub fn draft_hold(d: &mut Draft, r: &Registry, id: u64, xs: List(Component)): Result(u64, Text) ! {div, overflow} {
+  if draft_location(&d, id) != 0 { Err("entity already exists") } else if id == 18446744073709551615 { Err("next entity ID exceeds u64") } else {
+    match ensure_archetype(&mut d, &r, keys(xs)) {
+      Err(e) => Err(e)
+      Ok(a) => { put_held(&mut d, Held { id: id, arch: a, values: xs }); if id + 1 > d.bound { d.bound := id + 1 }; Ok(a) }
+    }
+  }
+}
+pub fn draft_component(d: &Draft, id: u64, ty: u64): Option(Row) ! {div, overflow} {
+  match held_of(&d, id) { Some(h) => held_value(h.values, ty), None => placed_component(&d, id, ty) }
+}
+// Whether the commit gave entity `id` a new position (its own move or a
+// compaction).
+pub fn draft_moved(d: &Draft, id: u64): Bool ! {div, overflow} {
+  match Ordmap::get(d.moved, U64::shr(id, 6), cmp) { Some(s) => word_at(&d.moved_words, s * 64 + U64::and(id, 63)) != 0, None => false }
+}
+// The version number of component `ty` of the row at `pos` (no copy).
+pub fn draft_version(d: &Draft, pos: &Position, ty: u64): Option(u64) ! {div, overflow} {
+  match Vec::get(&d.arches, pos.arch) {
+    None => None
+    Some(x) => if pos.row >= x.rows { None } else {
+      match type_column(&x.types, ty) {
+        None => None
+        Some(c) => match Vec::get(&x.layouts, c) {
+          None => None
+          Some(l) => {
+            let slot := U64::and(pos.row, 63)
+            match table_get(&d.at, key(pos.arch, U64::shr(pos.row, 6))) {
+              Some(i) => match Vec::get(&d.open, i) {
+                Some(op) => {
+                  let k := word_at(&op.which, c)
+                  if k == 0 { match Vec::get(&op.kept, c) { Some(ch) => chunk_version(&ch, &l, slot), None => None } } else {
+                    match Vec::get(&op.opens, k - 1) { Some(o) => open_version(&o, &l, slot), None => None }
+                  }
+                }
+                None => None
+              }
+              None => match page_at(&x.pages, U64::shr(pos.row, 6)) {
+                Some(p) => match at(&p.cols, c) { Some(ch) => chunk_version(&ch, &l, slot), None => None }
+                None => None
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+// Whether entity `id` has a row with component `ty` (held entities: no).
+pub fn draft_has(d: &Draft, id: u64, ty: u64): Bool ! {div, overflow} {
+  match unpacked(draft_location(&d, id)) {
+    None => false
+    Some(pos) => match Vec::get(&d.arches, pos.arch) { Some(x) => pos.row < x.rows && type_column(&x.types, ty) != None, None => false }
+  }
+}
+fn placed_component(d: &Draft, id: u64, ty: u64): Option(Row) ! {div, overflow} {
+  match unpacked(draft_location(&d, id)) {
+    None => None
+    Some(pos) => match Vec::get(&d.arches, pos.arch) {
+      None => None
+      Some(x) => match type_column(&x.types, ty) { Some(c) => cell_row(&d, pos.arch, pos.row, c), None => None }
+    }
+  }
+}
+
+fn blank_chunk(): Chunk { Chunk { stamp: 0, present: 0, words: &rc Vec::new(), segments: &rc Vec::new() } }
+fn open_page(d: &mut Draft, a: u64, p: u64): u64 ! {div, overflow} {
+  let k := key(a, p)
+  let found := if d.last_at == k + 1 { Some(d.last_open) } else { table_get(&d.at, k) }
+  match found {
+    Some(i) => { d.last_at := k + 1; d.last_open := i; i }
+    None => {
+      let i := Vec::len(&d.open)
+      d.last_at := k + 1
+      d.last_open := i
+      var kept: Vec(Chunk) := Vec::new()
+      var opens: Vec(Open) := Vec::new()
+      var which: Vec(u64) := Vec::new()
+      match Vec::get(&d.arches, a) {
+        None => {}
+        Some(x) => match page_at(&x.pages, p) {
+          Some(old) => {
+            var c: u64 := 0
+            while c < size(&old.cols) { match at(&old.cols, c) { Some(ch) => { Vec::push(&mut kept, ch); Vec::push(&mut which, 0) }, None => {} }; c := c + 1 }
+          }
+          None => {
+            var c: u64 := 0
+            while c <= Vec::len(&x.layouts) {
+              let width := match Vec::get(&x.layouts, c) { Some(l) => stride(&l), None => 2 }
+              Vec::push(&mut kept, blank_chunk())
+              Vec::push(&mut opens, fresh_open(width))
+              Vec::push(&mut which, Vec::len(&opens))
+              c := c + 1
+            }
+          }
+        }
+      }
+      Vec::push(&mut d.open, OpenPage { arch: a, page: p, live: true, kept: kept, opens: opens, which: which })
+      match Vec::get_mut(&mut d.arches, a) { Some(x) => { x.opened := Cons(i, x.opened) }, None => {} }
+      table_put(&mut d.at, key(a, p), i)
+      i
+    }
+  }
+}
+fn write_col(op: &mut OpenPage, c: u64, l: &Layout, slot: u64, version: u64, v: Option(&Value)): Result(Unit, Text) ! {div, overflow} {
+  if word_at(&op.which, c) == 0 {
+    let fresh := match Vec::get(&op.kept, c) { Some(ch) => open_chunk(&ch), None => fresh_open(stride(&l)) }
+    Vec::push(&mut op.opens, fresh)
+    let k := Vec::len(&op.opens)
+    match Vec::get_mut(&mut op.which, c) { Some(w) => { *w := k }, None => {} }
+  }
+  let k := word_at(&op.which, c)
+  match Vec::get_mut(&mut op.opens, k - 1) {
+    None => Err("unopened chunk")
+    Some(o) => match v { Some(x) => open_put(&mut o, &l, slot, version, &x), None => { open_clear(&mut o, slot); Ok(()) } }
+  }
+}
+fn write_cell(d: &mut Draft, a: u64, row: u64, c: u64, version: u64, v: Option(&Value)): Result(Unit, Text) ! {div, overflow} {
+  let l: Option(Layout) := match Vec::get(&d.arches, a) { Some(x) => match Vec::get(&x.layouts, c) { Some(l) => Some(Layout { words: l.words, boxed: l.boxed }), None => None }, None => None }
+  match l {
+    None => Err("missing component layout")
+    Some(lay) => {
+      let i := open_page(&mut d, a, U64::shr(row, 6))
+      match Vec::get_mut(&mut d.open, i) {
+        None => Err("invalid open page")
+        Some(op) => write_col(&mut op, c, &lay, U64::and(row, 63), version, v)
+      }
+    }
+  }
+}
+fn write_id(d: &mut Draft, a: u64, row: u64, id: Option(u64)): Result(Unit, Text) ! {div, overflow} {
+  let i := open_page(&mut d, a, U64::shr(row, 6))
+  match Vec::get_mut(&mut d.open, i) {
+    None => Err("invalid open page")
+    Some(op) => {
+      let c := Vec::len(&op.which) - 1
+      match id {
+        Some(n) => write_col(&mut op, c, &id_layout(), U64::and(row, 63), 0, Some(&Value { words: &rc vec_of([n]), blob: &rc Vec::new() }))
+        None => write_col(&mut op, c, &id_layout(), U64::and(row, 63), 0, None)
+      }
+    }
+  }
+}
+
+fn types_equal(v: &Vec(u64), xs: List(u64)): Bool ! {div, overflow} {
+  var rest := xs
+  var i: u64 := 0
+  var same := true
+  let n := Vec::len(&v)
+  while same && i < n { match rest { Cons(x, tail) => { same := x == word_at(&v, i); rest := tail }, Nil => { same := false } }; i := i + 1 }
+  same && rest == Nil
+}
+fn ascending(xs: List(u64)): Bool { match xs { Nil => true, Cons(a, rest) => match rest { Nil => true, Cons(b, _) => a < b && ascending(rest) } } }
+fn ensure_archetype(d: &mut Draft, r: &Registry, xs: List(u64)): Result(u64, Text) ! {div, overflow} {
+  var i: u64 := 0
+  var found: Option(u64) := None
+  while i < Vec::len(&d.arches) && found == None {
+    match Vec::get(&d.arches, i) { Some(x) => if types_equal(&x.types, xs) { found := Some(i) }, None => {} }
+    i := i + 1
+  }
+  match found {
+    Some(a) => Ok(a)
+    None => if not(ascending(xs)) { Err("archetype needs ordered, distinct component types") } else {
+      let types := vec_of(xs)
+      match layouts(&r, &types) {
+        Err(e) => Err(e)
+        Ok(ls) => { let a := Vec::len(&d.arches); Vec::push(&mut d.arches, DArch { types: &rc types, layouts: &rc ls, rows: 0, living: 0, pages: no_pages(), opened: Nil }); Ok(a) }
+      }
+    }
+  }
+}
+fn keys(xs: List(Component)): List(u64) { match xs { Nil => Nil, Cons(x, more) => Cons(x.ty, keys(more)) } }
+// The new positions: `moved` maps an ID leaf (ID / 64) to its slot of 64
+// words in `moved_words`, each the position + 1 (0: not moved), so that a
+// commit of n moved entities makes about n / 64 map entries, not n.
+fn place(d: &mut Draft, id: u64, pos: u64): Unit ! {div, overflow} {
+  let leaf := U64::shr(id, 6)
+  let s := match Ordmap::get(d.moved, leaf, cmp) {
+    Some(s) => s
+    None => {
+      let s := U64::shr(Vec::len(&d.moved_words), 6)
+      var i: u64 := 0
+      while i < 64 { Vec::push(&mut d.moved_words, 0); i := i + 1 }
+      d.moved := Ordmap::insert(d.moved, leaf, s, cmp)
+      s
+    }
+  }
+  match Vec::get_mut(&mut d.moved_words, s * 64 + U64::and(id, 63)) { Some(w) => { *w := pos + 1 }, None => {} }
+}
+fn moved_list(leaves: List(u64 × u64), words: &Vec(u64)): List(u64 × u64) ! {div, overflow} {
+  var out: List(u64 × u64) := Nil
+  var rest := List::reverse(leaves)
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(e, tail) => {
+        var k: u64 := 64
+        while k > 0 { k := k - 1; let w := word_at(&words, e.snd * 64 + k); if w != 0 { out := Cons(#(U64::shl(e.fst, 6) + k, w - 1), out) } }
+        rest := tail
+      }
+    }
+  }
+  out
+}
+
+fn append_row(d: &mut Draft, a: u64, id: u64, xs: List(Component)): Result(u64, Text) ! {div, overflow} {
+  let row := match Vec::get(&d.arches, a) { Some(x) => x.rows, None => 0 }
+  var rest := xs
+  var c: u64 := 0
+  var error: Option(Text) := None
+  var more := true
+  while more && error == None {
+    match rest {
+      Nil => { more := false }
+      Cons(x, tail) => { match write_cell(&mut d, a, row, c, x.value.version, Some(&x.value.value)) { Err(e) => { error := Some(e) }, Ok(_) => {} }; c := c + 1; rest := tail }
+    }
+  }
+  match error {
+    Some(e) => Err(e)
+    None => match write_id(&mut d, a, row, Some(id)) {
+      Err(e) => Err(e)
+      Ok(_) => match Vec::get_mut(&mut d.arches, a) {
+        None => Err("unknown archetype")
+        Some(x) => { x.rows := row + 1; x.living := x.living + 1; Ok(row) }
+      }
+    }
+  }
+}
+// Install entity `id` (no row yet) with components `xs` (ascending types).
+pub fn draft_append(d: &mut Draft, r: &Registry, id: u64, xs: List(Component)): Result(Unit, Text) ! {div, overflow} {
+  if draft_location(&d, id) != 0 { Err("entity already exists") } else if id == 18446744073709551615 { Err("next entity ID exceeds u64") } else {
+    match ensure_archetype(&mut d, &r, keys(xs)) {
+      Err(e) => Err(e)
+      Ok(a) => match append_row(&mut d, a, id, xs) {
+        Err(e) => Err(e)
+        Ok(row) => match packed(a, row) {
+          Err(e) => Err(e)
+          Ok(pos) => { place(&mut d, id, pos); if id + 1 > d.bound { d.bound := id + 1 }; Ok(()) }
+        }
+      }
+    }
+  }
+}
+pub fn draft_set(d: &mut Draft, id: u64, x: &Component): Result(Unit, Text) ! {div, overflow} {
+  match unpacked(draft_location(&d, id)) {
+    None => Err("unknown entity")
+    Some(pos) => draft_set_at(&mut d, &pos, &x)
+  }
+}
+// As `draft_set`, for the row at `pos`.
+pub fn draft_set_at(d: &mut Draft, pos: &Position, x: &Component): Result(Unit, Text) ! {div, overflow} {
+  {
+    match Vec::get(&d.arches, pos.arch) {
+      None => Err("unknown archetype")
+      Some(arch) => match type_column(&arch.types, x.ty) {
+        None => Err("missing component")
+        Some(c) => write_cell(&mut d, pos.arch, pos.row, c, x.value.version, Some(&x.value.value))
+      }
+    }
+  }
+}
+
+// Rebuild only after the row count is greater than one page; an archetype
+// whose last row has left drops its pages.
+pub fn needs_compaction(rows: u64, living: u64): Bool ! {overflow} {
+  (living == 0 && rows > 0) || (rows > 64 && living < rows - living)
+}
+fn forget_pages(d: &mut Draft, a: u64): Unit ! {div, overflow} {
+  d.last_at := 0
+  var rest := match Vec::get_mut(&mut d.arches, a) { Some(x) => { let xs := x.opened; x.opened := Nil; xs }, None => Nil }
+  var more := true
+  while more {
+    match rest {
+      Nil => { more := false }
+      Cons(i, tail) => {
+        let hit := match Vec::get_mut(&mut d.open, i) { Some(op) => if op.live {
+          // The chunks of a forgotten page are dropped now, not at the finish.
+          op.live := false; op.kept := Vec::new(); op.opens := Vec::new(); op.which := Vec::new(); Some(op.page)
+        } else { None }, None => None }
+        match hit { Some(p) => table_remove(&mut d.at, key(a, p)), None => {} }
+        rest := tail
+      }
+    }
+  }
+}
+fn compact(d: &mut Draft, a: u64): Result(Unit, Text) ! {div, overflow} {
+  let counts := match Vec::get(&d.arches, a) { Some(x) => #(x.rows, Vec::len(&x.layouts)), None => #(0, 0) }
+  var living: List(u64 × List(Component)) := Nil
+  var row: u64 := 0
+  var error: Option(Text) := None
+  while row < counts.fst && error == None {
+    match row_entity(&d, a, row) {
+      None => {}
+      Some(id) => {
+        var xs: List(Component) := Nil
+        var c := counts.snd
+        while c > 0 && error == None {
+          c := c - 1
+          match cell_row(&d, a, row, c) {
+            Some(v) => { xs := Cons(Component { ty: match Vec::get(&d.arches, a) { Some(x) => word_at(&x.types, c), None => 0 }, value: v }, xs) }
+            None => { error := Some("live entity missing a component") }
+          }
+        }
+        living := Cons(#(id, xs), living)
+      }
+    }
+    row := row + 1
+  }
+  forget_pages(&mut d, a)
+  match Vec::get_mut(&mut d.arches, a) { Some(x) => { x.pages := no_pages(); x.rows := 0; x.living := 0 }, None => {} }
+  var todo := List::reverse(living)
+  var more := true
+  while more && error == None {
+    match todo {
+      Nil => { more := false }
+      Cons(e, tail) => {
+        match append_row(&mut d, a, e.fst, e.snd) {
+          Err(m) => { error := Some(m) }
+          Ok(r) => match packed(a, r) { Ok(pos) => place(&mut d, e.fst, pos), Err(m) => { error := Some(m) } }
+        }
+        todo := tail
+      }
+    }
+  }
+  match error { Some(e) => Err(e), None => Ok(()) }
+}
+pub fn draft_remove(d: &mut Draft, id: u64): Result(Unit, Text) ! {div, overflow} {
+  match unpacked(draft_location(&d, id)) {
+    None => Err("unknown entity")
+    Some(pos) => {
+      let n := match Vec::get(&d.arches, pos.arch) { Some(x) => Vec::len(&x.layouts), None => 0 }
+      var c: u64 := 0
+      var error: Option(Text) := None
+      while c < n && error == None { match write_cell(&mut d, pos.arch, pos.row, c, 0, None) { Err(e) => { error := Some(e) }, Ok(_) => {} }; c := c + 1 }
+      match error {
+        Some(e) => Err(e)
+        None => match write_id(&mut d, pos.arch, pos.row, None) {
+          Err(e) => Err(e)
+          Ok(_) => {
+            let counts := match Vec::get_mut(&mut d.arches, pos.arch) { Some(x) => { x.living := x.living - 1; #(x.rows, x.living) }, None => #(0, 0) }
+            place(&mut d, id, 0)
+            if needs_compaction(counts.fst, counts.snd) { compact(&mut d, pos.arch) } else { Ok(()) }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn draft_cell(d: &Draft, slot: u64): Option(Cell) {
+  let found := if d.cells_open { match Vec::get(&d.cells, slot) { Some(c) => Some(Cell { version: c.version, order: c.order, value: c.value }), None => None } } else { at(&d.base_states, slot) }
+  match found { Some(c) => match c.value { Some(_) => Some(c), None => None }, None => None }
+}
+fn set_count(cs: &Vec(Cell)): u64 ! {div, overflow} {
+  var n: u64 := 0
+  var i: u64 := 0
+  while i < Vec::len(&cs) { match Vec::get(&cs, i) { Some(c) => if c.order != 0 { n := n + 1 }, None => {} }; i := i + 1 }
+  n
+}
+// Cell `slot` takes `value` at `version`; a cell set for the first time is
+// placed `order`-th in the set order (0: after every cell set now).
+pub fn draft_set_cell(d: &mut Draft, slot: u64, version: u64, value: Value, order: u64): Unit ! {div, overflow} {
+  if not(d.cells_open) {
+    var i: u64 := 0
+    while i < size(&d.base_states) { match at(&d.base_states, i) { Some(c) => Vec::push(&mut d.cells, c), None => {} }; i := i + 1 }
+    d.cells_open := true
+  }
+  while Vec::len(&d.cells) <= slot { Vec::push(&mut d.cells, Cell { version: 0, order: 0, value: None }) }
+  let place := if order != 0 { order } else { set_count(&d.cells) + 1 }
+  match Vec::get_mut(&mut d.cells, slot) {
+    Some(c) => { if c.order == 0 { c.order := place }; c.version := version; c.value := Some(value) }
+    None => {}
+  }
+}
+pub fn draft_set_tick(d: &mut Draft, tick: u64): Unit { d.tick := tick }
+
+// The page of an open page: each opened column frozen with a new stamp
+// (in column order, so that stamps follow the columns), each kept column
+// shared.
+fn finish_columns(kept: Vec(Chunk), opens0: Vec(Open), which: Vec(u64), ls: List(u64 × Bool), stamp: &mut u64): Page ! {div, overflow} {
+  let n := Vec::len(&which)
+  var opens := opens0
+  // Column of each open chunk, and the stamp it gets.
+  var col_of: Vec(u64) := Vec::new()
+  var k: u64 := 0
+  while k < Vec::len(&opens) { Vec::push(&mut col_of, 0); k := k + 1 }
+  var c: u64 := 0
+  while c < n { let w := word_at(&which, c); if w != 0 { match Vec::get_mut(&mut col_of, w - 1) { Some(x) => { *x := c }, None => {} } }; c := c + 1 }
+  var stamps: Vec(u64) := Vec::new()
+  c := 0
+  while c < n { if word_at(&which, c) != 0 { let s := stamp + 0; *stamp := s + 1; Vec::push(&mut stamps, s) } else { Vec::push(&mut stamps, 0) }; c := c + 1 }
+  var made: Vec(Chunk) := Vec::new()
+  while Vec::len(&opens) > 0 {
+    let j := Vec::len(&opens) - 1
+    let col := word_at(&col_of, j)
+    let lay: Layout := if col + 1 == n { id_layout() } else { match nth_shape(ls, col) { Some(l) => Layout { words: l.fst, boxed: l.snd }, None => Layout { words: 0, boxed: false } } }
+    match #(Vec::pop(&mut opens), Vec::get(&kept, col)) { #(Some(o), Some(base)) => Vec::push(&mut made, freeze(o, &base, &lay, word_at(&stamps, col))), _ => {} }
+  }
+  // `made` holds the open chunks last first.
+  let m := Vec::len(&made)
+  var cols: Vec(Chunk) := Vec::new()
+  c := 0
+  while c < n {
+    let w := word_at(&which, c)
+    let ch := if w == 0 { match Vec::get(&kept, c) { Some(x) => x, None => blank_chunk() } } else { match Vec::get(&made, m - w) { Some(x) => x, None => blank_chunk() } }
+    Vec::push(&mut cols, ch)
+    c := c + 1
+  }
+  Page { cols: &rc cols }
+}
+fn pages_of(xs: List(u64 × Page), a: u64): List(u64 × Page) ! {overflow} {
+  match xs { Nil => Nil, Cons(x, rest) => if U64::shr(x.fst, 32) == a { Cons(#(U64::and(x.fst, 4294967295), x.snd), pages_of(rest, a)) } else { pages_of(rest, a) } }
+}
+// The new version and the next unissued stamp.
+pub fn finish(d: Draft): Result(Version × u64, Text) ! {div, overflow} {
+  match d { Draft { arches: darches, open: open0, cells: cells, held_one: _, held: _, at: _, last_at: _, last_open: _, base_arches: base_arches, base_ids: base_ids, moved: moved, moved_words: moved_words, bound: bound, base_states: base_states, cells_open: cells_open, tick: tick, stamp: stamp0 } => {
+    var stamp := stamp0
+    // Frozen pages go into a Vec, sorted through an index of keys.
+    var frozen_pages: Vec(Page) := Vec::new()
+    var order_keys: Vec(u64) := Vec::new()
+    var order_at: Vec(u64) := Vec::new()
+    var open := open0
+    while Vec::len(&open) > 0 {
+      match Vec::pop(&mut open) {
+        None => {}
+        Some(op) => match op { OpenPage { arch: arch, page: page, live: live, kept: kept, opens: opens, which: which } => if live {
+          let shape := match Vec::get(&darches, arch) { Some(x) => strides(&x.layouts), None => Nil }
+          let p := finish_columns(kept, opens, which, shape, &mut stamp)
+          Vec::push(&mut order_keys, key(arch, page))
+          Vec::push(&mut order_at, Vec::len(&frozen_pages))
+          Vec::push(&mut frozen_pages, p)
+        } }
+      }
+    }
+    let sorted := sort_pairs(order_keys, order_at)
+    let all := sorted_pages(&frozen_pages, &sorted.fst, &sorted.snd)
+    let arches := new_arches(&darches, base_arches, all)
+    let ids := match moved_list(Ordmap::entries(moved), &moved_words) { Nil => Ok(base_ids), changes => set_positions(&base_ids, changes) }
+    let states := if cells_open { &rc cells } else { base_states }
+    match ids { Err(e) => Err(e), Ok(ix) => Ok(#(Version { arches: arches, ids: ix, bound: bound, states: states, tick: tick }, stamp)) }
+  } }
+}
+// The layouts as plain words, for freezing.
+fn strides(ls: &Vec(Layout)): List(u64 × Bool) ! {div, overflow} {
+  var out: List(u64 × Bool) := Nil
+  var i := Vec::len(&ls)
+  while i > 0 { i := i - 1; match Vec::get(&ls, i) { Some(l) => { out := Cons(#(l.words, l.boxed), out) }, None => {} } }
+  out
+}
+fn nth_shape(xs: List(u64 × Bool), n: u64): Option(u64 × Bool) ! {overflow} {
+  match xs { Nil => None, Cons(x, rest) => if n == 0 { Some(x) } else { nth_shape(rest, n - 1) } }
+}
+fn sorted_pages(ps: &Vec(Page), keys: &Vec(u64), at: &Vec(u64)): List(u64 × Page) ! {div, overflow} {
+  var out: List(u64 × Page) := Nil
+  var i := Vec::len(&keys)
+  while i > 0 { i := i - 1; match Vec::get(&ps, word_at(&at, i)) { Some(p) => { out := Cons(#(word_at(&keys, i), Page { cols: p.cols }), out) }, None => {} } }
+  out
+}
+
+// The archetype table of the new version: the base table itself when the
+// commit changed no archetype, else the base table with each changed or
+// new archetype set (an archetype the commit did not touch is not copied).
+fn new_arches(darches: &Vec(DArch), base: &rc Vec(Arch), all: List(u64 × Page)): &rc Vec(Arch) ! {div, overflow} {
+  let n := Vec::len(&darches)
+  let old := size(&base)
+  var out: Vec(Arch) := Vec::new()
+  var changed := n != old
+  var a: u64 := 0
+  while a < n {
+    match Vec::get(&darches, a) {
+      Some(x) => {
+        let mine := pages_of(all, a)
+        let same := a < old && (match mine { Nil => true, _ => false }) && (match at(&base, a) { Some(b) => b.rows == x.rows && b.living == x.living, None => false })
+        if not(same) {
+          changed := true
+          let pages := match mine { Nil => x.pages, _ => with_pages(&x.pages, mine) }
+          Vec::push(&mut out, Arch { types: x.types, layouts: x.layouts, rows: x.rows, living: x.living, pages: pages })
+        } else { match at(&base, a) { Some(b) => Vec::push(&mut out, b), None => {} } }
+      }
+      None => {}
+    }
+    a := a + 1
+  }
+  if changed { &rc out } else { base }
+}
+// A new archetype of types `xs` (ascending), even with no row (a restore
+// keeps the saved archetype order, empty archetypes too).
+pub fn draft_new_archetype(d: &mut Draft, r: &Registry, xs: List(u64)): Result(u64, Text) ! {div, overflow} {
+  var i: u64 := 0
+  var found := false
+  while i < Vec::len(&d.arches) && not(found) { match Vec::get(&d.arches, i) { Some(x) => { found := types_equal(&x.types, xs) }, None => {} }; i := i + 1 }
+  if found { Err("duplicate saved archetype") } else { ensure_archetype(&mut d, &r, xs) }
+}

@@ -1,0 +1,11 @@
+// One phase, Go: peek.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("peek.systems::primary::Go")],
+    systems: [
+      SystemPlacement { phase: phase("peek.systems::primary::Go"), body: system("peek.systems::peek") }
+    ],
+  }
+}

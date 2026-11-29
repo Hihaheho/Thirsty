@@ -1,0 +1,9 @@
+// Stone sits. No system moves it.
+import macros::component { component }
+
+@component!("stone::stone") => instance Component
+pub(open) enum Stone {
+  Block,
+}
+
+// The only constructor.

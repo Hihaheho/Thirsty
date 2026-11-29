@@ -1,0 +1,200 @@
+import std::text_ops { Text }
+import std::base { List }
+import std::list { List }
+import std::builtin::host { argv, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+import api::text { parse_dec }
+import "compiler.taut" { compile_content }
+import "engine.taut" { Engine, new_engine }
+import "io.taut" { list_dir, make_dir, read, write }
+import "observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, observe_world }
+import "play.taut" { advance }
+import "project.taut" { parse_project }
+
+// Runs cells at several sizes and reports time per tick.
+//
+// Built once on the Rust backend, then run (docs/users-guide/running.md):
+//   tauto build --yes --release --backend rust src/bench.taut
+//   target/tauto/run-<hash>/target/release/bench THIRSTY_DIR WORK_DIR TICKS SIZE...
+//
+// THIRSTY_DIR is this directory. For each SIZE the cells project is copied
+// to WORK_DIR/cells-SIZE with field/entities/src/size.taut set to SIZE
+// generated cells, on top of the eleven authored ones. The copy keeps its
+// relative tote paths (a project must name `../totes/api`), so WORK_DIR must
+// hold `totes`, a link to THIRSTY_DIR/totes, made once by hand. WORK_DIR is
+// under THIRSTY_DIR/target (ignored by Git), for example from this directory:
+//   mkdir -p target/bench && ln -s $PWD/totes target/bench/totes
+//   target/tauto/run-<hash>/target/release/bench $PWD $PWD/target/bench 5 8 33 108
+// The engine is built once per size (the compile is reported apart from the
+// ticks), then TICKS ticks run.
+//
+// Besides the time of every tick the report gives the engine's own counts
+// per tick: interpreter instructions, runs started or resumed, host
+// operations answered and commits published. Where the time of a tick goes
+// (interpreter, each host operation, commit, …) is what `thirsty GAME
+// --profile` reports (docs/users-guide/running.md 「profile」).
+
+fn elapsed(since: i64): i64 ! {monotonic_clock, overflow} { perform monotonic_clock() - since }
+
+fn us(ns: i64): Text { handle { Text::of_i64(div(ns, 1000)) } with { overflow() => "?", divzero() => "?" } }
+
+fn copy_tree(source: Text, to: Text): Unit ! {fs_list_dir, fs_read, fs_write, fs_create_dir, fs_stat, stop, div, overflow} {
+  make_dir(to)
+  each(list_dir(source), (name: Text) => {
+    let src := Text::join("", [source, "/", name])
+    let dst := Text::join("", [to, "/", name])
+    match perform fs_stat(src) {
+      Ok(Some(stat)) => match stat.kind {
+        IsDir => if name != "target" { copy_tree(src, dst) }
+        IsFile => if Text::ends_with(name, ".taut") || Text::ends_with(name, ".eure") {
+          write(dst, read(src))
+        }
+        IsOther => #()
+      }
+      _ => perform stop(concat("cannot stat ", src))
+    }
+  })
+}
+
+fn field(project: Text, size: i64): Unit ! {fs_write, stop, div} {
+  write(concat(project, "/field/entities/src/size.taut"),
+    Text::join("", ["// Written by src/bench.taut.\npub fn field_size(): i64 { ", Text::of_i64(size), " }\n"]))
+}
+
+fn built(dir: Text): Engine ! {fs_read, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, fs_list_dir, fs_read_link, proc_run, stop, div, overflow, divzero} {
+  match parse_project(read(concat(dir, "/Thirsty.eure"))) {
+    Err(reason) => perform stop(reason)
+    Ok(project) => match compile_content(dir, project.packages) {
+      Err(reason) => perform stop(reason)
+      Ok(compiled) => match new_engine(project, compiled) {
+        Err(reason) => perform stop(reason)
+        Ok(engine) => engine
+      }
+    }
+  }
+}
+
+// `left` ticks, the time of each added to `times` (newest first).
+fn run_for(e: &mut Engine, left: i64, times: List(i64)): List(i64) ! {monotonic_clock, stop, div, overflow, divzero} {
+  if left <= 0 { List::reverse(times) } else {
+    let start := perform monotonic_clock()
+    match advance(&mut e) {
+      Err(reason) => perform stop(reason)
+      Ok(_) => run_for(&mut e, left - 1, Cons(elapsed(start), times))
+    }
+  }
+}
+
+fn has_component(cs: &List(ObservedComponent), id: Text): Bool {
+  match cs { Nil => false, Cons(c, rest) => c.name == id || has_component(rest, id) }
+}
+fn with_component(es: &List(ObservedEntity), id: Text, n: i64): i64 ! {overflow} {
+  match es { Nil => n, Cons(e, rest) => with_component(rest, id, if has_component(&e.components, id) { n + 1 } else { n }) }
+}
+// How many entities of main's primary namespace have component `id`.
+fn entities_with(e: &Engine, id: Text): i64 ! {div, overflow} {
+  match List::filter((ns: &ObservedNamespace) => ns.primary, &observe_world(e)) {
+    Cons(ns, _) => with_component(&ns.entities, id, 0)
+    Nil => 0
+  }
+}
+
+fn sum(xs: List(i64), n: i64): i64 ! {overflow} {
+  match xs { Nil => n, Cons(x, t) => sum(t, n + x) }
+}
+
+fn per(total: i64, n: i64): i64 ! {divzero} { if n == 0 { 0 } else { div(total, n) } }
+fn per_tick(count: u64, ticks: i64): Text ! {divzero, overflow} { Text::of_i64(per(I64::of_u64(count), ticks)) }
+
+fn line(parts: List(Text)): Unit ! {stdout, div} { print(concat(Text::join("", parts), "\n")) }
+
+fn measure(root: Text, work: Text, ticks: i64, size: i64): Unit ! {
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  monotonic_clock, stdout, stop, div, overflow, divzero,
+} {
+  let dir := Text::join("", [work, "/cells-", Text::of_i64(size)])
+  copy_tree(concat(root, "/cells"), dir)
+  field(dir, size)
+  let c0 := perform monotonic_clock()
+  var e := built(dir)
+  let compile := elapsed(c0)
+  let times := run_for(&mut e, ticks, Nil)
+  line(["size ", Text::of_i64(size), " entities ", Text::of_i64(entities_with(&e, "world::position")),
+    " compile_ms ", Text::of_i64(div(compile, 1000000)), " ticks ", Text::of_i64(ticks)])
+  line(["  tick_us ", Text::join(" ", List::map((t: i64) => us(t), times)), " mean ", us(per(sum(times, 0), ticks))])
+  line(["  per_tick instructions ", per_tick(e.ops, ticks), " runs ", per_tick(e.runs, ticks),
+    " host_operations ", per_tick(e.asks, ticks), " commits ", per_tick(e.commits, ticks)])
+}
+
+fn sizes(xs: List(Text)): List(i64) ! {stop, div} {
+  match xs {
+    Nil => Nil
+    Cons(t, rest) => match handle { parse_dec(t) } with { overflow() => None } {
+      Some(n) => Cons(I64::of_u64(n), sizes(rest))
+      None => perform stop(concat("not a size: ", t))
+    }
+  }
+}
+
+fn measure_all(root: Text, work: Text, ticks: i64, xs: List(i64)): Unit ! {
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  monotonic_clock, stdout, stop, div, overflow, divzero,
+} {
+  match xs { Nil => #(), Cons(size, rest) => { measure(root, work, ticks, size); measure_all(root, work, ticks, rest) } }
+}
+
+// `map`: fixtures/mapbench at each SIZE, the number of entries of the Ordmap
+// in its one WorldState `Big`. Every tick of the fixture sets one key, so
+// the map is full after SIZE ticks: those run first and are not timed, then
+// TICKS ticks are, each updating one key of the full map.
+//   target/tauto/run-<hash>/target/release/bench map THIRSTY_DIR WORK_DIR TICKS SIZE...
+fn measure_map(root: Text, work: Text, ticks: i64, size: i64): Unit ! {
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  monotonic_clock, stdout, stop, div, overflow, divzero,
+} {
+  make_dir(concat(work, "/maps"))
+  let dir := Text::join("", [work, "/maps/map-", Text::of_i64(size)])
+  copy_tree(concat(root, "/fixtures/mapbench"), dir)
+  write(concat(dir, "/map/systems/src/size.taut"),
+    Text::join("", ["// Rewritten by src/bench.taut.\npub fn map_size(): i64 { ", Text::of_i64(size), " }\n"]))
+  var e := built(dir)
+  let filled := run_for(&mut e, size, Nil)
+  let times := run_for(&mut e, ticks, Nil)
+  line(["map ", Text::of_i64(size), " ticks ", Text::of_i64(ticks), " (after ", Text::of_i64(size), " ticks that filled the map, mean ", us(per(sum(filled, 0), size)), " us)"])
+  line(["  tick_us ", Text::join(" ", List::map((t: i64) => us(t), times)), " mean ", us(per(sum(times, 0), ticks))])
+}
+
+fn measure_maps(root: Text, work: Text, ticks: i64, xs: List(i64)): Unit ! {
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  monotonic_clock, stdout, stop, div, overflow, divzero,
+} {
+  match xs { Nil => #(), Cons(size, rest) => { measure_map(root, work, ticks, size); measure_maps(root, work, ticks, rest) } }
+}
+
+fn bench(args: List(Text)): Unit ! {
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  monotonic_clock, stdout, stop, div, overflow, divzero,
+} {
+  match args {
+    Cons(mode, Cons(root, Cons(work, Cons(ticks, rest)))) => if mode == "map" {
+      let n := match sizes([ticks]) { Cons(t, _) => t, Nil => 0 }
+      measure_maps(root, work, n, sizes(rest))
+    } else { bench_cells(args) }
+    _ => bench_cells(args)
+  }
+}
+
+fn bench_cells(args: List(Text)): Unit ! {
+  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+  monotonic_clock, stdout, stop, div, overflow, divzero,
+} {
+  match args {
+    Cons(root, Cons(work, Cons(ticks, rest))) => {
+      let n := match sizes([ticks]) { Cons(t, _) => t, Nil => 0 }
+      measure_all(root, work, n, sizes(rest))
+    }
+    _ => perform stop("usage: bench [map] THIRSTY_DIR WORK_DIR TICKS SIZE...")
+  }
+}
+
+perform main(() => bench(perform argv()))
+

@@ -1,0 +1,163 @@
+import std::base
+import std::list
+import std::text_ops
+import "specs.taut" { Arg, Spec, specs }
+import "../src/compile.taut" { compile }
+import "../src/run.taut" { evaluate, ResultValue }
+import "../src/build.taut" { Part }
+
+// Programs run to their end, and what each gives as a text: a returned value
+// as inspect.taut `display` shows it (`3`, `true`, `"text"`, `0.5`), a
+// failure as `stuck: reason`, a trap as its name, and `exceeded` when the
+// fuel ran out. A program that does not compile is `stuck: reason` too.
+fn rendered(v: ResultValue): Text {
+  match v {
+    Returned(t) => t
+    Failed(e) => concat("stuck: ", e)
+    Trap(e) => e
+    ExceededRun => "exceeded"
+  }
+}
+fn compare(src: Text, xs: List(Part), back: i64): Text ! {div} {
+  handle {
+    match compile(src) {
+      Err(e) => concat("stuck: ", e),
+      Ok(img) => rendered(evaluate(&img, 0, xs, back).value)
+    }
+  } with { overflow() => "unexpected overflow", divzero() => "unexpected divzero" }
+}
+
+// What the specs of tests/specs.taut give.
+fn wanted_of(name: Text): Option(Text) ! {div} {
+  let table := [
+    #("add", "3"), #("pick yes", "10"), #("pick no", "20"), #("nest", "8"), #("spin", "3"), #("spin fuel", "exceeded"),
+    #("spin zero", "0"), #("spin long", "50"), #("and cut", "2"), #("div zero", "stuck: div0"), #("overflow", "stuck: overflow"),
+    #("call", "42"), #("nested call", "43"), #("too few", "stuck: too few arguments"), #("match zero", "10"), #("match other", "20"),
+    #("handle", "4"), #("handle call", "4"), #("drop", "drop"), #("builtins", "3"), #("abortive other arm", "7"),
+    #("bad source", "stuck: macro-syntax-expected-found")
+  ]
+  match List::filter((p: &(Text × Text)) => p.fst == name, &table) { Cons(p, _) => Some(p.snd), Nil => None }
+}
+fn cases(xs: List(Spec)): Unit ! {div, test} {
+  match xs {
+    Nil => {}
+    Cons(s, rest) => {
+      if not(Text::starts_with(s.source, "op ")) || s.name == "abortive other arm" || s.name == "handle" || s.name == "handle call" || s.name == "drop" {
+        perform test(s.name, () => {
+          let argv := List::map((a: Arg) => match a { AInt(n) => PInt(n), ABool(b) => PBool(b), AAdapter(_) => PUnit }, s.args)
+          let got := compare(s.source, argv, s.back)
+          match wanted_of(s.name) {
+            Some(wanted) => expect(got == wanted, Text::join("", ["gave `", got, "`, expected `", wanted, "`"]))
+            None => expect(false, concat("no expected result is written down for this spec; it gave ", got))
+          }
+        })
+      }
+      cases(rest)
+    }
+  }
+}
+cases(specs())
+
+fn run(source: Text, xs: List(Part)): Text ! {div} { compare(source, xs, 8) }
+fn softmax(): Text {
+  "fn share@0(v#0: Float, top#1: Float, other#2: Float): Float S = { let e#3: Float := builtin Float::exp(div<Float>(sub<Float>(v#0, top#1), 0.05)): Float; let o#4: Float := builtin Float::exp(div<Float>(sub<Float>(other#2, top#1), 0.05)): Float; div<Float>(e#3, add<Float>(e#3, o#4)) }"
+}
+
+perform test("Float arithmetic and exp", () => {
+  let got := run(softmax(), [PFloat(1.0), PFloat(1.0), PFloat(1.0)])
+  expect(got == "0.5", got)
+})
+
+perform test("a Float comparison picks by a draw", () => {
+  let source := "fn pick@0(u#0: Float, share#1: Float): i64 S = if lt(u#0, share#1) then 1i64 else 2i64"
+  let a := run(source, [PFloat(0.25), PFloat(0.5)])
+  let b := run(source, [PFloat(0.75), PFloat(0.5)])
+  expect(a == "1" && b == "2", concat(a, b))
+})
+
+perform test("Float of an integer and back", () => {
+  let source := "fn f@0(n#0: i64, d#1: i64): i64 S = builtin I64::of_float(builtin Float::floor(div<Float>(builtin Float::of_i64(n#0): Float, builtin Float::of_i64(d#1): Float)): Float): i64"
+  let got := run(source, [PInt(7), PInt(2)])
+  expect(got == "3", got)
+})
+
+perform test("I64::of_float traps outside i64", () => {
+  let source := "fn f@0(x#0: Float): i64 S = builtin I64::of_float(x#0): i64"
+  let got := run(source, [PFloat(1.0e300)])
+  expect(got == "stuck: Float outside i64", got)
+})
+
+perform test("negation and the literals nan and inf", () => {
+  let a := run("fn f@0(x#0: Float): Float S = neg<Float>(x#0)", [PFloat(2.5)])
+  let b := run("fn f@0(): Bool S = eq(nan, nan)", Nil)
+  let c := run("fn f@0(): Bool S = lt(1.0, inf)", Nil)
+  expect(a == "-2.5" && b == "false" && c == "true", Text::join(" ", [a, b, c]))
+})
+
+perform test("mixing Float and i64 stops", () => {
+  let got := run("fn f@0(x#0: Float, n#1: i64): Bool S = lt(x#0, n#1)", [PFloat(1.0), PInt(1)])
+  expect(got == "stuck: expected i64", got)
+})
+
+perform test("mod is the remainder towards zero", () => {
+  let source := "fn f@0(a#0: i64, b#1: i64): i64 S = builtin mod(a#0, b#1): i64"
+  let a := run(source, [PInt(-7), PInt(3)])
+  let b := run(source, [PInt(7), PInt(3)])
+  let c := run(source, [PInt(7), PInt(0)])
+  expect(a == "-1" && b == "1" && c == "stuck: div0", Text::join(" ", [a, b, c]))
+})
+
+perform test("integer conversions check the range", () => {
+  let a := run("fn f@0(n#0: i64): i32 S = builtin I32::of_i64(n#0): i32", [PInt(3000000000)])
+  let b := run("fn f@0(n#0: i64): u64 S = builtin U64::of_i64(n#0): u64", [PInt(5)])
+  let c := run("fn f@0(n#0: i64): Text S = builtin Text::of_i64(n#0): Text", [PInt(-4)])
+  expect(a == "stuck: overflow" && b == "5" && c == "\"-4\"", Text::join(" ", [a, b, c]))
+})
+
+perform test("a Float division by zero traps as Tauto's does", () => {
+  let got := run("fn f@0(x#0: Float): Float S = div<Float>(x#0, 0.0)", [PFloat(1.0)])
+  expect(got == "stuck: div0", got)
+})
+
+perform test("Text::compare orders texts", () => {
+  let source := "fn f@0(a#0: Text, b#1: Text): Bool S = lt(builtin Text::compare(a#0, b#1): i64, 0i64)"
+  let a := run(source, [PText("apple"), PText("pear")])
+  let b := run(source, [PText("pear"), PText("apple")])
+  expect(a == "true" && b == "false", concat(a, b))
+})
+
+perform test("concat joins two texts", () => {
+  let source := "fn name@0(): Text S = { let id#0 := builtin concat(\"cell-\", \"7\"): Text; copy id#0 }"
+  let result := compare(source, Nil, 4)
+  expect(result == "\"cell-7\"", result)
+})
+perform test("a closure called inside an expression returns its value", () => {
+  let source := "fn main@0(a#0: i64): Bool S = { let p#1 := closure(ref x#2: &i64) -> Bool as fn(&i64) -> Bool copy S => lt(3i64, x#2); any@1(move p#1, a#0) tier S: Bool }\nfn any@1(p#0: fn(&i64) -> Bool shared S, n#1: i64): Bool S = if p#0(&n#1): Bool then true else false"
+  let yes := compare(source, [PInt(5)], 4)
+  let no := compare(source, [PInt(2)], 4)
+  expect(yes == "true" && no == "false", concat(concat(yes, " / "), no))
+})
+
+perform test("a pure nested call turns its exhausted back fuel into a stuck result", () => {
+  let src := "fn root@0(): i64 S = add<i64>(loop@1() tier S: i64, 1i64)\nfn loop@1(): i64 S = { var i#0: i64 := 0i64; while lt(i#0, 2i64) do { set i#0 := add<i64>(i#0, 1i64); }; i#0 }"
+  let got := compare(src, Nil, 0)
+  expect(got == "stuck: exceeded", got)
+})
+
+perform test("equal texts allocated at different addresses", () => {
+  let src := "fn same@0(a#0: Text, b#1: Text): Bool S = eq(a#0, b#1)"
+  let got := compare(src, [PText("猫"), PText("猫")], 4)
+  expect(got == "true", got)
+})
+
+perform test("entering an earlier match arm charges a back edge, as the decision graph does", () => {
+  let src := "fn f@0(n#0: i64): i64 S = match n#0 { 0 => 10i64, _ => 20i64, }"
+  let got := compare(src, [PInt(0)], 0)
+  expect(got == "exceeded", got)
+})
+
+perform test("LLVM NIR for a Pair borrowing a frame local", () => {
+  let source := "fn first@1(n#2: i64): i64 S = {\n  let p#3 := Pair::Mk(fst = &n#2, snd = 2i64): Pair(&i64, i64);\n  {\n    let dropped_after#4294967295 := {\n      let anf#4 := copy deref(&(p#3.fst[0]: &i64)): &i64;\n      copy deref(move anf#4): i64\n    };\n    builtin drop(move p#3): Unit;\n    move dropped_after#4294967295\n  }\n}\n"
+  let result := run(source, [PInt(37)])
+  expect(result == "37", result)
+})

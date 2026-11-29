@@ -1,0 +1,186 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Save and load of the engine's worlds (persistence.md 「save と load」). Run
+// from thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler. fixtures/spawning says what each tick does; at tick 3 `napper`
+// parks in wait(2) with the tick in a local and wakes at tick 5.
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import api::text { find_from, replace }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import api::entity_spec { InitField, InitScalar }
+import "harness.taut" { after_io, load_into, loaded_only, parked_in, save_of, started, stepped, text_of }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/spawning/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/spawning", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
+
+fn steps(e: Engine, n: i64): Engine ! {div, overflow, scenario_failed} {
+  if n <= 0 { e } else { steps(step(e), handle { n - 1 } with { overflow() => 0 }) }
+}
+
+fn load(e: Engine, text: Text): Engine ! {div, overflow, scenario_failed} { result(loaded_only(e, text)) }
+
+// The save `text` with another shape hash for the stored type `id`: the first
+// character of the hash, the text token after the type's ID and version in
+// the list of types, is changed.
+fn with_other_shape(text: Text, id: Text): Text ! {div, overflow, scenario_failed} {
+  match find_from(text, id, 0) {
+    None => perform scenario_failed(concat("the save does not name the type ", id))
+    Some(at) => match find_from(text, ":", at + Text::len(id)) {
+      None => perform scenario_failed("the save has no shape hash after the type")
+      Some(colon) => {
+        let first := Text::slice_or_empty(text, colon + 1, colon + 2)
+        Text::join("", [Text::slice_or_empty(text, 0, colon + 1), if first == "0" { "1" } else { "0" }, Text::slice_or_empty(text, colon + 2, Text::len(text))])
+      }
+    }
+  }
+}
+
+// Why the engine refuses the save `text`; "" when it loads it.
+fn refused(e: &mut Engine, text: Text): Text ! {div, overflow} {
+  match load_into(&mut e, text) { Ok(_) => "", Err(m) => m }
+}
+
+fn persist_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("persist.taut::a saved world loads back as it was and goes on as the uninterrupted one", () => {
+  handle {
+    var t3 := steps(boot(), 4)
+    expect(Nat::eq(parked_in(&t3, "main"), 1), "napper is parked at the save")
+    let text := result(save_of(&mut t3))
+    let at_save := text_of(&t3)
+    let uninterrupted := steps(t3, 3)
+    // Another engine, at another tick, takes the save.
+    let other := steps(boot(), 1)
+    let back := load(other, text)
+    expect(text_of(&back) == at_save, concat("after the load\n", text_of(&back)))
+    let resumed := steps(back, 3)
+    // napper resumed at tick 5 with its local; the ahead world's next spawn
+    // got the same ID; every Query order is the same, so is the inspect text.
+    expect(text_of(&resumed) == text_of(&uninterrupted), concat("three ticks after the load\n", text_of(&resumed)))
+    expect(resumed.diagnostics == Nil, Text::join(" | ", resumed.diagnostics))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn persist_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("persist.taut::a damaged or unfitting save is refused and the running world stays", () => {
+  handle {
+    var t1 := steps(boot(), 2)
+    let text := result(save_of(&mut t1))
+    expect(refused(&mut t1, "this is not a save") != "", "a damaged file")
+    let cut := Text::slice_or_empty(text, 0, handle { div(Text::len(text), 2) } with { divzero() => 0 })
+    expect(refused(&mut t1, cut) != "", "half a file")
+    // A save is a stream of tokens that carry their lengths (api::codec), so
+    // a text in it is replaced by one of the same length.
+    let renamed := replace(text, "spawning::kid", "spawning::kix")
+    let unknown := refused(&mut t1, renamed)
+    expect(Text::starts_with(unknown, "the save has a stored type the running program does not register: spawning::kix"), unknown)
+    let unfitting := refused(&mut t1, with_other_shape(text, "spawning::kid"))
+    expect(Text::starts_with(unfitting, "a saved value does not fit the current definition of spawning::kid"), unfitting)
+    // The engine the refusals were made against is unchanged.
+    expect(text_of(&step(t1)) == text_of(&steps(boot(), 3)), "the running world goes on")
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+
+fn boot_saving(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/saving/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/saving", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+// One tick, then what the engine process does between ticks.
+fn tick_io(e: Engine): Engine ! {div, overflow, scenario_failed, fs_read, fs_write, fs_rename} { after_io(step(e)) }
+
+fn main_state(e: &Engine, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} {
+  let seen := find_ns(observe_world_of(e, "main"), "main::main")
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &seen.states) {
+    Cons(p, _) => int_of(p.value.fields, field)
+    Nil => -1
+  }
+}
+
+fn find_ns(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find_ns(rest, name) } }
+}
+
+fn int_of(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_of(rest, name) }
+  }
+}
+
+fn persist_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("persist.taut::content saves and loads: Saved now, Loaded after the load, ToteLoaded once per tote", () => {
+  handle {
+    let t0 := tick_io(boot_saving())
+    expect(main_state(&t0, "Hellos", "n") == 1, "ToteLoaded before the first tick")
+    let t1 := tick_io(t0)
+    expect(match t1.diagnostics { Cons(d, Nil) => d == "save was requested while another save or load is in progress; saving.systems::again does not continue", _ => false }, Text::join(" | ", t1.diagnostics))
+    expect(main_state(&t1, "Again", "n") == -1, "the refused caller does not continue")
+    let t2 := tick_io(t1)
+    expect(main_state(&t2, "Rec", "saved") == 1 && main_state(&t2, "Rec", "loaded") == 0, "save returns Saved")
+    let t3 := tick_io(t2)
+    expect(t3.diagnostics == Nil, Text::join(" | ", t3.diagnostics))
+    // The load put back the world of the save, at tick 2, Rec not yet set.
+    expect(main_state(&t3, "Rec", "saved") == -1 && main_state(&t3, "AfterLoad", "n") == -1, "the loaded world; load's caller does not continue")
+    let t4 := tick_io(t3)
+    expect(main_state(&t4, "Rec", "loaded") == 1 && main_state(&t4, "Rec", "saved") == 0 && main_state(&t4, "Rec", "tick") == 2, "save returns Loaded after the load")
+    expect(main_state(&t4, "Hellos", "n") == 2, "ToteLoaded once more after the load")
+    expect(t4.diagnostics == Nil, Text::join(" | ", t4.diagnostics))
+    match perform fs_remove("fixtures/saving/world.save") { Ok(_) => #(), Err(_) => expect(false, "the save was written") }
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn persist_test_4(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("persist.taut::a continuation whose code cannot be read is dropped, its system starts again, and the load says so", () => {
+  handle {
+    var t3 := steps(boot(), 4)
+    let text := result(save_of(&mut t3))
+    // Both forms of the code damaged, each by a text of the same length: the
+    // ISA image no longer has its checksum, and the NIR it would be rebuilt
+    // from no longer parses.
+    let unreadable := replace(replace(text, "data shared enum List<", "dxta shared enum List<"), "kthirsty-isa;", "kthirsty-isb;")
+    if unreadable == text { perform scenario_failed("the save holds no code to damage") }
+    var other := steps(boot(), 1)
+    let notes := result(load_into(&mut other, unreadable))
+    expect(List::any((m: &Text) => Text::ends_with(m, "could not be read; the system starts from the top"), &notes), Text::join(" | ", notes))
+    let later := steps(other, 3)
+    expect(main_state(&later, "Woke", "n") == -1, "napper's wait was dropped; it starts from the top and never wakes")
+    expect(Nat::eq(parked_in(&later, "main"), 0), "nothing parked")
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn persist_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  persist_test_1()
+  persist_test_2()
+  persist_test_3()
+  persist_test_4()
+}

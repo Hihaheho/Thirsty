@@ -1,0 +1,10 @@
+// Fixture for cases/events.taut: same-world triggers (declarations.md 「trigger」).
+
+@ simulation
+tick-duration-ms = 50
+
+@ defaults.schedule
+phase: events.systems::primary::Go
+
+@ content
+mods = ["events"]

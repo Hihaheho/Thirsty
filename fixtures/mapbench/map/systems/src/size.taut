@@ -1,0 +1,2 @@
+// Rewritten by src/bench.taut.
+pub fn map_size(): i64 { 100 }

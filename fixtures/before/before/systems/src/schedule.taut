@@ -1,0 +1,9 @@
+// One phase, Go: `script`.
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: [phase("before.systems::primary::Go")],
+    systems: [SystemPlacement { phase: phase("before.systems::primary::Go"), body: system("before.systems::script") }],
+  }
+}

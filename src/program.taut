@@ -1,0 +1,472 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NCtor, NData, NField, NTy, n_ty_eq }
+import api::entity_spec { ComponentType }
+import api::worlds { PhaseSubscription, WorldRead }
+import scheduler::schedule { Phase, PlanInput }
+import repr::host { Entry }
+import api::text { split_text }
+import "stores/worlds.taut" { Filters, RowFilter, FilterTerm, filter_of_terms, filters_of_list, filters_types, no_filters }
+import "compiler.taut" { CompiledAction, CompiledEntry, EntryKind }
+import "content.taut" {
+  Availability, ReadDef, TriggerDef, build_error, find_pool,
+  check_cross_reads, check_cross_world, check_trigger_phases, check_world_graph,
+}
+import "project.taut" { Project, with_namespaces }
+import "registration.taut" { Registered, WorldNamespace, WorldPool, main_of }
+import "schema.taut" { ComponentSchema }
+import "readers.taut" { Target, install_error }
+import "placement.taut" { BoundType }
+import "starts.taut" { StartQuery, StartRows }
+
+// What the installed content says, decoded, and the checks an install makes
+// of it.
+
+// Where a standing system starts (namespaces.md 「配置」). Without an
+// explicit placement it is a candidate in every namespace of every world,
+// and its effect row decides where it actually starts: the registration
+// `@system!` writes lists the facts of the row (`runs`) and performs its
+// queries in a closure it never calls, whose operations give their row types
+// (src/starts.taut), however the row writes them.
+// - `QueryBound`: it has `query(Q)` entries (performed, or declared with
+//   `^query(Q)`) or `query_across(Q)` entries. It starts in a namespace that
+//   holds an entity matching one of its `query` row types, or, for
+//   `query_across`, when any active namespace of the world does. Other
+//   entries (state, `spawn`, …) do not matter.
+// - `ByCells`: no query entry, but `world_state_get(T)` entries; it starts
+//   where the namespace has at least one of those WorldState cells.
+// - `Everywhere`: `@system!("name, always")`, or a query-bound system for one
+//   of whose row types the generation has no plan (starting it is never wrong).
+// A system with none of these is a registration error.
+pub(open) enum RunGate { QueryBound, ByCells, Everywhere }
+// The rule of one system, with its filters in the world's type numbers.
+// `cells` are the WorldState types of a `ByCells` system as its effect row
+// names them.
+pub(open) struct RunRule {
+  name: Text, gate: RunGate, local: Filters, across: Filters,
+  cells: List(Text), components: List(u64)
+}
+
+pub(open) struct Program {
+  project: Project, schedule: PlanInput, placements: List(Availability),
+  components: List(ComponentType), schemas: List(ComponentSchema),
+  actions: List(CompiledAction), registered: Registered,
+  // The systems and the triggers, as the host knows them (registration name
+  // and compiled function), in registration order.
+  systems: List(Entry), trigger_entries: List(Entry),
+  // The cross-world triggers with their `PhaseDone` subscription.
+  triggers: List(TriggerDef),
+  // The first parameter type of each trigger, by registration name, and the
+  // triggers registered `after_commit`: what the same-world listeners are
+  // built from.
+  events: List(Text × NTy), independent: List(Text),
+  reads: List(ReadDef),
+  rules: List(RunRule), run_index: List(u64 × List(Text)),
+  // The triggers of `ToteLoaded`, in registration order.
+  loaded: List(Text),
+  while_paused: List(Text)
+}
+
+// ---- placements ------------------------------------------------------------
+
+fn find_world(ws: &List(WorldPool), id: Text): Option(WorldPool) {
+  match ws { Nil => None, Cons(w, t) => if w.id == id { Some(w) } else { find_world(t, id) } }
+}
+fn slots_from(names: List(Text), slot: Nat): List(WorldNamespace) {
+  match names { Nil => Nil, Cons(_, t) => Cons(WorldNamespace { slot: slot }, slots_from(t, Succ(slot))) }
+}
+fn every_namespace(r: &Registered, world: Text): List(WorldNamespace) {
+  match find_world(&r.worlds, world) { Some(w) => slots_from(w.names, Zero), None => Nil }
+}
+fn is_primary(t: &Target): Bool { match t { OnPrimary => true, _ => false } }
+fn in_worlds(r: &Registered, name: Text, xs: &List(Target)): List(Text) ! {install_error} {
+  match xs {
+    Nil => Nil
+    Cons(c, t) => match c {
+      OnWorld(id) => match find_world(&r.worlds, id) {
+        Some(_) => Cons(id, in_worlds(r, name, t))
+        None => perform install_error(Text::join("", ["placement of ", name, " names world ", id, ", which no tote registers (^world takes a struct that carries @world!, or Main)"]))
+      }
+      _ => in_worlds(r, name, t)
+    }
+  }
+}
+fn named_targets(r: &Registered, xs: List(Target)): List(Text × WorldNamespace) ! {install_error} {
+  match xs {
+    Nil => Nil
+    Cons(c, t) => match c {
+      OnNamed(id) => match find_pool(&r.worlds, id) {
+        Some(found) => Cons(found, named_targets(r, t))
+        None => perform install_error(concat("unknown namespace ", id))
+      }
+      _ => named_targets(r, t)
+    }
+  }
+}
+
+// A placement names namespaces of one world at most. `OnWorld(id)` names
+// that world (`^world(W)`): alone it means every namespace of it, with
+// `OnPrimary` its primary, with `OnNamed` those of its namespaces.
+pub fn placement_of(name: Text, r: &Registered, xs: List(Target)): Availability ! {install_error} {
+  let primary := List::any((c: &Target) => is_primary(c), &xs)
+  let worlds := in_worlds(r, name, &xs)
+  let named := named_targets(r, xs)
+  let found := List::append(List::map((w: Text) => #(w, WorldNamespace { slot: Zero }), worlds), named)
+  match found {
+    Nil => Availability { name: name, world: "", primary: primary, targets: Nil }
+    Cons(first, _) => {
+      if List::any((t: &(Text × WorldNamespace)) => t.fst != first.fst, &found) {
+        perform install_error(Text::join("", ["placement of ", name, " names namespaces of two worlds; content runs in one world"]))
+      }
+      let targets := match #(named, primary) {
+        #(Nil, false) => every_namespace(r, first.fst)
+        _ => List::map((t: Text × WorldNamespace) => t.snd, named)
+      }
+      Availability { name: name, world: first.fst, primary: primary, targets: targets }
+    }
+  }
+}
+
+// ---- checks of the collected content ----------------------------------------
+
+// An operation the engine answers itself: of the store (`query`, `insert`,
+// `spawn`, the rows of a query, …) or of State and WorldState. The name is as
+// the compiler writes it: `insert@Position` is `insert` at the type `Position`.
+fn op_at(name: Text, op: Text): Bool ! {div} { name == op || Text::starts_with(name, concat(op, "@")) }
+fn is_store_operation(name: Text): Bool ! {div} {
+  name == "place_here" || name == "api::src::world::place_here" || name == "spawn" || name == "api::src::world::spawn" ||
+    name == "despawn" || name == "api::src::world::despawn" ||
+    op_at(name, "query_in_world") || op_at(name, "query") || op_at(name, "query_across") ||
+    op_at(name, "insert") || op_at(name, "update") || op_at(name, "remove") ||
+    op_at(name, "get") || name == "thirsty::rows_iter" || name == "thirsty::world_rows_iter"
+}
+fn is_state_operation(name: Text): Bool ! {div} {
+  op_at(name, "state_get") || op_at(name, "state_set") || op_at(name, "world_state_get") || op_at(name, "world_state_set")
+}
+
+pub fn validate_action_names(actions: List(CompiledAction), systems: &List(Entry)): Unit ! {install_error, div} {
+  match actions {
+    Nil => #()
+    Cons(action, rest) => {
+      let name := action.operation
+      if is_store_operation(name) || is_state_operation(name) || name == "wait" || name == "commit" ||
+          name == "sync_world" || name == "send_to_world" || name == "world_inbox" || name == "present_frame" || name == "pause_world" || name == "pause_world_of" || name == "resume_world" || name == "run_context" || name == "namespace_count" ||
+          name == "branch_namespace" || name == "set_namespace_active" || name == "set_primary_namespace" ||
+          name == "entity_not_found" || name == "component_not_found" ||
+          name == "component_already_exists" {
+        perform install_error(concat("action uses a reserved engine operation: ", name))
+      }
+      if List::any((entry: &Entry) => entry.registration == action.registration, systems) {
+        perform install_error(concat("registration names both a system and an action: ", action.registration))
+      }
+      validate_action_names(rest, systems)
+    }
+  }
+}
+
+pub fn validate_availability(
+  systems: &List(Entry), triggers: &List(Entry), actions: &List(CompiledAction), placements: List(Availability)
+): Unit ! {install_error} {
+  match placements {
+    Nil => #()
+    Cons(p, rest) => {
+      if List::any((other: &Availability) => other.name == p.name, &rest) {
+        perform install_error(concat("duplicate placement: ", p.name))
+      }
+      let system := List::any((entry: &Entry) => entry.registration == p.name, systems)
+      let action := List::any((entry: &CompiledAction) => entry.registration == p.name, actions)
+      let trigger := List::any((entry: &Entry) => entry.registration == p.name, triggers)
+      let one := (system && not(action || trigger)) || (action && not(system || trigger)) || (trigger && not(system || action))
+      if not(one) {
+        perform install_error(concat("placement must name one system, action or trigger: ", p.name))
+      }
+      validate_availability(systems, triggers, actions, rest)
+    }
+  }
+}
+
+fn subscription_of(subs: &List(Text × PhaseSubscription), name: Text): Option(PhaseSubscription) {
+  match subs { Nil => None, Cons(s, t) => if s.fst == name { Some(s.snd) } else { subscription_of(t, name) } }
+}
+
+fn check_subscribers(subs: &List(Text × PhaseSubscription), entries: &List(Entry)): Unit ! {install_error} {
+  match subs {
+    Nil => #()
+    Cons(s, rest) => {
+      if not(List::any((t: &Entry) => t.registration == s.fst, entries)) {
+        perform install_error(concat("subscription without its trigger: ", s.fst))
+      }
+      check_subscribers(rest, entries)
+    }
+  }
+}
+
+// Whether the first parameter of trigger `name` is a `PhaseDone` (or missing):
+// such a trigger needs its subscription.
+pub fn is_phase_done_event(events: &List(Text × NTy), name: Text): Bool ! {div} {
+  match events {
+    Nil => true
+    Cons(e, t) => if e.fst == name {
+      match &e.snd { NData(owner, _) => owner == "PhaseDone" || Text::ends_with(owner, "::PhaseDone"), _ => true }
+    } else { is_phase_done_event(t, name) }
+  }
+}
+pub fn event_of(events: &List(Text × NTy), name: Text): Option(NTy) {
+  match events { Nil => None, Cons(e, t) => if e.fst == name { Some(e.snd) } else { event_of(t, name) } }
+}
+
+fn defs_of(
+  entries: List(Entry), subs: &List(Text × PhaseSubscription), systems: &List(Entry), r: &Registered, events: &List(Text × NTy)
+): List(TriggerDef) ! {install_error, div} {
+  match entries {
+    Nil => Nil
+    Cons(t, rest) => {
+      if List::any((s: &Entry) => s.registration == t.registration, systems) {
+        perform install_error(concat("registration names both a system and a trigger: ", t.registration))
+      }
+      match subscription_of(subs, t.registration) {
+        None => if is_phase_done_event(events, t.registration) {
+          perform install_error(concat("trigger has no event the engine runs; write PhaseDone(World, Phase) as its first parameter type: ", t.registration))
+        } else { defs_of(rest, subs, systems, r, events) }
+        Some(sub) => {
+          if not(List::any((w: &WorldPool) => w.id == sub.world, &r.worlds)) {
+            perform install_error(Text::join("", ["trigger ", t.registration, " subscribes to unknown world ", sub.world]))
+          }
+          Cons(TriggerDef { name: t.registration, subscription: sub }, defs_of(rest, subs, systems, r, events))
+        }
+      }
+    }
+  }
+}
+
+// Every trigger needs its event: a `PhaseDone(World, Phase)` subscription of
+// a registered world, or a data event (read by the listeners). Every
+// subscription names a trigger.
+pub fn trigger_defs(
+  entries: List(Entry), subs: &List(Text × PhaseSubscription), systems: &List(Entry), r: &Registered, events: &List(Text × NTy)
+): List(TriggerDef) ! {install_error, div} {
+  check_subscribers(subs, &entries)
+  defs_of(entries, subs, systems, r, events)
+}
+
+pub fn check_reads(ds: &List(ReadDef), content: &List(Entry), r: &Registered): Unit ! {install_error} {
+  match ds {
+    Nil => #()
+    Cons(d, rest) => {
+      if not(List::any((x: &Entry) => x.registration == d.name, content)) {
+        perform install_error(concat("world reads without their system or trigger: ", d.name))
+      }
+      if not(List::any((w: &WorldPool) => w.id == d.read.world, &r.worlds)) {
+        perform install_error(Text::join("", [d.name, " reads world ", d.read.world, ", which is not registered"]))
+      }
+      check_reads(rest, content, r)
+    }
+  }
+}
+
+// The cross-world rules (worlds.md 「登録」; src/content.taut).
+pub fn check_worlds(
+  r: &Registered, triggers: &List(TriggerDef), reads: &List(ReadDef), placements: &List(Availability)
+): Unit ! {install_error, div} {
+  handle {
+    check_cross_world(triggers, reads, placements)
+    check_cross_reads(reads, placements)
+    check_world_graph(r, triggers, reads, placements)
+  } with { build_error(m) => perform install_error(m) }
+}
+pub fn check_phases(ts: &List(TriggerDef), phases: &List(Phase)): Unit ! {install_error} {
+  handle { check_trigger_phases(ts, phases) } with { build_error(m) => perform install_error(m) }
+}
+
+// The project with the main world's namespace pool from the registrations.
+pub fn registered_project(p: Project, r: &Registered): Project ! {install_error} {
+  let main := main_of(r)
+  match with_namespaces(p, main.names, main.primary) { Ok(q) => q, Err(m) => perform install_error(m) }
+}
+
+// ---- triggers ---------------------------------------------------------------
+
+fn has_name(xs: &List(Text), name: Text): Bool { match xs { Nil => false, Cons(x, t) => x == name || has_name(t, name) } }
+
+// The triggers registered as independent: those whose registration says `after_commit`.
+pub fn start_names(entries: List(CompiledEntry)): List(Text) {
+  match entries { Nil => Nil, Cons(e, rest) => match e.kind { StartEntry => Cons(e.name, start_names(rest)), _ => start_names(rest) } }
+}
+
+pub fn is_tote_loaded(t: &NTy): Bool {
+  match t { NData(owner, _) => owner == "ToteLoaded" || Text::ends_with(owner, "::ToteLoaded"), _ => false }
+}
+
+pub fn tote_loaded_names(xs: &List(Entry), events: &List(Text × NTy)): List(Text) ! {div} {
+  match xs {
+    Nil => Nil
+    Cons(t, rest) => match event_of(events, t.registration) {
+      Some(ty) => if is_tote_loaded(&ty) { Cons(t.registration, tote_loaded_names(rest, events)) } else { tote_loaded_names(rest, events) }
+      None => tote_loaded_names(rest, events)
+    }
+  }
+}
+
+// A tote is named as its systems are (`spawning.systems` for the package path
+// `spawning/systems`).
+pub fn tote_names(packages: List(Text)): List(Text) ! {div, overflow} {
+  match packages { Nil => Nil, Cons(p, t) => Cons(Text::join(".", split_text(p, "/")), tote_names(t)) }
+}
+
+// ---- run rules ----------------------------------------------------------------
+
+// The systems whose facts say `while_paused` (`@system!("name, while_paused")`).
+pub fn paused_systems(facts: &List(Text × List(Text))): List(Text) ! {div} {
+  match facts {
+    Nil => Nil
+    Cons(f, rest) => if List::any((x: &Text) => x == "while_paused", &f.snd) { Cons(f.fst, paused_systems(rest)) } else { paused_systems(rest) }
+  }
+}
+
+fn facts_of(xs: &List(Text × List(Text)), name: Text): Option(List(Text)) {
+  match xs { Nil => None, Cons(x, t) => if x.fst == name { Some(x.snd) } else { facts_of(t, name) } }
+}
+
+fn fact_names(facts: &List(Text), prefix: Text): List(Text) ! {div} {
+  match facts {
+    Nil => Nil
+    Cons(f, rest) => {
+      let tail := fact_names(rest, prefix)
+      if Text::starts_with(f, prefix) { Cons(Text::slice_or_empty(f, Text::len(prefix), Text::len(f)), tail) } else { tail }
+    }
+  }
+}
+
+// The world type number of component type `t`, if it is one.
+fn stored(types: &List(BoundType), t: NTy): Option(u64) ! {div} {
+  match types { Nil => None, Cons(x, rest) => if n_ty_eq(x.ty, t) { Some(x.world) } else { stored(rest, t) } }
+}
+
+// The clauses a field of a query row adds, by its type; nothing when the
+// field makes the struct no query row. This is the rule of the
+// query plan (src/stores/rows.taut `plan_query`), read from the compiled type alone: the
+// sharing of executions (src/sharing.taut) decides by it once per package.
+mutual {
+  fn field_clauses(types: &List(BoundType), t: NTy): Option(List(FilterTerm)) ! {div} {
+    match t {
+      NRef(inner) => field_clauses(types, inner)
+      NOption(inner) => match stored(types, match inner { NRef(t) => t, _ => inner }) { Some(k) => Some([MayHaveType(k)]), None => None }
+      NPair(a, b) => match #(field_clauses(types, a), field_clauses(types, b)) { #(Some(x), Some(y)) => Some(List::append(x, y)), _ => None }
+      NData(name, args) => match args {
+        Nil => if name == "Entity" { Some(Nil) } else { required(types, t) }
+        Cons(inner, Nil) => if name == "With" || name == "Without" || name == "Has" {
+          match stored(types, inner) {
+            Some(k) => Some([if name == "With" { WithType(k) } else if name == "Without" { WithoutType(k) } else { HasType(k) }])
+            None => None
+          }
+        } else { required(types, t) }
+        _ => required(types, t)
+      }
+      _ => required(types, t)
+    }
+  }
+  fn required(types: &List(BoundType), t: NTy): Option(List(FilterTerm)) ! {div} {
+    match stored(types, t) { Some(k) => Some([NeedsType(k)]), None => None }
+  }
+}
+fn fields_clauses(types: &List(BoundType), fs: List(NField)): Option(List(FilterTerm)) ! {div} {
+  match fs {
+    Nil => Some(Nil)
+    Cons(f, rest) => match #(field_clauses(types, f.ty), fields_clauses(types, rest)) { #(Some(x), Some(y)) => Some(List::append(x, y)), _ => None }
+  }
+}
+// The filter of a query row with the fields `fs` (the concrete fields of its
+// type: src/starts.taut `concrete_fields`), or nothing when it is no query
+// row.
+pub fn fields_filter(types: &List(BoundType), fs: List(NField)): Option(RowFilter) ! {div} {
+  match fields_clauses(types, fs) { Some(cs) => Some(filter_of_terms(cs)), None => None }
+}
+
+fn name_leaf(name: Text): Text ! {div} {
+  match List::last(Text::split_on(name, 58)) { Some(s) => s, None => name }
+}
+
+// The filters of the queries that are (`across`) or are not `query_across`,
+// or nothing when the generation has no plan for one of them.
+fn filters_of(qs: &List(StartQuery), across: Bool): Option(List(RowFilter)) ! {div} {
+  match qs {
+    Nil => Some(Nil)
+    Cons(q, rest) => match filters_of(rest, across) {
+      None => None
+      Some(more) => if q.across == across { match q.filter { Ok(f) => Some(Cons(f, more)), Err(_) => None } } else { Some(more) }
+    }
+  }
+}
+
+// The rule of system `name` from the facts its registration's `runs` lists
+// and the queries of its row (src/starts.taut): each query's filter is the
+// one of the plan its execution uses.
+fn run_rule(name: Text, facts: List(Text), queries: List(StartQuery)): RunRule ! {install_error, div, overflow} {
+  let cells := fact_names(&facts, "s:")
+  let everywhere := RunRule { name: name, gate: Everywhere, local: no_filters(), across: no_filters(), cells: Nil, components: Nil }
+  if List::any((f: &Text) => f == "always", &facts) { everywhere } else {
+    match queries {
+      Nil => match cells {
+        Nil => perform install_error(Text::join("", ["system ", name, " has no query and no world_state_get in its effect row, so the engine cannot tell where it starts; ",
+          "add the query it works on to the row (^query(Q) if the body does not perform it), or write @system!(\"", name_leaf(name), ", always\")"]))
+        _ => RunRule { name: name, gate: ByCells, local: no_filters(), across: no_filters(), cells: cells, components: Nil }
+      }
+      _ => match #(filters_of(&queries, false), filters_of(&queries, true)) {
+        #(Some(near), Some(far)) => {
+          let local := filters_of_list(near)
+          let across := filters_of_list(far)
+          let components := List::append(filters_types(&local), filters_types(&across))
+          RunRule { name: name, gate: QueryBound, local: local, across: across, cells: Nil, components: components }
+        }
+        _ => everywhere
+      }
+    }
+  }
+}
+
+fn queries_of(xs: &List(StartRows), name: Text): List(StartQuery) {
+  match xs { Nil => Nil, Cons(x, rest) => if x.name == name { x.queries } else { queries_of(rest, name) } }
+}
+
+// The run rule of every standing system. Each needs its `runs` (`@system!`
+// writes it). A cross-world system (one with a world read) keeps its
+// placement: it starts only where that names.
+pub fn run_rules(
+  starts: &List(StartRows), systems: List(Entry), facts: &List(Text × List(Text)), reads: &List(ReadDef)
+): List(RunRule) ! {install_error, div, overflow} {
+  match systems {
+    Nil => Nil
+    Cons(s, rest) => {
+      let name := s.registration
+      let tail := run_rules(starts, rest, facts, reads)
+      if List::any((d: &ReadDef) => d.name == name, reads) { tail } else {
+        match facts_of(facts, name) {
+          None => perform install_error(Text::join("", ["system ", name, " has no run condition entry; register it with @system!"]))
+          Some(fs) => Cons(run_rule(name, fs, queries_of(starts, name)), tail)
+        }
+      }
+    }
+  }
+}
+fn index_add(xs: List(u64 × List(Text)), c: u64, name: Text): List(u64 × List(Text)) {
+  match xs {
+    Nil => [#(c, [name])]
+    Cons(x, rest) => if x.fst == c {
+      if has_name(&x.snd, name) { Cons(x, rest) } else { Cons(#(c, Cons(name, x.snd)), rest) }
+    } else { Cons(x, index_add(rest, c, name)) }
+  }
+}
+fn index_all(xs: List(u64 × List(Text)), cs: List(u64), name: Text): List(u64 × List(Text)) {
+  match cs { Nil => xs, Cons(c, t) => index_all(index_add(xs, c, name), t, name) }
+}
+// Component (world type number) → systems whose queries mention it.
+pub fn run_index(rules: List(RunRule)): List(u64 × List(Text)) {
+  match rules { Nil => Nil, Cons(r, rest) => index_all(run_index(rest), r.components, r.name) }
+}
+
+// The rule of system `name` from its facts and queries, or why it has none
+// (tests and tools).
+pub fn rule_of(name: Text, facts: List(Text), queries: List(StartQuery)): Result(RunRule, Text) ! {div, overflow} {
+  handle { Ok(run_rule(name, facts, queries)) } with { install_error(m) => Err(m) }
+}

@@ -1,0 +1,13 @@
+package {
+  name = "flock-systems"
+  version = "0.1.0"
+}
+
+workspace = ".."
+
+dependencies {
+  scheduler { path = "../../../totes/scheduler" }
+  flock { path = "../components" }
+  macros { path = "../../../totes/macros" }
+  api { path = "../../../totes/api" }
+}

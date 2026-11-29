@@ -1,0 +1,88 @@
+// `show` runs once per tick in main, where the declared `Dot` is (its query
+// gates it), and presents main's frame of step n (from 0): n + 1 rectangles
+// and one for the dot, cleared with 100 + n.
+//
+// The side world follows main by `PhaseDone(Main, Show)` with two triggers,
+// in this order:
+// - `steady` presents the side world's frame of the step (one rectangle,
+//   cleared with 300 + n) and counts the step.
+// - `spoil` presents another frame for the side world (no rectangle, cleared
+//   with 666) and then overflows, before any commit. It fails every time.
+// So after every tick the host gets main's frame and the side world's frame
+// from `steady`: what `spoil` presented is gone, and `steady`'s is the side
+// world's latest again.
+import std::base
+import std::list
+import macros::system { system }
+import macros::trigger { trigger }
+import macros::world { world, namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, NamespaceTarget, Placement, named, present_frame, primary_only, query, world_state_get, world_state_set, System }
+import api::worlds { Main, PhaseDone, NamespaceDeclaration, WorldDeclaration, world_registration, namespace_registration }
+
+@namespace!(#(Main::world, "spoiling::stage", primary)) => fn Stage::namespace
+pub struct Stage {}
+
+@world!("spoiling::side") => fn Side::world
+pub struct Side {}
+
+@namespace!(#(Side::world, "spoiling::side_ns", primary)) => fn SideNs::namespace
+pub struct SideNs {}
+
+pub(open) struct Rect { x: i64, y: i64, w: i64, h: i64, rgba: i64, layer: i64 }
+pub(open) struct Camera { x: i64, y: i64, w: i64, h: i64 }
+pub(open) struct Frame { camera: Camera, width: i64, height: i64, clear: i64, rects: List(Rect) }
+
+@component!("spoiling::dot") => instance Component
+pub(open) struct Dot { x: i64, y: i64, rgba: i64 }
+
+@entity!("spoiling::dot") => fn dot::registration
+pub fn dot(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec { inherits: Nil, components: [init(Dot { x: 5, y: 2, rgba: 16711935 })] },
+    update: KeepDirty,
+  }
+}
+
+pub(open) struct Dots { entity: Entity, dot: &Dot }
+
+pub(open) struct Step { n: i64 }
+pub(open) struct Shown { n: i64 }
+pub(open) struct Spoiled { n: i64 }
+
+// The phase marker of `PhaseDone(Main, Show)`.
+pub struct Show {}
+
+fn row(n: i64, i: i64): List(Rect) ! {div, overflow} {
+  if i > n { Nil } else { Cons(Rect { x: i, y: 0, w: 1, h: 1, rgba: 1000 + n * 10 + i, layer: 0 }, row(n, i + 1)) }
+}
+fn dots(xs: List(Dots)): List(Rect) {
+  match xs { Nil => Nil, Cons(d, rest) => Cons(Rect { x: d.dot.x, y: d.dot.y, w: 1, h: 1, rgba: d.dot.rgba, layer: 1 }, dots(rest)) }
+}
+fn camera(): Camera { Camera { x: 0, y: 0, w: 16, h: 4 } }
+
+@system!("show") => fn show::system
+pub fn show(): Unit ! {^primary_only, query(Dots), world_state_get(Step), world_state_set(Step), present_frame(Frame), div, overflow, System} {
+  let n := perform world_state_get(Step { n: 0 }).n
+  let rects := List::append(row(n, 0), dots(perform query(<T: Dots>).iter()))
+  perform present_frame(<T: Frame>, Frame { camera: camera(), width: 64, height: 16, clear: 100 + n, rects: rects })
+  perform world_state_set(Step { n: n + 1 })
+}
+
+@trigger!(#("steady", Placement { namespaces: [named(SideNs::namespace())] })) => fn steady::trigger
+pub fn steady(_trigger: PhaseDone(Main, Show)): Unit ! {world_state_get(Shown), world_state_set(Shown), present_frame(Frame), overflow} {
+  let n := perform world_state_get(Shown { n: 0 }).n
+  perform present_frame(<T: Frame>, Frame { camera: camera(), width: 32, height: 8, clear: 300 + n, rects: [Rect { x: n, y: 1, w: 1, h: 1, rgba: 2000 + n, layer: 0 }] })
+  perform world_state_set(Shown { n: n + 1 })
+}
+
+fn largest(_event: PhaseDone(Main, Show)): i64 { 9223372036854775807 }
+
+@trigger!(#("spoil", Placement { namespaces: [named(SideNs::namespace())] })) => fn spoil::trigger
+pub fn spoil(trigger: PhaseDone(Main, Show)): Unit ! {world_state_get(Spoiled), world_state_set(Spoiled), present_frame(Frame), overflow} {
+  let n := perform world_state_get(Spoiled { n: 0 }).n
+  perform present_frame(<T: Frame>, Frame { camera: camera(), width: 32, height: 8, clear: 666, rects: Nil })
+  perform world_state_set(Spoiled { n: largest(trigger) + 1 })
+}

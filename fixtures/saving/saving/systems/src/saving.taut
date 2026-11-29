@@ -1,0 +1,75 @@
+// `save` and `load` from content (persistence.md 「save と load」). Main has
+// one box whose Box `n` is the tick (`clock` counts it up last). By tick:
+// - 1: `saver` saves to fixtures/saving/world.save and records, when it
+//   resumes, whether it got Saved or Loaded (Rec); `again` asks for a second
+//   save in the same tick, which is refused, and does not continue.
+// - 3: `loader` loads the file; it does not continue (AfterLoad stays unset).
+// `hello` counts the ToteLoaded events it gets (Hellos).
+import macros::system { system }
+import macros::trigger { trigger }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, Save, ToteLoaded, query, update, save, load, world_state_get, world_state_set, System }
+
+@component!("saving::box") => instance Component
+pub(open) struct Box { n: i64 }
+@entity!("saving::box") => fn box::registration
+pub fn box(): EntitySpec {
+  EntitySpec { definition: TemplateSpec { inherits: Nil, components: [init(Box { n: 0 })] }, update: KeepDirty }
+}
+pub(open) struct Boxes { entity: Entity, item: &Box }
+pub(open) struct Rec { saved: i64, loaded: i64, tick: i64 }
+pub(open) struct Again { n: i64 }
+pub(open) struct AfterLoad { n: i64 }
+pub(open) struct Hellos { n: i64 }
+
+fn tick_of(xs: List(Boxes)): i64 { match xs { Cons(b, _) => b.item.n, Nil => -1 } }
+
+pub fn save_path(): Text { "fixtures/saving/world.save" }
+
+@system!("saver") => fn saver::system
+pub fn saver(): Unit ! {query(Boxes), save, world_state_get(Rec), world_state_set(Rec), overflow} {
+  if tick_of(perform query(<T: Boxes>).iter()) == 1 {
+    let r := perform save(save_path())
+    let t := tick_of(perform query(<T: Boxes>).iter())
+    let before := perform world_state_get(Rec { saved: 0, loaded: 0, tick: -1 })
+    match r {
+      Saved => perform world_state_set(Rec { saved: before.saved + 1, loaded: before.loaded, tick: t })
+      Loaded => perform world_state_set(Rec { saved: before.saved, loaded: before.loaded + 1, tick: t })
+    }
+  }
+}
+
+@system!("again") => fn again::system
+pub fn again(): Unit ! {query(Boxes), save, world_state_set(Again)} {
+  if tick_of(perform query(<T: Boxes>).iter()) == 1 {
+    let _r := perform save(save_path())
+    perform world_state_set(Again { n: 1 })
+  }
+}
+
+@system!("loader") => fn loader::system
+pub fn loader(): Unit ! {query(Boxes), load, world_state_set(AfterLoad)} {
+  if tick_of(perform query(<T: Boxes>).iter()) == 3 {
+    perform load(save_path())
+    perform world_state_set(AfterLoad { n: 1 })
+  }
+}
+
+fn clock_each(xs: List(Boxes)): Unit ! {update(Box), System} {
+  match xs { Nil => #(), Cons(b, rest) => { perform update(b.entity, Box { n: b.item.n + 1 }); clock_each(rest) } }
+}
+
+@system!("clock") => fn clock::system
+pub fn clock(): Unit ! {query(Boxes), update(Box), System} {
+  clock_each(perform query(<T: Boxes>).iter())
+}
+
+@trigger!("hello") => fn hello::trigger
+pub fn hello(trigger: ToteLoaded): Unit ! {world_state_get(Hellos), world_state_set(Hellos), overflow} {
+  if trigger.tote == "saving.systems" {
+    let h := perform world_state_get(Hellos { n: 0 })
+    perform world_state_set(Hellos { n: h.n + 1 })
+  }
+}

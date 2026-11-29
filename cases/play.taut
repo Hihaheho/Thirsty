@@ -1,0 +1,236 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Run from thirsty/ with read access to the example totes and permission to
+// invoke the same compiler used by the runner.
+import api::entity_spec { InitField, InitScalar }
+import nir::model { NExpr, NKind, NPackage, NTy }
+import nir::print { nir_print }
+import nir::read { nir_read }
+import nir::syntax { nir, nir::Closed }
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, ObservedState, observe_world }
+import "harness.taut" { reload, started, stepped, text_of }
+import "../src/project.taut" { Project, parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value {
+    Ok(v) => v
+    Err(reason) => perform scenario_failed(reason)
+  }
+}
+
+fn some<A: Shared>(value: Option(A), reason: Text): A ! {scenario_failed, div, overflow} {
+  match value {
+    Some(v) => v
+    None => perform scenario_failed(reason)
+  }
+}
+
+fn load_content(root: Text): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  // A read failure is a scenario failure with its message.
+  handle {
+    let project := result(parse_project(read(Text::join("", [root, "/Thirsty.eure"]))))
+    #(project, result(compile_content_cached(root, project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn boot(root: Text): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  let source := load_content(root)
+  result(started(source.fst, source.snd))
+}
+
+fn namespace(world: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match world {
+    Nil => perform scenario_failed(concat("missing namespace: ", name))
+    Cons(ns, rest) => if ns.name == name { ns } else { namespace(rest, name) }
+  }
+}
+
+fn entity(entities: List(ObservedEntity), key: Text): ObservedEntity ! {scenario_failed, div, overflow} {
+  match entities {
+    Nil => perform scenario_failed(concat("missing authored entity: ", key))
+    Cons(e, rest) => match e.key {
+      Some(name) => if name == key { e } else { entity(rest, key) }
+      None => entity(rest, key)
+    }
+  }
+}
+
+fn component(components: List(ObservedComponent), key: Text): Option(ObservedComponent) {
+  match components {
+    Nil => None
+    Cons(c, rest) => if c.name == key { Some(c) } else { component(rest, key) }
+  }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing component field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value {
+        InitInt(value) => value
+        _ => perform scenario_failed(concat("expected integer field: ", name))
+      }
+    } else { int_field(rest, name) }
+  }
+}
+
+fn int_component(e: ObservedEntity, key: Text, name: Text): i64 ! {scenario_failed, div, overflow} {
+  let c := some(component(e.components, key), concat("missing component: ", key))
+  int_field(c.value.fields, name)
+}
+
+fn assert_boid(
+  ns: ObservedNamespace, name: Text, x: i64, y: i64, vx: i64, vy: i64
+): Unit ! {fail(Text), scenario_failed, div, overflow} {
+  let e := entity(ns.entities, name)
+  let px := int_component(e, "flock::position", "x")
+  let py := int_component(e, "flock::position", "y")
+  let dx := int_component(e, "flock::velocity", "x")
+  let dy := int_component(e, "flock::velocity", "y")
+  expect(px == x && py == y, Text::join("", [name, " position ", Text::of_i64(px), ",", Text::of_i64(py)]))
+  expect(dx == vx && dy == vy, Text::join("", [name, " velocity ", Text::of_i64(dx), ",", Text::of_i64(dy)]))
+}
+
+fn play_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("play.taut::boids follows the compiled sense, steer and move schedule", () => {
+  handle {
+    let first := result(stepped(boot("boids")))
+    let flock := namespace(observe_world(&first), "flock::flock")
+    expect(flock.primary && flock.active && flock.tick == 1, "flock completed tick one")
+    expect(Nat::eq(List::length(flock.entities), 4), "exactly four authored boids")
+    assert_boid(flock, "flock::lead", 19, 0, 19, 0)
+    assert_boid(flock, "flock::left", 203, 214, 3, 14)
+    assert_boid(flock, "flock::right", 318, -100, 18, 0)
+    assert_boid(flock, "flock::tail", 103, -314, 3, -14)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    return done => done
+  }
+})
+}
+
+// Fixtures edit only the compiled candidate in memory. Keep function IDs,
+// signatures and declaration functions from the same original compilation.
+fn function_named(f: NFn, target: Text): Bool ! {div, overflow} {
+  f.source == target || Text::ends_with(f.source, concat("::", target))
+}
+
+fn without_body(f: NFn): NFn {
+  NFn {
+    id: f.id, source: f.source, generics: f.generics, params: f.params,
+    ret: f.ret, tier: f.tier, lends: f.lends, fn_region: f.fn_region,
+    body: NExpr { kind: NUnitLit, ty: NUnit },
+  }
+}
+
+fn changed_functions(fns: List(NFn), target: Text, selected: Nat): List(NFn) ! {
+  div, overflow, scenario_failed,
+} {
+  match fns {
+    Nil => if selected == Succ(Zero) { Nil } else { perform scenario_failed(concat("expected exactly one compiled function: ", target)) }
+    Cons(f, rest) => if function_named(f, target) {
+      Cons(without_body(f), changed_functions(rest, target, Succ(selected)))
+    } else {
+      Cons(f, changed_functions(rest, target, selected))
+    }
+  }
+}
+
+fn replace_functions(p: NPackage, fns: List(NFn)): NPackage {
+  NPackage {
+    declarations: p.declarations, syntax_parsers: p.syntax_parsers,
+    datas: p.datas, unions: p.unions, ops: p.ops, externs: p.externs,
+    fns: fns, top: p.top, exports: p.exports, sync: p.sync,
+    permissions: p.permissions, unsupported: p.unsupported,
+    evidence_ops: p.evidence_ops, evidence_fns: p.evidence_fns,
+    evidence_handles: p.evidence_handles, block_fns: Nil,
+  }
+}
+
+fn without_compiled_body(source: Compiled, target: Text): Compiled ! {
+  div, overflow, scenario_failed,
+} {
+  let tree := match nir::parse(source.nir) {
+    Ok(value) => value
+    Err(diagnostic) => perform scenario_failed(diagnostic.message)
+  }
+  let package := result(nir_read(tree))
+  let fns := changed_functions(package.fns, target, Zero)
+  Compiled { nir: nir_print(replace_functions(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
+}
+
+fn play_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("play.taut::boids reload keeps live IDs and dirty values and rejects an invalid candidate", () => {
+  handle {
+    let source := load_content("boids")
+    var first := result(stepped(result(started(source.fst, source.snd))))
+    let before := text_of(&first)
+    let edited := without_compiled_body(source.snd, "steer")
+    result(reload(&mut first, source.fst, edited))
+    expect(text_of(&first) == before, "reload retained entity IDs, ticks, versions and dirty values")
+
+    // A fresh sense and move still run. With steer emptied, each boid moves
+    // again by the velocity it acquired on the first tick.
+    var second := result(stepped(first))
+    let flock := namespace(observe_world(&second), "flock::flock")
+    expect(flock.tick == 2, "reloaded world advanced from tick one")
+    assert_boid(flock, "flock::lead", 38, 0, 19, 0)
+    assert_boid(flock, "flock::left", 206, 228, 3, 14)
+    assert_boid(flock, "flock::right", 336, -100, 18, 0)
+    assert_boid(flock, "flock::tail", 106, -328, 3, -14)
+
+    // The image parses, but there is no standing schedule declaration.
+    let invalid := Compiled { nir: edited.nir, entries: Nil, actions: Nil, events: Nil, packages: edited.packages }
+    let at_second := text_of(&second)
+    match reload(&mut second, source.fst, invalid) {
+      Err(_) => #()
+      Ok(_) => perform scenario_failed("installed a candidate without registrations")
+    }
+    expect(text_of(&second) == at_second, "rejection kept the current world")
+    let third := result(stepped(second))
+    assert_boid(namespace(observe_world(&third), "flock::flock"), "flock::lead", 57, 0, 19, 0)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    return done => done
+  }
+})
+}
+
+fn cell_count(ns: ObservedNamespace, owner: Text, ty: Text): i64 ! {scenario_failed, div, overflow} {
+  match List::filter((p: &ObservedState) => p.owner == owner && p.ty == ty, &ns.states) {
+    Cons(p, _) => int_field(p.value.fields, "count")
+    Nil => perform scenario_failed(Text::join("", ["missing state ", owner, " ", ty]))
+  }
+}
+
+fn play_test_6(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("play.taut::cells keeps a State per system and a WorldState per type across ticks", () => {
+  handle {
+    let two := result(stepped(result(stepped(boot("cells")))))
+    let ns := namespace(observe_world(&two), "world::cells")
+    expect(cell_count(ns, "world.systems::clock", "Runs") == 2, "the clock's own State counted two runs")
+    expect(cell_count(ns, "", "Ticks") == 2, "the world's Ticks counted two")
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    return done => done
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn play_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  play_test_1()
+  play_test_3()
+  play_test_6()
+}

@@ -1,0 +1,175 @@
+import std::builtin::host { IoError, fs_create_dir, fs_remove, fs_write, io_message, stop }
+// The text and file helpers src/verify.taut uses: text built from pieces,
+// lines, and the host's files, each stopping the run with the reason when
+// the host fails.
+
+// The pieces joined, halving the list each time so that long outputs cost n log n, not n².
+pub fn cat(parts: List(Text)): Text ! {div} {
+  match parts {
+    Nil => ""
+    Cons(a, Nil) => a
+    _ => cat(cat_pairs(parts))
+  }
+}
+
+fn cat_pairs(parts: List(Text)): List(Text) ! {div} {
+  match parts {
+    Cons(a, Cons(b, rest)) => Cons(concat(a, b), cat_pairs(rest))
+    _ => parts
+  }
+}
+
+pub fn join(sep: Text, parts: List(Text)): Text ! {div} {
+  match parts {
+    Nil => ""
+    Cons(p, rest) => cat(Cons(p, prefixed(sep, rest)))
+  }
+}
+
+fn prefixed(sep: Text, parts: List(Text)): List(Text) ! {div} {
+  match parts {
+    Nil => Nil
+    Cons(p, rest) => Cons(sep, Cons(p, prefixed(sep, rest)))
+  }
+}
+pub fn slice(t: Text, a: u64, b: u64): Text ! {div} {
+  match Text::slice(t, a, b) {
+    Some(s) => s
+    None => ""
+  }
+}
+
+pub fn after(t: Text, n: u64): Text ! {div} {
+  slice(t, n, Text::len(t))
+}
+
+pub fn starts(t: Text, p: Text): Bool ! {div} {
+  slice(t, 0, Text::len(p)) == p
+}
+
+pub fn ends(t: Text, s: Text): Bool ! {div, overflow} {
+  Text::len(s) <= Text::len(t) && after(t, Text::len(t) - Text::len(s)) == s
+}
+
+// Where `needle` first is in `t`, from `i` on.
+pub fn find(t: Text, needle: Text, i: u64): Option(u64) ! {div, overflow} {
+  if i + Text::len(needle) > Text::len(t) {
+    None
+  } else {
+    if slice(t, i, i + Text::len(needle)) == needle { Some(i) } else { find(t, needle, i + 1) }
+  }
+}
+// `t` cut at each `sep`: `split("a,,b", ",")` is `["a", "", "b"]`.
+pub fn split(t: Text, sep: Text): List(Text) ! {div, overflow} {
+  match find(t, sep, 0) {
+    None => Cons(t, Nil)
+    Some(i) => Cons(slice(t, 0, i), split(after(t, i + Text::len(sep)), sep))
+  }
+}
+
+// Every `a` in `t` replaced by `b`.
+pub fn replace(t: Text, a: Text, b: Text): Text ! {div, overflow} {
+  join(b, split(t, a))
+}
+
+// The lines of `t`, without their line breaks; a last line break ends the last line.
+pub fn lines(t: Text): List(Text) ! {div, overflow} {
+  let ls := split(t, "\n")
+  if ends(t, "\n") { drop_last(ls) } else { ls }
+}
+
+pub fn drop_last<A: Shared>(l: List(A)): List(A) ! {div} {
+  match l {
+    Nil => Nil
+    Cons(_, Nil) => Nil
+    Cons(x, rest) => Cons(x, drop_last(rest))
+  }
+}
+
+pub fn is_space(b: u64): Bool {
+  b == 32 || b == 9 || b == 10 || b == 13
+}
+
+// `t` without the spaces, tabs and line breaks at its two ends.
+pub fn trim(t: Text): Text ! {div, overflow} {
+  let a := trim_start_at(t, 0)
+  slice(t, a, trim_end_at(t, Text::len(t), a))
+}
+
+fn trim_start_at(t: Text, i: u64): u64 ! {div, overflow} {
+  match Text::byte(t, i) {
+    Some(b) => if is_space(U64::of_u8(b)) { trim_start_at(t, i + 1) } else { i }
+    None => i
+  }
+}
+
+fn trim_end_at(t: Text, j: u64, a: u64): u64 ! {div, overflow} {
+  if j <= a {
+    a
+  } else {
+    match Text::byte(t, j - 1) {
+      Some(b) => if is_space(U64::of_u8(b)) { trim_end_at(t, j - 1, a) } else { j }
+      None => j
+    }
+  }
+}
+
+// The whitespace-separated words of `t`.
+pub fn fields(t: Text): List(Text) {
+  words(t)
+}
+pub fn list_last_of<A: Shared>(l: List(A)): Option(A) ! {div} {
+  match l {
+    Nil => None
+    Cons(x, Nil) => Some(x)
+    Cons(_, rest) => list_last_of(rest)
+  }
+}
+
+pub fn len_of<A>(l: &List(A)): u64 ! {div, overflow} {
+  match l {
+    Nil => 0
+    Cons(_, rest) => 1 + len_of(&rest)
+  }
+}
+
+pub fn rev<A: Shared>(l: List(A)): List(A) ! {div} {
+  rev_onto(l, Nil)
+}
+
+fn rev_onto<A: Shared>(l: List(A), acc: List(A)): List(A) ! {div} {
+  match l {
+    Nil => acc
+    Cons(x, rest) => rev_onto(rest, Cons(x, acc))
+  }
+}
+
+pub fn append<A: Shared>(a: List(A), b: List(A)): List(A) ! {div} {
+  rev_onto(rev(a), b)
+}
+// The decimal digits of a number.
+pub fn dec(n: u64): Text {
+  Text::of_u64(n)
+}
+// Stops with `what` and the host's reason.
+pub fn die<T>(what: Text, e: IoError): T ! {stop, div} {
+  perform stop(cat([what, ": ", io_message(e)]))
+}
+pub fn write(path: Text, contents: Text): Unit ! {fs_write, stop, div} {
+  match perform fs_write(path, contents) {
+    Ok(u) => u
+    Err(e) => die(path, e)
+  }
+}
+pub fn make_dir(path: Text): Unit ! {fs_create_dir, stop, div} {
+  match perform fs_create_dir(path) {
+    Ok(u) => u
+    Err(e) => die(path, e)
+  }
+}
+pub fn remove(path: Text): Unit ! {fs_remove, stop, div} {
+  match perform fs_remove(path) {
+    Ok(u) => u
+    Err(e) => die(path, e)
+  }
+}

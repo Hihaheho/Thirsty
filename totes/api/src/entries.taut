@@ -1,0 +1,32 @@
+// What `@system!` and `@trigger!` register. The macro writes one function per
+// entry, `{fn}::system()` or `{fn}::trigger()`, that returns one of these; the
+// engine reads it from the export by its type (src/compiler.taut). `F` is the
+// type of the registered function, so `run` keeps its row. The engine reads
+// `name`, `run` and `after_commit` from the function's code as written: the
+// macro writes them as literals.
+import "world.taut" { Placement }
+import "worlds.taut" { PhaseSubscription, WorldRead }
+
+// `runs`: what decides where the system starts (`@system!` documents the
+// facts); `reads`: the worlds its row reads with `query_in_world`,
+// `sync_world` or `send_to_world`; `placement`: where it runs, when the
+// attribute or the row says (namespaces.md 「配置」).
+pub(open) struct SystemRegistration(F: Type) {
+  name: Text,
+  run: F,
+  runs: List(Text),
+  reads: List(WorldRead),
+  placement: Option(Placement),
+}
+
+// `subscription`: the world and phase of a `PhaseDone(World, Phase)` event;
+// `after_commit`: it starts on its own after the execution that fired it
+// commits (declarations.md 「trigger」).
+pub(open) struct TriggerRegistration(F: Type) {
+  name: Text,
+  run: F,
+  subscription: Option(PhaseSubscription),
+  after_commit: Bool,
+  reads: List(WorldRead),
+  placement: Option(Placement),
+}

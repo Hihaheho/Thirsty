@@ -1,0 +1,121 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// `^world(W)` places a system in one world (namespaces.md 「配置」), and world
+// clocks (concurrency.md 「今の実装」, fixtures/clocks). Run from
+// thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler. fixtures/placing/placing/systems/src/placing.taut says what
+// each system does.
+import api::entity_spec { InitField, InitScalar }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(dir: Text): Result(Engine, Text) ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read(concat(dir, "/Thirsty.eure"))))
+    started(project, result(compile_content_cached(dir, project.packages)))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+// Field `count` of WorldState `ty` in namespace `ns` of `world`; -1 if unset.
+fn state(e: &Engine, world: Text, ns_name: Text, ty: Text): i64 ! {scenario_failed, div, overflow} {
+  let ns := find(observe_world_of(e, world), ns_name)
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &ns.states) {
+    Cons(p, _) => int_field(p.value.fields, "count")
+    Nil => -1
+  }
+}
+
+fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
+
+fn shown(n: i64): Text { Text::of_i64(n) }
+
+// "" when WorldState `ty` of namespace `ns` counts `want`, else what it counts.
+fn check(e: &Engine, world: Text, ns: Text, ty: Text, want: i64): Text ! {scenario_failed, div, overflow} {
+  let got := state(e, world, ns, ty)
+  if got == want { "" } else { Text::join("", [ns, " ", ty, ": ", shown(got), ", expected ", shown(want), "; "]) }
+}
+
+fn placing_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("placing.taut::^world(W) runs a system only in W, with ^primary_only only in W's primary", () => {
+  handle {
+    let t0 := step(result(boot("fixtures/placing")))
+    let t1 := step(t0)
+    expect(t1.diagnostics == Nil, Text::join(" | ", t1.diagnostics))
+    let wrong := Text::join("", [
+      check(&t1, "main", "main::main", "Anywhere", 2),
+      check(&t1, "main", "main::main", "MainOnly", 2),
+      check(&t1, "main", "main::main", "SpareAll", -1),
+      check(&t1, "main", "main::main", "SparePrimary", -1),
+      check(&t1, "placing::spare", "placing::spare_a", "Anywhere", 2),
+      check(&t1, "placing::spare", "placing::spare_a", "MainOnly", -1),
+      check(&t1, "placing::spare", "placing::spare_a", "SpareAll", 2),
+      check(&t1, "placing::spare", "placing::spare_a", "SparePrimary", 2),
+      // spare_b is active from tick 1 (waker at tick 0).
+      check(&t1, "placing::spare", "placing::spare_b", "Anywhere", 1),
+      check(&t1, "placing::spare", "placing::spare_b", "SpareAll", 1),
+      check(&t1, "placing::spare", "placing::spare_b", "SparePrimary", -1),
+      check(&t1, "placing::spare", "placing::spare_b", "MainOnly", -1),
+    ])
+    expect(wrong == "", wrong)
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn placing_test_2(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("placing.taut::^world(W) naming a world no tote registers is rejected at registration", () => {
+  handle {
+    match boot("fixtures/ghosts") {
+      Ok(_) => expect(false, "the engine started")
+      Err(m) => expect(Text::contains(m, "ghostly names world ghosts::ghost, which no tote registers"), m)
+    }
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+fn placing_test_3(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("placing.taut::a free-running world steps simulation.free-steps-per-tick times per tick of main; a following one once", () => {
+  handle {
+    let t1 := step(step(result(boot("fixtures/clocks"))))
+    expect(t1.diagnostics == Nil, Text::join(" | ", t1.diagnostics))
+    let wrong := Text::join("", [
+      check(&t1, "main", "main::main", "Steps", 2),
+      check(&t1, "clocks::behind", "clocks::behind_ns", "Steps", 2),
+      check(&t1, "clocks::ahead", "clocks::ahead_ns", "Steps", 6),
+    ])
+    expect(wrong == "", wrong)
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn placing_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  placing_test_1()
+  placing_test_2()
+  placing_test_3()
+}

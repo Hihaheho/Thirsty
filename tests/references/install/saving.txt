@@ -1,0 +1,33 @@
+@0.dump 94
+namespace main::main slot=0 tick=0 primary active
+  saving::box id=0
+    saving::box v1 {n=0}
+
+@0.schedule 279
+node 2 saving.systems::saver order=2
+node 6 saving.systems::again order=6
+node 10 saving.systems::loader order=10
+node 14 saving.systems::clock order=14
+phase 0 saving.systems::primary::Go par[2:-/- 6:-/- 10:-/- 14:-/- ]-/-
+members 0: 2,6,10,14
+batch 2
+batch 6
+batch 10
+batch 14
+
+@0.rules 229
+rule saving.systems::saver query local=1 across=0 cells=
+rule saving.systems::again query local=1 across=0 cells=
+rule saving.systems::loader query local=1 across=0 cells=
+rule saving.systems::clock query local=1 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 21
+saving.systems::hello
+@0.while_paused 0
+

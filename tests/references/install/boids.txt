@@ -1,0 +1,52 @@
+@0.dump 808
+namespace flock::flock slot=0 tick=0 primary active
+  flock::lead id=0
+    flock::position v1 {x=0, y=0}
+    flock::velocity v1 {x=20, y=0}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+  flock::left id=1
+    flock::position v1 {x=200, y=200}
+    flock::velocity v1 {x=0, y=20}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+  flock::right id=2
+    flock::position v1 {x=300, y=-100}
+    flock::velocity v1 {x=20, y=0}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+  flock::tail id=3
+    flock::position v1 {x=100, y=-300}
+    flock::velocity v1 {x=0, y=-20}
+    flock::neighborhood v1 {count=0, sum_x=0, sum_y=0, sum_vx=0, sum_vy=0, apart_x=0, apart_y=0}
+
+@0.schedule 477
+node 8 flock.systems::move order=8
+node 14 flock.systems::sense order=14
+node 18 flock.systems::steer order=18
+phase 0 flock.systems::primary::First par[]-/-
+phase 1 flock.systems::primary::PreUpdate par[]-/-
+phase 2 flock.systems::primary::Update par[seq[14:-/- 18:-/- 8:-/- ]-/- ]-/-
+phase 3 flock.systems::primary::PostUpdate par[]-/-
+phase 4 flock.systems::primary::Last par[]-/-
+members 0: 
+members 1: 
+members 2: 14,18,8
+members 3: 
+members 4: 
+batch 14
+batch 18
+batch 8
+
+@0.rules 167
+rule flock.systems::move query local=1 across=0 cells=
+rule flock.systems::sense query local=1 across=0 cells=
+rule flock.systems::steer query local=1 across=0 cells=
+
+@0.placements 0
+
+@0.triggers 0
+
+@0.reads 0
+
+@0.loaded 0
+
+@0.while_paused 0
+

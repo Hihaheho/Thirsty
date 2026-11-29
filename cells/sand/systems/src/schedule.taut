@@ -1,0 +1,15 @@
+// fall_sand runs in Fall. Phase order is the only ordering with the other materials.
+
+import scheduler::declaration { ScheduleDeclaration, SystemPlacement, phase, system }
+
+pub fn schedule(): ScheduleDeclaration ! {} {
+  ScheduleDeclaration {
+    phases: Nil,
+    systems: [
+      SystemPlacement {
+        phase: phase("world.systems::primary::Fall"),
+        body: system("sand.systems::fall_sand"),
+      }
+    ],
+  }
+}

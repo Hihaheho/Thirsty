@@ -1,0 +1,186 @@
+// Main counts its ticks and keeps a Clock: `count` sets `tick` in Tick and
+// `late` sets `late` in Tack, after Tock. So while main is held at the end of
+// Tock its Clock reads (n, n - 1), and once main has finished tick n it reads
+// (n, n). The shadow world follows main by PhaseDone(Main, Tock) and reads the
+// Clock with query_in_world.
+import macros::system { system }
+import macros::trigger { trigger }
+import macros::world { world, namespace }
+import macros::entity { entity }
+import macros::component { component }
+import api::entity_spec { Declaration, EntitySpec, TemplateSpec, UpdatePolicy, init }
+import api::world { Entity, NamespaceTarget, Placement, Rows, WorldSync, WorldSend, named, commit, wait, sync_world, send_to_world, world_inbox, pause_world, query, query_in_world, update, world_state_get, world_state_set, System }
+import api::worlds { Main, PhaseDone, NamespaceDeclaration, WorldDeclaration, WorldRead, world_registration, namespace_registration }
+
+@world!("follow::shadow") => fn Shadow::world
+pub struct Shadow {}
+
+@namespace!(#(Shadow::world, "follow::shade", primary)) => fn Shade::namespace
+pub struct Shade {}
+
+@component!("follow::clock") => instance Component
+pub(open) struct Clock { tick: i64, late: i64 }
+
+@entity!("follow::clock") => fn clock::registration
+pub fn clock(): EntitySpec {
+  EntitySpec {
+    definition: TemplateSpec {
+      inherits: Nil,
+      components: [init(Clock { tick: 0, late: 0 })],
+    },
+    update: KeepDirty,
+  }
+}
+
+pub(open) struct Clocks { entity: Entity, clock: &Clock }
+
+pub(open) struct Ticks { count: i64 }
+pub(open) struct Seen { count: i64 }
+pub(open) struct After { count: i64 }
+
+// What a reader saw of main's Clock, one type per reader (WorldState is keyed by type).
+pub(open) struct SeenClock { tick: i64, late: i64 }
+pub(open) struct AfterClock { tick: i64, late: i64 }
+pub(open) struct EarlyClock { tick: i64, late: i64 }
+pub(open) struct EarlySeen { count: i64 }
+pub(open) struct LookA { tick: i64, late: i64 }
+pub(open) struct LookB { tick: i64, late: i64 }
+
+// The phase marker of `PhaseDone(Main, Tock)`.
+pub struct Tock {}
+
+fn only(rows: List(Clocks)): Clock {
+  match rows { Cons(c, _) => Clock { tick: c.clock.tick, late: c.clock.late }, Nil => Clock { tick: -1, late: -1 } }
+}
+
+@system!("count") => fn count::system
+pub fn count(): Unit ! {world_state_get(Ticks), world_state_set(Ticks), query(Clocks), update(Clock), System} {
+  let t := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Ticks { count: t.count + 1 })
+  let rows := perform query(<T: Clocks>)
+  each(rows.iter(), (c: Clocks) => { perform update(c.entity, Clock { tick: c.clock.tick + 1, late: c.clock.late }) })
+}
+
+@system!("late") => fn late::system
+pub fn late(): Unit ! {query(Clocks), update(Clock), System} {
+  let rows := perform query(<T: Clocks>)
+  each(rows.iter(), (c: Clocks) => { perform update(c.entity, Clock { tick: c.clock.tick, late: c.clock.tick }) })
+}
+
+fn each(xs: List(Clocks), f: (Clocks) -> Unit ! {update(Clock), System}): Unit ! {update(Clock), System} {
+  match xs { Nil => #(), Cons(x, rest) => { f(x); each(rest, f) } }
+}
+
+// Holds main at the end of Tock until its commit: what it reads before the
+// commit is main as it ends Tock. After the commit it still reads that
+// version, though main has since finished the tick.
+@trigger!(#("follow", Placement { namespaces: [named(Shade::namespace())] })) => fn follow::trigger
+pub fn follow(trigger: PhaseDone(Main, Tock)): Unit ! {
+  query_in_world(Main, Clocks),
+  world_state_get(Seen), world_state_set(Seen), world_state_get(After), world_state_set(After),
+  world_state_set(SeenClock), world_state_set(AfterClock), commit, overflow,
+} {
+  match trigger { PhaseDone {} => #() }
+  let main := perform query_in_world(<W: Main, T: Clocks>)
+  let before := only(main.iter())
+  perform world_state_set(SeenClock { tick: before.tick, late: before.late })
+  let s := perform world_state_get(Seen { count: 0 })
+  perform world_state_set(Seen { count: s.count + 1 })
+  perform commit()
+  let after := only(main.iter())
+  perform world_state_set(AfterClock { tick: after.tick, late: after.late })
+  let a := perform world_state_get(After { count: 0 })
+  perform world_state_set(After { count: a.count + 1 })
+}
+
+// Commits first, so it does not hold main: all its work runs at the shadow
+// world's step, after `follow` has run up to its commit for this tick. It
+// still reads main as main ended Tock.
+@trigger!(#("early", Placement { namespaces: [named(Shade::namespace())] })) => fn early::trigger
+pub fn early(trigger: PhaseDone(Main, Tock)): Unit ! {
+  query_in_world(Main, Clocks), world_state_get(Seen), world_state_set(EarlyClock), world_state_set(EarlySeen), commit,
+} {
+  perform commit()
+  let c := only(perform query_in_world(<W: Main, T: Clocks>).iter())
+  perform world_state_set(EarlyClock { tick: c.tick, late: c.late })
+  let s := perform world_state_get(Seen { count: 0 })
+  perform world_state_set(EarlySeen { count: s.count })
+}
+
+// Two systems of the shadow world: one schedule run, one version of main.
+@system!(#("look_a", Placement { namespaces: [named(Shade::namespace())] })) => fn look_a::system
+pub fn look_a(): Unit ! {query_in_world(Main, Clocks), world_state_set(LookA)} {
+  let c := only(perform query_in_world(<W: Main, T: Clocks>).iter())
+  perform world_state_set(LookA { tick: c.tick, late: c.late })
+}
+
+@system!(#("look_b", Placement { namespaces: [named(Shade::namespace())] })) => fn look_b::system
+pub fn look_b(): Unit ! {query_in_world(Main, Clocks), world_state_set(LookB)} {
+  let c := only(perform query_in_world(<W: Main, T: Clocks>).iter())
+  perform world_state_set(LookB { tick: c.tick, late: c.late })
+}
+
+// Overflows before its first commit every time: its transaction is dropped, main
+// goes on, and the engine reports it. It also takes its event and passes it on.
+fn largest(_event: PhaseDone(Main, Tock)): i64 { 9223372036854775807 }
+
+@trigger!(#("flaky", Placement { namespaces: [named(Shade::namespace())] })) => fn flaky::trigger
+pub fn flaky(trigger: PhaseDone(Main, Tock)): Unit ! {world_state_get(Seen), world_state_set(Seen), commit, overflow} {
+  let s := perform world_state_get(Seen { count: 0 })
+  perform world_state_set(Seen { count: s.count + 100 })
+  perform world_state_set(Seen { count: largest(trigger) + 1 })
+  perform commit()
+}
+
+// Main, in Tack: keeps the Ticks it saw in a local across `wait(2)`, then
+// records it with the Ticks it sees on waking. A world synced from main while
+// `nap` waits carries the continuation and resumes it on its own.
+pub(open) struct Naps { started: i64, woke: i64 }
+
+@system!("nap") => fn nap::system
+pub fn nap(): Unit ! {^query(Clocks), world_state_get(Ticks), world_state_set(Naps), wait} {
+  let before := perform world_state_get(Ticks { count: 0 })
+  perform wait(2)
+  let after := perform world_state_get(Ticks { count: 0 })
+  perform world_state_set(Naps { started: before.count, woke: after.count })
+}
+
+// A third world that takes main as its own state at the end of each of its
+// steps, with `sync_world`; it runs nothing else.
+@world!("follow::ahead") => fn Ahead::world
+pub struct Ahead {}
+
+@namespace!(#(Ahead::world, "follow::ahead_ns", primary)) => fn AheadNs::namespace
+pub struct AheadNs {}
+
+@system!(#("catch_up", Placement { namespaces: [named(AheadNs::namespace())] })) => fn catch_up::system
+pub fn catch_up(): Unit ! {sync_world(Main)} {
+  let _synced := perform sync_world(<W: Main>)
+}
+
+// The input queue. The shadow world's `echo` sends main two Echoes of the
+// Clock it reads each step, and pauses its world once main's Clock reaches 5.
+// Main's `hear` records what arrived for its current step (Heard).
+pub(open) struct Echo { tick: i64, n: i64 }
+pub(open) struct Heard { count: i64, tick: i64, order: i64 }
+
+@system!(#("echo", Placement { namespaces: [named(Shade::namespace())] })) => fn echo::system
+pub fn echo(): Unit ! {query_in_world(Main, Clocks), send_to_world(Main, Echo), pause_world} {
+  let c := only(perform query_in_world(<W: Main, T: Clocks>).iter())
+  let _first := perform send_to_world(<W: Main, T: Echo>, Echo { tick: c.tick, n: 1 })
+  let _second := perform send_to_world(<W: Main, T: Echo>, Echo { tick: c.tick, n: 2 })
+  if c.tick >= 5 { perform pause_world() }
+}
+
+fn heard(xs: List(Echo)): Heard {
+  match xs {
+    Nil => Heard { count: 0, tick: -1, order: 0 }
+    Cons(a, Nil) => Heard { count: 1, tick: a.tick, order: a.n }
+    Cons(a, Cons(b, _)) => Heard { count: 2, tick: a.tick, order: handle { a.n * 10 + b.n } with { overflow() => -1 } }
+  }
+}
+
+@system!("hear") => fn hear::system
+pub fn hear(): Unit ! {^query(Clocks), world_inbox(Echo), world_state_set(Heard)} {
+  perform world_state_set(heard(perform world_inbox(<T: Echo>)))
+}

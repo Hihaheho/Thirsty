@@ -1,0 +1,47 @@
+// The rows of src/rowforms.taut written as records in place: two records in
+// one row, a record in `get`, and `query_across` of a record.
+import std::base
+import std::list
+import macros::system { system }
+import api::world { Entity, With, Without, entity_not_found, component_not_found, query, query_across, get, world_state_set, System }
+import "rowforms.taut" { Spot, Name, Lit, Heat }
+
+pub(open) struct ByRecord { vitals: i64, marked: i64, got: i64 }
+pub(open) struct AcrossRecord { spots: i64 }
+
+fn vitals(xs: List({ entity: Entity, spot: &Spot, name: Option(&Name) })): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 } + vitals(rest) }
+}
+fn marked(xs: List({ spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) })): i64 ! {overflow} {
+  match xs { Nil => 0, Cons(r, rest) => r.spot.x * 10 + match r.heat { Some(h) => h.h, None => -1 } + marked(rest) }
+}
+fn spots(xs: List({ spot: &Spot })): i64 ! {overflow} { match xs { Nil => 0, Cons(r, rest) => r.spot.x + spots(rest) } }
+fn at_x(xs: List({ entity: Entity, spot: &Spot, name: Option(&Name) }), x: i64): Option(Entity) {
+  match xs { Nil => None, Cons(r, rest) => if r.spot.x == x { Some(r.entity) } else { at_x(rest, x) } }
+}
+fn got(e: Option(Entity)): i64 ! {get({ entity: Entity, spot: &Spot, name: Option(&Name) }), overflow} {
+  match e {
+    None => -1
+    Some(x) => handle {
+      let r := perform get(<T: { entity: Entity, spot: &Spot, name: Option(&Name) }>, x)
+      r.spot.x * 100 + match r.name { Some(n) => n.n, None => -1 }
+    } with { entity_not_found(_) => -100, component_not_found(_) => -200 }
+  }
+}
+
+@system!("by_record") => fn by_record::system
+pub fn by_record(): Unit ! {
+  query({ entity: Entity, spot: &Spot, name: Option(&Name) }),
+  query({ spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) }),
+  get({ entity: Entity, spot: &Spot, name: Option(&Name) }),
+  world_state_set(ByRecord), overflow,
+} {
+  let vs := perform query(<T: { entity: Entity, spot: &Spot, name: Option(&Name) }>).iter()
+  let ms := perform query(<T: { spot: Spot, heat: Option(Heat), filter: Without(Name) × With(Lit) }>).iter()
+  perform world_state_set(ByRecord { vitals: vitals(vs), marked: marked(ms), got: got(at_x(vs, 1)) })
+}
+
+@system!("across_record") => fn across_record::system
+pub fn across_record(): Unit ! {query_across({ spot: &Spot }), world_state_set(AcrossRecord), overflow} {
+  perform world_state_set(AcrossRecord { spots: spots(perform query_across(<T: { spot: &Spot }>).iter()) })
+}

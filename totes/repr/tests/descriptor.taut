@@ -1,0 +1,6 @@
+import nir::model { NTy, NWidth }
+import "../src/descriptor.taut" { Descriptor, describe }
+perform test("a product has no tag and an Option has one", () => {
+  let ok := handle { match describe(Nil, NPair(NOption(NInt(NW64)), NUnit)) { Ok(d) => d.words == 2, Err(_) => false } } with { overflow() => false }
+  expect(ok, "word count")
+})

@@ -1,0 +1,428 @@
+@1.trace 5622
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=0
+need world_state_set@Log Log.Mk#0 digits=1
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=0 _=List.Nil#0
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=1
+resume ()
+need world_state_set@FirstKid FirstKid.Mk#0 id=1
+resume ()
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=1 _=List.Nil#0
+need world_state_set@SameTxn SameTxn.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=1
+need world_state_set@Log Log.Mk#0 digits=11
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=11
+need world_state_set@Log Log.Mk#0 digits=113
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=0
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=1
+resume ()
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=1 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::clock
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=0 _=List.Nil#0
+need update@Seed Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Seed.Mk#0 n=1
+resume ()
+finished ()
+start spawning.systems::napper
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=1 _=List.Nil#0
+finished ()
+start spawning.systems::ahead_kid PhaseDone.Mk#0
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=9
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=0
+need world_state_set@Log Log.Mk#0 digits=1
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=1
+need world_state_set@Log Log.Mk#0 digits=13
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=0
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=1
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=1
+resume ()
+finished ()
+
+@2.trace 6443
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=1 _=List.Nil#0
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=1 _=List.Nil#0
+need despawn Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0
+resume ()
+need update@Kid Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=5
+raise entity_not_found Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0
+need world_state_set@Stale Stale.Mk#0 n=1
+resume ()
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=2
+resume ()
+need world_state_set@SecondKid SecondKid.Mk#0 id=2
+resume ()
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=2 _=List.Nil#0
+need world_state_set@SameTxn2 SameTxn2.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=113
+need world_state_set@Log Log.Mk#0 digits=1131
+resume ()
+finished ()
+start spawning.systems::on_despawned Despawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=1131
+need world_state_set@Log Log.Mk#0 digits=11312
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=11312
+need world_state_set@Log Log.Mk#0 digits=113123
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=1
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=2
+resume ()
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=2 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::clock
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=1 _=List.Nil#0
+need update@Seed Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Seed.Mk#0 n=2
+resume ()
+finished ()
+start spawning.systems::napper
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=2 _=List.Nil#0
+finished ()
+start spawning.systems::ahead_kid PhaseDone.Mk#0
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=9
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=13
+need world_state_set@Log Log.Mk#0 digits=131
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=131
+need world_state_set@Log Log.Mk#0 digits=1313
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=1
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=2
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=2
+resume ()
+finished ()
+
+@3.trace 4806
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=2 _=List.Nil#0
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=2 _=List.Nil#0
+need insert@Loop Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Loop.Mk#0 n=0
+resume ()
+need update@Loop Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 Loop.Mk#0 n=1
+resume ()
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=2 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::clock
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=2 _=List.Nil#0
+need update@Seed Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Seed.Mk#0 n=3
+resume ()
+finished ()
+start spawning.systems::napper
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=3 _=List.Nil#0
+need insert@Mark Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Mark.Mk#0 n=0
+resume ()
+wait 2
+start spawning.systems::on_mark Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_set@MarkSeen MarkSeen.Mk#0 n=1
+resume ()
+finished ()
+start spawning.systems::ahead_kid PhaseDone.Mk#0
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=9
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=1313
+need world_state_set@Log Log.Mk#0 digits=13131
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=13131
+need world_state_set@Log Log.Mk#0 digits=131313
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=2
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=3
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=3
+resume ()
+finished ()
+
+@4.trace 3691
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=3 _=List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=2 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::clock
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=3 _=List.Nil#0
+need update@Seed Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Seed.Mk#0 n=4
+resume ()
+finished ()
+start spawning.systems::ahead_kid PhaseDone.Mk#0
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=3 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=3 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=9
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=3 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=131313
+need world_state_set@Log Log.Mk#0 digits=1313131
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=3 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=1313131
+need world_state_set@Log Log.Mk#0 digits=13131313
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=3
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=4
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=3 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=4
+resume ()
+finished ()
+
+@5.trace 3899
+resume ()
+need world_state_set@Woke Woke.Mk#0 n=3
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=4 _=List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="main" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=2 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=1
+resume ()
+finished ()
+start spawning.systems::clock
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Cons#1 _=Seeds.Mk#0 entity=Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 seed=Seed.Mk#0 n=4 _=List.Nil#0
+need update@Seed Entity.Mk#0 id=0 world="main" namespace=WorldNamespace.Mk#0 slot=0 Seed.Mk#0 n=5
+resume ()
+finished ()
+start spawning.systems::ahead_kid PhaseDone.Mk#0
+need api::src::world::spawn $host.signature#0 result=type data Entity types=List.Nil#0
+resume Entity.Mk#0 id=4 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0
+need insert@Kid Entity.Mk#0 id=4 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 Kid.Mk#0 n=9
+resume ()
+finished ()
+start spawning.systems::on_spawned Spawned.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=4 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=13131313
+need world_state_set@Log Log.Mk#0 digits=131313131
+resume ()
+finished ()
+start spawning.systems::loud Added.Mk#0 entities=List.Cons#1 _=Entity.Mk#0 id=4 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 _=List.Nil#0
+need world_state_get@Log Log.Mk#0 digits=0 $host.signature#0 result=type data Log types=List.Nil#0
+resume Log.Mk#0 digits=131313131
+need world_state_set@Log Log.Mk#0 digits=1313131313
+resume ()
+need commit
+resume ()
+need world_state_get@LoudAfter LoudAfter.Mk#0 n=0 $host.signature#0 result=type data LoudAfter types=List.Nil#0
+resume LoudAfter.Mk#0 n=4
+need world_state_set@LoudAfter LoudAfter.Mk#0 n=5
+resume ()
+finished ()
+start spawning.systems::maker
+need query@Seeds $host.signature#0 result=type data Rows data Seeds types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Seeds false
+need thirsty::rows_iter type data Seeds false
+resume List.Nil#0
+finished ()
+start spawning.systems::counter
+need query@Kids $host.signature#0 result=type data Rows data Kids types=List.Nil#0
+resume Rows.Mk#0 iter=adapter thirsty::rows_iter type data Kids false
+need thirsty::rows_iter type data Kids false
+resume List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=0 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=1 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=2 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=3 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Cons#1 _=Kids.Mk#0 entity=Entity.Mk#0 id=4 world="spawning::ahead" namespace=WorldNamespace.Mk#0 slot=0 kid=Kid.Mk#0 n=9 _=List.Nil#0
+need world_state_set@Counted Counted.Mk#0 count=5
+resume ()
+finished ()
+

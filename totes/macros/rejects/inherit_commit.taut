@@ -1,0 +1,9 @@
+// Must not check: `@trigger!` rejects an inherit trigger whose row names
+// `commit`. cases/macros.taut at the thirsty root runs `tauto check` on this file.
+import "../src/trigger.taut" { trigger }
+
+pub(open) struct Ping {}
+effect commit(): Unit
+
+@trigger!("eager") => fn eager::trigger
+pub fn eager(trigger: Ping): Unit ! {commit} { #() }

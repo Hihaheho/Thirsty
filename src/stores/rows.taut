@@ -1,0 +1,112 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy }
+import repr::pages { Heap }
+import repr::types { Types }
+import repr::view { Handle }
+import store2::rows { Plan, Lookup, matches, scan, prepare, prepare_row, plan_filter, plan_lists, scan_with_log, scan_across, row_with_log }
+import store2::world { meta, pool_size }
+import store2::version { Version }
+import "../rowspec.taut" { Recipe, recipe, world_text, deliver_row, deliver_rows }
+import "worlds.taut" { Numbering, Point, RowFilter, WorldStore, numbering_registry, numbering_types, point_namespace, point_version, store_inner, store_name, wrap_filter }
+import "write.taut" { Tx, tx_inner, tx_inner_mut, tx_listed, tx_remember, tx_set_world_word, tx_world_word }
+
+// The rows handed to content, on store2 (the same API as
+// src/stores/rows.taut): store2's runs (`scan_with_log`, `scan_across`,
+// `row_with_log`, `scan`) delivered into the run area by src/rowspec.taut.
+
+// The plan, the recipe of its row type, and the row's descriptor number
+// (the key of the transaction's row lists).
+pub struct QueryPlan { plan: Plan, rx: Recipe, row: u64 }
+
+pub fn plan_query(ts: &Types, n: &Numbering, row: u64, list: u64): Result(QueryPlan, Text) ! {div, overflow} {
+  match recipe(&ts, numbering_types(n), row, Some(list)) {
+    Err(e) => Err(e)
+    Ok(rx) => match prepare(numbering_registry(n), rx.spec) { Ok(p) => Ok(QueryPlan { plan: p, rx: rx, row: row }), Err(e) => Err(e) }
+  }
+}
+pub fn plan_get(ts: &Types, n: &Numbering, row: u64): Result(QueryPlan, Text) ! {div, overflow} {
+  match recipe(&ts, numbering_types(n), row, None) {
+    Err(e) => Err(e)
+    Ok(rx) => match prepare_row(numbering_registry(n), rx.spec) { Ok(p) => Ok(QueryPlan { plan: p, rx: rx, row: row }), Err(e) => Err(e) }
+  }
+}
+pub fn plan_lists_rows(p: &QueryPlan): Bool { plan_lists(&p.plan) }
+pub fn plan_row_filter(p: &QueryPlan): RowFilter { wrap_filter(plan_filter(&p.plan)) }
+
+// The world word of the transaction's rows: one run-area Text per transaction.
+fn world_word(h: &mut Heap, s: &WorldStore, x: &mut Tx, world: Text): u64 ! {div, overflow, divzero} {
+  match tx_world_word(&x) {
+    Some(w) => w
+    None => { let w := world_text(&mut h, world); tx_set_world_word(&mut x, w); w }
+  }
+}
+// The revision numbers of every namespace (an `across` list is valid while they hold).
+fn numbers_of(s: &WorldStore): List(u64) ! {div, overflow} {
+  var ns := pool_size(store_inner(s))
+  var out: List(u64) := Nil
+  while ns > 0 { ns := ns - 1; match meta(store_inner(s), ns) { Some(m) => { out := Cons(m.number, out) }, None => {} } }
+  out
+}
+
+pub fn rows_list(h: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, x: &mut Tx, p: &QueryPlan, world: Text, across: Bool, list: NTy): Result(Handle, Text) ! {div, overflow, divzero} {
+  let numbers := if across { numbers_of(s) } else { Nil }
+  match tx_listed(&x, p.row, across, &numbers) {
+    Some(addr) => Ok(Handle { ty: list, addr: addr })
+    None => {
+      let runs := if across { scan_across(&p.plan, store_inner(s), tx_inner_mut(&mut x)) } else {
+        let m := matches(&tx_inner(&x).base, &p.plan)
+        scan_with_log(&p.plan, tx_inner_mut(&mut x), &m)
+      }
+      match runs {
+        Err(e) => Err(e)
+        Ok(rs) => {
+          let w := world_word(&mut h, s, &mut x, world)
+          match deliver_rows(&mut h, &ts, &p.rx, &p.plan, rs, w) {
+            Err(e) => Err(e)
+            Ok(made) => { tx_remember(&mut x, p.row, across, numbers, made.fst); Ok(Handle { ty: list, addr: made.fst }) }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub(open) enum GetOutcome { GotRow(Handle), GotNoEntity, GotNoMatch }
+pub fn get_one(h: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, x: &mut Tx, p: &QueryPlan, world: Text, id: u64, row: NTy): Result(GetOutcome, Text) ! {div, overflow, divzero} {
+  match row_with_log(&p.plan, tx_inner_mut(&mut x), id) {
+    Err(e) => Err(e)
+    Ok(NoEntity) => Ok(GotNoEntity)
+    // FilterFailed and unmatched are both no match.
+    Ok(MissingComponent) => Ok(GotNoMatch)
+    Ok(FilterFailed) => Ok(GotNoMatch)
+    Ok(Found(run, slot)) => {
+      let w := world_word(&mut h, s, &mut x, world)
+      match deliver_row(&mut h, &ts, &p.rx, &p.plan, &run, slot, w) { Ok(a) => Ok(GotRow(Handle { ty: row, addr: a })), Err(e) => Err(e) }
+    }
+  }
+}
+
+// A committed version of another world held for reading (`query_in_world`).
+pub struct WorldView { v: Version, ns: u64, world: Option(u64), lists: List(u64 × u64) }
+pub fn open_view(s: &WorldStore, at: &Point): Result(WorldView, Text) { Ok(WorldView { v: point_version(at), ns: point_namespace(at), world: None, lists: Nil }) }
+pub fn view_rows(h: &mut Heap, ts: &Types, n: &Numbering, s: &WorldStore, v: &mut WorldView, p: &QueryPlan, list: NTy): Result(Handle, Text) ! {div, overflow, divzero} {
+  match listed_in(&v.lists, p.row) {
+    Some(addr) => Ok(Handle { ty: list, addr: addr })
+    None => view_scan(&mut h, &ts, s, &mut v, &p, list)
+  }
+}
+fn listed_in(xs: &List(u64 × u64), row: u64): Option(u64) {
+  match xs { Nil => None, Cons(x, rest) => if x.fst == row { Some(x.snd) } else { listed_in(rest, row) } }
+}
+fn view_scan(h: &mut Heap, ts: &Types, s: &WorldStore, v: &mut WorldView, p: &QueryPlan, list: NTy): Result(Handle, Text) ! {div, overflow, divzero} {
+  let m := matches(&v.v, &p.plan)
+  match scan(&p.plan, &v.v, v.ns, &m) {
+    Err(e) => Err(e)
+    Ok(rs) => {
+      let w := match v.world { Some(w) => w, None => { let w := world_text(&mut h, store_name(s)); v.world := Some(w); w } }
+      match deliver_rows(&mut h, &ts, &p.rx, &p.plan, rs, w) { Ok(made) => { v.lists := Cons(#(p.row, made.fst), v.lists); Ok(Handle { ty: list, addr: made.fst }) }, Err(e) => Err(e) }
+    }
+  }
+}

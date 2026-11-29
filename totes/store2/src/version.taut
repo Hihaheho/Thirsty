@@ -1,0 +1,105 @@
+import std::base
+import "value.taut" { Value, Layout, Registry, layout_of, word_at, words_list }
+import "chunk.taut" { Chunk, Row, chunk_row, chunk_version, has }
+import "pages.taut" { Pages, Page, page_at, no_pages }
+import "id_index.taut" { IdIndex, empty_index, lookup }
+import "nodes.taut" { at, size, no_nodes }
+
+// One archetype of a version: its column types (ascending), the high-water
+// row count (rows past a hole keep their numbers until a compaction) and
+// the number of living rows.
+// `layouts`: the layout of each column type, fixed when the archetype is made,
+// so that a commit need not look them up again.
+pub(open) struct Arch { types: &rc Vec(u64), layouts: &rc Vec(Layout), rows: u64, living: u64, pages: Pages }
+// A State cell: `order` is the place of the cell in first-set order (1 for
+// the first; 0 for a cell never set).
+pub(open) struct Cell { version: u64, order: u64, value: Option(Value) }
+// A committed version of a namespace: immutable, shared by reference by
+// every namespace, transaction and reader that holds it. Taking a copy of
+// the struct is the pin (a few reference counts, no data).
+pub(open) struct Version { arches: &rc Vec(Arch), ids: IdIndex, bound: u64, states: &rc Vec(Cell), tick: u64 }
+pub(open) struct Component { ty: u64, value: Row }
+pub(open) struct Position { arch: u64, row: u64 }
+
+pub fn empty_version(): Version ! {div, overflow} { Version { arches: no_nodes(), ids: empty_index(), bound: 0, states: no_nodes(), tick: 0 } }
+pub fn pin(v: &Version): Version { Version { arches: v.arches, ids: v.ids, bound: v.bound, states: v.states, tick: v.tick } }
+
+pub fn packed(arch: u64, row: u64): Result(u64, Text) ! {overflow} {
+  if arch >= 4294967295 { Err("archetype number exceeds packed position") } else if row > 4294967295 { Err("row number exceeds packed position") } else { Ok(U64::or(U64::shl(arch + 1, 32), row)) }
+}
+pub fn unpacked(v: u64): Option(Position) ! {overflow} {
+  let high := U64::shr(v, 32)
+  if high == 0 { None } else { Some(Position { arch: high - 1, row: U64::and(v, 4294967295) }) }
+}
+pub fn location(v: &Version, id: u64): u64 ! {div, overflow} { if id >= v.bound { 0 } else { lookup(&v.ids, id) } }
+pub fn arch_count(v: &Version): u64 ! {overflow} { size(&v.arches) }
+pub fn arch_at(v: &Version, a: u64): Option(Arch) { at(&v.arches, a) }
+pub fn type_list(types: &Vec(u64)): List(u64) ! {div, overflow} { words_list(&types) }
+pub fn type_column(types: &Vec(u64), ty: u64): Option(u64) ! {div, overflow} {
+  let n := Vec::len(&types)
+  var i: u64 := 0
+  while i < n && word_at(&types, i) < ty { i := i + 1 }
+  if i < n && word_at(&types, i) == ty { Some(i) } else { None }
+}
+pub fn id_layout(): Layout { Layout { words: 1, boxed: false } }
+pub fn ids_of(p: &Page): Option(Chunk) ! {overflow} { at(&p.cols, size(&p.cols) - 1) }
+pub fn row_id(p: &Page, slot: u64): Option(u64) ! {div, overflow} {
+  match ids_of(&p) { Some(ids) => if has(ids.present, slot) { Some(word_at(&ids.words, slot * 2 + 1)) } else { None }, None => None }
+}
+
+pub fn arch_row(r: &Registry, a: &Arch, row: u64, ty: u64): Option(Row) ! {div, overflow} {
+  if row >= a.rows { None } else {
+    match #(type_column(&a.types, ty), layout_of(&r, ty)) {
+      #(Some(c), Some(l)) => match page_at(&a.pages, U64::shr(row, 6)) {
+        None => None
+        Some(p) => match at(&p.cols, c) { Some(ch) => chunk_row(&ch, &l, U64::and(row, 63)), None => None }
+      }
+      _ => None
+    }
+  }
+}
+// The version number of entity `id`'s component `ty` (no copy of the value).
+pub fn version_at(r: &Registry, v: &Version, id: u64, ty: u64): Option(u64) ! {div, overflow} {
+  match unpacked(location(&v, id)) {
+    None => None
+    Some(pos) => match arch_at(&v, pos.arch) {
+      None => None
+      Some(a) => if pos.row >= a.rows { None } else {
+        match #(type_column(&a.types, ty), layout_of(&r, ty)) {
+          #(Some(c), Some(l)) => match page_at(&a.pages, U64::shr(pos.row, 6)) {
+            None => None
+            Some(p) => match at(&p.cols, c) { Some(ch) => chunk_version(&ch, &l, U64::and(pos.row, 63)), None => None }
+          }
+          _ => None
+        }
+      }
+    }
+  }
+}
+pub fn component_at(r: &Registry, v: &Version, id: u64, ty: u64): Option(Row) ! {div, overflow} {
+  match unpacked(location(&v, id)) {
+    None => None
+    Some(pos) => match arch_at(&v, pos.arch) { Some(a) => arch_row(&r, &a, pos.row, ty), None => None }
+  }
+}
+// Every component of entity `id`, ascending by type; None when it has no row.
+pub fn record_at(r: &Registry, v: &Version, id: u64): Result(Option(List(Component)), Text) ! {div, overflow} {
+  match unpacked(location(&v, id)) {
+    None => Ok(None)
+    Some(pos) => match arch_at(&v, pos.arch) {
+      None => Err("invalid entity position")
+      Some(a) => {
+        var n := Vec::len(&a.types)
+        var xs: List(Component) := Nil
+        var bad := false
+        while n > 0 && not(bad) {
+          n := n - 1
+          let k := word_at(&a.types, n)
+          match arch_row(&r, &a, pos.row, k) { Some(row) => { xs := Cons(Component { ty: k, value: row }, xs) }, None => { bad := true } }
+        }
+        if bad { Err("live entity missing a component") } else { Ok(Some(xs)) }
+      }
+    }
+  }
+}
+pub fn cell_at(v: &Version, slot: u64): Option(Cell) { match at(&v.states, slot) { Some(c) => match c.value { Some(_) => Some(c), None => None }, None => None } }

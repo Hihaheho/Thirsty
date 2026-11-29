@@ -1,0 +1,6 @@
+import "../src/layout.taut" { layout_refusal }
+import nir::model { NTy, NWidth }
+perform test("the diagnostic names the concrete Array and its missing layout", () => {
+  expect(layout_refusal(NArray(NInt(NW64))) == Some("配置が決まっていない型 Array(i64)（LLVM backend の Values に Array の配置がない）"), "Array(i64)")
+  expect(layout_refusal(NVec(NInt(NU64))) == None, "Vec has a documented layout")
+})

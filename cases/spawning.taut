@@ -1,0 +1,127 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Spawn and despawn from content (declarations.md 「mutation」). Run from
+// thirsty/ with read access to fixtures/ and permission to invoke the
+// compiler. fixtures/spawning/spawning/systems/src/spawning.taut says what
+// each tick does.
+import api::entity_spec { InitField, InitScalar }
+import std::base { List }
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import std::list { List }
+import "../src/compiler.taut" { compile_content_cached }
+import "../src/engine.taut" { Engine }
+import "../src/observe.taut" { ObservedComponent, ObservedEntity, ObservedNamespace, ObservedState, observe_world_of }
+import "harness.taut" { started, stepped }
+import "../src/project.taut" { parse_project }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed, div, overflow} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+fn boot(): Engine ! {
+  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let project := result(parse_project(read("fixtures/spawning/Thirsty.eure")))
+    result(started(project, result(compile_content_cached("fixtures/spawning", project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+
+fn find(xs: List(ObservedNamespace), name: Text): ObservedNamespace ! {scenario_failed, div, overflow} {
+  match xs { Nil => perform scenario_failed(concat("missing namespace: ", name)), Cons(ns, rest) => if ns.name == name { ns } else { find(rest, name) } }
+}
+
+fn int_field(fields: List(InitField), name: Text): i64 ! {scenario_failed, div, overflow} {
+  match fields {
+    Nil => perform scenario_failed(concat("missing field: ", name))
+    Cons(f, rest) => if f.name == name {
+      match f.value { InitInt(value) => value, _ => perform scenario_failed(concat("expected integer field: ", name)) }
+    } else { int_field(rest, name) }
+  }
+}
+
+fn main_ns(e: &Engine): ObservedNamespace ! {scenario_failed, div, overflow} { find(observe_world_of(e, "main"), "main::main") }
+fn ahead_ns(e: &Engine): ObservedNamespace ! {scenario_failed, div, overflow} { find(observe_world_of(e, "spawning::ahead"), "spawning::ahead_ns") }
+
+// Field `field` of WorldState `ty` in `ns`; -1 if unset.
+fn state_in(ns: ObservedNamespace, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} {
+  match List::filter((p: &ObservedState) => p.owner == "" && p.ty == ty, &ns.states) {
+    Cons(p, _) => int_field(p.value.fields, field)
+    Nil => -1
+  }
+}
+
+fn state(e: &Engine, ty: Text, field: Text): i64 ! {scenario_failed, div, overflow} { state_in(main_ns(e), ty, field) }
+
+fn has_component(cs: List(ObservedComponent), id: Text): Bool {
+  match cs { Nil => false, Cons(c, rest) => c.name == id || has_component(rest, id) }
+}
+
+fn kids(ns: ObservedNamespace): List(ObservedEntity) {
+  List::filter((x: &ObservedEntity) => has_component(x.components, "spawning::kid"), &ns.entities)
+}
+
+fn ids(xs: List(ObservedEntity)): Text ! {div} {
+  match xs { Nil => "", Cons(x, Nil) => Text::of_i64(nat_int(x.id)), Cons(x, rest) => Text::join("", [Text::of_i64(nat_int(x.id)), ",", ids(rest)]) }
+}
+
+fn shown(n: i64): Text { Text::of_i64(n) }
+
+fn nat_int(n: Nat): i64 ! {div} { match n { Zero => 0, Succ(m) => handle { nat_int(m) + 1 } with { overflow() => -1 } } }
+
+fn step(e: Engine): Engine ! {div, overflow, scenario_failed} { result(stepped(e)) }
+
+fn spawning_test_1(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("spawning.taut::content spawns and despawns entities; Spawned, Despawned and independent triggers fire; another world's spawns stay there", () => {
+  handle {
+    let t0 := step(boot())
+    expect(t0.diagnostics == Nil, Text::join(" | ", t0.diagnostics))
+    expect(state(&t0, "SameTxn", "count") == 1, concat("a kid spawned and filled in the same transaction is queried there: ", shown(state(&t0, "SameTxn", "count"))))
+    expect(state(&t0, "Counted", "count") == 1, "after commit the next system sees the kid")
+    let first := state(&t0, "FirstKid", "id")
+    expect(ids(kids(main_ns(&t0))) == shown(first), concat("main's kids: ", ids(kids(main_ns(&t0)))))
+    expect(state(&t0, "Log", "digits") == 113, concat("the declared seed fires Spawned before the first tick; then Spawned fires inline, then the independent loud: ", shown(state(&t0, "Log", "digits"))))
+    // The ahead world's trigger spawned its kid there, not in main.
+    expect(List::length(&kids(ahead_ns(&t0))) == 1, concat("ahead kids: ", ids(kids(ahead_ns(&t0)))))
+    expect(state_in(ahead_ns(&t0), "Log", "digits") == 13, "Spawned and loud fire in the ahead world on its own spawn")
+    expect(state(&t0, "LoudAfter", "n") == 1, "an independent trigger runs past its own commit")
+    let t1 := step(t0)
+    expect(t1.diagnostics == Nil, Text::join(" | ", t1.diagnostics))
+    expect(state(&t1, "Stale", "n") == 1, concat("a despawned entity is entity_not_found: ", shown(state(&t1, "Stale", "n"))))
+    let second := state(&t1, "SecondKid", "id")
+    expect(not(second == first), concat("a new spawn does not get a despawned entity's ID: ", shown(second)))
+    expect(ids(kids(main_ns(&t1))) == shown(second), concat("main's kids after the despawn: ", ids(kids(main_ns(&t1)))))
+    expect(state(&t1, "SameTxn2", "count") == 1, "the same transaction sees the despawn and the spawn")
+    // Spawned and Despawned of maker's tick-1 execution, in registration order.
+    expect(state(&t1, "Log", "digits") == 113123, concat("Spawned then Despawned, inline in registration order, then loud: ", shown(state(&t1, "Log", "digits"))))
+    expect(List::length(&kids(ahead_ns(&t1))) == 2, concat("ahead kids: ", ids(kids(ahead_ns(&t1)))))
+    expect(List::length(&kids(main_ns(&t1))) == 1, "main never has the ahead world's kids")
+    let t2 := step(t1)
+    // maker's chain over budget: its changes are dropped, and heard_loop,
+    // queued by the same judgement, does not start.
+    expect(match t2.diagnostics { Cons(d, Nil) => Text::starts_with(d, "trigger chain of spawning.systems::maker exceeded its budget"), _ => false }, Text::join(" | ", t2.diagnostics))
+    expect(state(&t2, "HeardLoop", "n") == -1, "an independent trigger of a failed execution does not start")
+    expect(not(List::any((x: &ObservedEntity) => has_component(x.components, "spawning::loop"), &main_ns(&t2).entities)), "the dropped Loop")
+    expect(state(&t2, "LoudAfter", "n") == 2, "loud ran once per tick that added a Kid")
+    let t3 := step(t2)
+    // napper added Mark and reached wait(2): a judgement point, so on_mark
+    // fired then, though napper has not finished.
+    expect(state(&t3, "MarkSeen", "n") == 1, "a trigger fires at the wait of the execution that brought its event")
+    expect(state(&t3, "Woke", "n") == -1, "napper is still waiting")
+    let t5 := step(step(t3))
+    expect(state(&t5, "Woke", "n") == 3, "napper woke two ticks later with its local")
+    expect(t5.diagnostics == Nil, Text::join(" | ", t5.diagnostics))
+    // Main's log holds only main's own events; the ahead world's spawns fired
+    // its own triggers there.
+    expect(state(&t5, "Log", "digits") == 113123, concat("main's log: ", shown(state(&t5, "Log", "digits"))))
+    expect(state_in(ahead_ns(&t5), "Log", "digits") == 131313131313, concat("the ahead world's log: ", shown(state_in(ahead_ns(&t5), "Log", "digits"))))
+  } with { scenario_failed(reason) => expect(false, reason) }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn spawning_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  spawning_test_1()
+}

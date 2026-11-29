@@ -1,0 +1,170 @@
+// At the start, every 10 s, and whenever the player presses R (cells/view
+// sends a NewBoard; the 10 s count then starts again), the board
+// is cleared and a new random one is laid:
+// stone and wood ledges and stone mounds on the floor, with sand and water
+// sources above them. Each board is drawn from the dice of totes/random
+// (`draw(seed, board number, shape, part)`), so a run with the same
+// RandomSeed lays the same boards in the same order.
+//
+// It runs alone in the first phase (Reset). Its despawns and spawns reach
+// the cell index (world::position) in one `cells_changed` call at the end of
+// the run, so the sand and water of the same tick see the whole new board.
+// Cells of the generated field (x >= 100, field/entities) are left alone.
+
+import macros::system { system }
+import api::world { Entity, query, world_inbox, spawn, despawn, insert, state_get, state_set, world_state_get, entity_not_found, component_already_exists }
+import random::random { RandomSeed, draw, below, mix }
+import world::position { Position, Cells }
+import world::board { NewBoard }
+import sand::sand { Sand }
+import stone::stone { Stone }
+import water::water { Water }
+import wood::wood { Wood }
+
+// ---- the knobs: how often, and how much of each.
+
+// `simulation.tick-duration-ms` of cells/Thirsty.eure. Keep the two equal.
+fn tick_ms(): i64 { 50 }
+// A new board on its own every board_ms() of play (10000: every 10 s, that is
+// 10000 / 50 = 200 ticks, long enough to watch a fire burn out); R lays one at once and starts the count again; 0 turns the timer off.
+fn board_ms(): i64 { 10000 }
+fn ledges(): i64 { 8 }
+fn mounds(): i64 { 3 }
+fn sand_sources(): i64 { 3 }
+fn water_sources(): i64 { 3 }
+// Percent of a source's cells that hold a grain or a drop.
+fn source_fill(): i64 { 70 }
+// The seed when the world has no RandomSeed.
+fn default_seed(): i64 { 20261122 }
+
+// ---- the state
+
+// Ticks since the last board was laid, and the boards laid so far.
+pub(open) struct BoardClock { ticks: i64, boards: i64 }
+
+pub(open) struct Placed { entity: Entity, position: &Position }
+
+// A shape: a box from (x0, y0) to (x1, y1), inclusive; round when r2 > 0
+// (cells within sqrt(r2) of (cx, cy)). kind: 0 stone, 1 wood, 2 sand,
+// 3 water. Sources (sand, water) hold a cell `source_fill()` percent of the time.
+pub(open) struct Shape { x0: i64, y0: i64, x1: i64, y1: i64, cx: i64, cy: i64, r2: i64, kind: i64 }
+
+fn min(a: i64, b: i64): i64 { if a < b { a } else { b } }
+
+// ---- drawing the shapes of one board
+
+fn ledge(seed: i64, board: i64, i: i64): Shape ! {overflow, div, divzero} {
+  let len := 6 + below(draw(seed, board, i, 1), 14)
+  let left := below(draw(seed, board, i, 2), Cells::width() - 4)
+  let low := 4 + below(draw(seed, board, i, 3), Cells::height() - 14)
+  let kind := below(draw(seed, board, i, 4), 2)
+  let thick := if kind == 0 { 2 } else { 1 }
+  Shape { x0: left, y0: low, x1: min(left + len, Cells::width() - 1), y1: low + thick - 1, cx: 0, cy: 0, r2: 0, kind: kind }
+}
+
+fn mound(seed: i64, board: i64, i: i64): Shape ! {overflow, div, divzero} {
+  let r := 3 + below(draw(seed, board, 100 + i, 1), 4)
+  let mx := below(draw(seed, board, 100 + i, 2), Cells::width())
+  Shape { x0: mx - r, y0: 0, x1: mx + r, y1: r, cx: mx, cy: 0 - 1, r2: r * r, kind: 0 }
+}
+
+fn source(seed: i64, board: i64, i: i64, kind: i64): Shape ! {overflow, div, divzero} {
+  let w := 4 + below(draw(seed, board, 200 + i, 1), 9)
+  let h := 3 + below(draw(seed, board, 200 + i, 2), 4)
+  let left := below(draw(seed, board, 200 + i, 3), Cells::width() - w)
+  let top := Cells::height() - 1 - below(draw(seed, board, 200 + i, 4), 5)
+  Shape { x0: left, y0: top - h + 1, x1: left + w - 1, y1: top, cx: 0, cy: 0, r2: 0, kind: kind }
+}
+
+fn ledges_from(seed: i64, board: i64, i: i64, rest: List(Shape)): List(Shape) ! {overflow, div, divzero} {
+  if i >= ledges() { rest } else { Cons(ledge(seed, board, i), ledges_from(seed, board, i + 1, rest)) }
+}
+fn mounds_from(seed: i64, board: i64, i: i64, rest: List(Shape)): List(Shape) ! {overflow, div, divzero} {
+  if i >= mounds() { rest } else { Cons(mound(seed, board, i), mounds_from(seed, board, i + 1, rest)) }
+}
+fn sources_from(seed: i64, board: i64, i: i64, n: i64, kind: i64, rest: List(Shape)): List(Shape) ! {overflow, div, divzero} {
+  if i >= n { rest } else { Cons(source(seed, board, i + 10 * kind, kind), sources_from(seed, board, i + 1, n, kind, rest)) }
+}
+
+// Solids first: a cell takes the first shape that holds it.
+fn shapes(seed: i64, board: i64): List(Shape) ! {overflow, div, divzero} {
+  ledges_from(seed, board, 0, mounds_from(seed, board, 0,
+    sources_from(seed, board, 0, sand_sources(), 2, sources_from(seed, board, 0, water_sources(), 3, Nil))))
+}
+
+// ---- laying them, row by row
+
+fn on_row(ss: List(Shape), y: i64): List(Shape) {
+  match ss { Nil => Nil, Cons(s, rest) => if s.y0 <= y && y <= s.y1 { Cons(s, on_row(rest, y)) } else { on_row(rest, y) } }
+}
+
+fn holds(s: &Shape, x: i64, y: i64): Bool ! {overflow} {
+  s.x0 <= x && x <= s.x1 && (s.r2 == 0 || (x - s.cx) * (x - s.cx) + (y - s.cy) * (y - s.cy) <= s.r2)
+}
+
+// The kind laid on (x, y), or -1 for empty. A source cell takes one `mix` of
+// its own number, not a full `draw`: a draw per cell was most of the
+// cost of laying a board.
+fn kind_at(seed: i64, board: i64, ss: List(Shape), x: i64, y: i64): i64 ! {overflow, div, divzero} {
+  match ss {
+    Nil => 0 - 1
+    Cons(s, rest) => if holds(&s, x, y) {
+      if s.kind < 2 || below(mix(seed + board, y * 64 + x), 100) < source_fill() { s.kind } else { 0 - 1 }
+    } else { kind_at(seed, board, rest, x, y) }
+  }
+}
+
+fn lay_cell(x: i64, y: i64, kind: i64): Unit ! {spawn, insert(Position), insert(Stone), insert(Wood), insert(Sand), insert(Water), entity_not_found, component_already_exists} {
+  let e := perform spawn()
+  perform insert(e, Position { x: x, y: y })
+  if kind == 0 { perform insert(e, Stone::Block) } else if kind == 1 { perform insert(e, Wood::Timber) } else if kind == 2 { perform insert(e, Sand::Grain) } else { perform insert(e, Water::Drop) }
+}
+
+fn lay_row(seed: i64, board: i64, ss: List(Shape), x: i64, y: i64): Unit ! {
+  spawn, insert(Position), insert(Stone), insert(Wood), insert(Sand), insert(Water), entity_not_found, component_already_exists, overflow, div, divzero,
+} {
+  if x < Cells::width() {
+    let kind := kind_at(seed, board, ss, x, y)
+    if kind >= 0 { lay_cell(x, y, kind) }
+    lay_row(seed, board, ss, x + 1, y)
+  }
+}
+
+fn lay_rows(seed: i64, board: i64, ss: List(Shape), y: i64): Unit ! {
+  spawn, insert(Position), insert(Stone), insert(Wood), insert(Sand), insert(Water), entity_not_found, component_already_exists, overflow, div, divzero,
+} {
+  if y < Cells::height() {
+    match on_row(ss, y) { Nil => #(), here => lay_row(seed, board, here, 0, y) }
+    lay_rows(seed, board, ss, y + 1)
+  }
+}
+
+// A recursive function rather than `each` with a closure, which cannot perform
+// host operations.
+fn clear(xs: List(Placed)): Unit ! {despawn, entity_not_found} {
+  match xs {
+    Nil => #()
+    Cons(p, rest) => {
+      if p.position.x < 100 { perform despawn(p.entity) }
+      clear(rest)
+    }
+  }
+}
+
+@system!("new_board") => fn new_board::system
+pub fn new_board(): Unit ! {
+  query(Placed), world_inbox(NewBoard), state_get(BoardClock), state_set(BoardClock), world_state_get(RandomSeed),
+  spawn, despawn, insert(Position), insert(Stone), insert(Wood), insert(Sand), insert(Water), entity_not_found, component_already_exists,
+  overflow, div, divzero,
+} {
+  let bc := perform state_get(BoardClock { ticks: 0, boards: 0 })
+  let every := div(board_ms(), tick_ms())
+  let asked := match perform world_inbox(<T: NewBoard>) { Nil => false, _ => true }
+  let due := bc.boards == 0 || asked || (every > 0 && bc.ticks >= every)
+  if due {
+    clear(perform query(<T: Placed>).iter())
+    let seed := perform world_state_get(RandomSeed { value: default_seed() }).value
+    lay_rows(seed, bc.boards, shapes(seed, bc.boards), 0)
+  }
+  perform state_set(BoardClock { ticks: if due { 1 } else { bc.ticks + 1 }, boards: if due { bc.boards + 1 } else { bc.boards } })
+}

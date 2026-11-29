@@ -1,0 +1,270 @@
+import "../src/io.taut" { read }
+import std::text_ops { Text }
+// Save and load (src/persist.taut): a save loads back
+// as the world it was taken from, in the engine that made it and in a fresh
+// one, and the loaded world goes on as the one that was never saved, tick by
+// tick: the same dump text and the same diagnostics, with the heap check
+// (the store's audit with the parked fibers' references, and the run area
+// given back whole) after the save, after each load and after every tick. A
+// save that cannot be read, or does not fit the running program, is refused
+// and the running world stays.
+//
+// The games: boids and cells; `follow` and `trio`, with several worlds;
+// `reloading`, saved while a call is parked in `wait` inside an action;
+// `trio` and `follow` also have continuations parked in `wait`; `values`,
+// with Float, Text, Option, List, Entity and Ordmap values (it also saves and
+// loads from content while it goes on). Two saves are taken after a reload:
+// with a call parked in the code of the generation before, and with
+// components of types the new content no longer registers.
+//
+// Run from thirsty/, with read access to the games and permission to invoke
+// the compiler.
+import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+import "../src/compiler.taut" { Compiled, compile_content_cached }
+import "../src/project.taut" { Project, parse_project, with_packages }
+import "../src/engine.taut" { Engine }
+import "harness.taut" { dump_of, heap_check, io, load_into, parked_everywhere, reload, save_of, started, step, worlds_text }
+import "reload_games.taut" { Edit, candidate }
+
+effect scenario_failed(reason: Text): Never resume 0
+
+fn result<A>(value: Result(A, Text)): A ! {scenario_failed} {
+  match value { Ok(v) => v, Err(reason) => perform scenario_failed(reason) }
+}
+
+// `before`: the ticks before the save. `after`: the ticks the loaded worlds
+// are compared over. `parked`: whether a continuation must be parked when
+// the save is taken. `inputs`: values sent to a world are in flight when the
+// save is taken; a load drops them (persistence.md 「save と load」: they
+// belong to the time the load replaces), so the two worlds that loaded the
+// save are compared with each other, not with the world never saved.
+// `mods`: the MODs the game starts with, in place of its own when given.
+// `reload`: the content is replaced by this candidate before the save is
+// taken (cases/reload_games.taut). `fresh`: a new engine of the content
+// that runs loads the save too; without it, it refuses the save.
+struct Trip { name: Text, root: Text, mods: List(Text), before: i64, reload: Option(Edit), after: i64, parked: Bool, inputs: Bool, fresh: Bool }
+
+fn trips(): List(Trip) {
+  [
+    Trip { name: "boids", root: "boids", mods: Nil, before: 3, reload: None, after: 5, parked: false, inputs: false, fresh: true },
+    Trip { name: "cells", root: "cells", mods: Nil, before: 3, reload: None, after: 5, parked: false, inputs: false, fresh: true },
+    Trip { name: "follow", root: "fixtures/follow", mods: Nil, before: 5, reload: None, after: 8, parked: true, inputs: true, fresh: true },
+    Trip { name: "trio", root: "fixtures/trio", mods: Nil, before: 6, reload: None, after: 8, parked: true, inputs: false, fresh: true },
+    Trip { name: "reloading", root: "fixtures/reloading", mods: Nil, before: 1, reload: None, after: 8, parked: true, inputs: false, fresh: true },
+    Trip { name: "values", root: "fixtures/values", mods: Nil, before: 3, reload: None, after: 6, parked: true, inputs: false, fresh: true },
+    // The save is taken after a reload, while a call is parked in the code
+    // of the generation before: it resumes in that code after the load.
+    Trip { name: "reloading, reloaded", root: "fixtures/reloading", mods: Nil, before: 1, reload: Some(Body("rest_body")), after: 8, parked: true, inputs: false, fresh: true },
+    // The save is taken after a reload that took away the MODs of wood,
+    // health and fire, while the world still holds components of their
+    // types: they are saved and loaded with the rest. An engine that never
+    // had those types refuses the save.
+    Trip { name: "cells, MODs taken away", root: "cells", mods: ["world", "stone", "water", "wood", "health", "fire", "scene"], before: 3,
+      reload: Some(Mods(["world", "stone", "water"])), after: 4, parked: false, inputs: false, fresh: false },
+  ]
+}
+
+fn lines_from(a: List(Text), b: List(Text), n: i64): Option(Text) ! {div, overflow} {
+  match #(a, b) {
+    #(Nil, Nil) => None
+    #(Cons(x, xs), Cons(y, ys)) => if x == y { lines_from(xs, ys, n + 1) } else { Some(Text::join("", ["line ", Text::of_i64(n), ": expected `", x, "` got `", y, "`"])) }
+    #(Cons(x, _), Nil) => Some(Text::join("", ["line ", Text::of_i64(n), ": expected `", x, "` and there is no such line"]))
+    #(Nil, Cons(y, _)) => Some(Text::join("", ["line ", Text::of_i64(n), ": no such line expected, got `", y, "`"]))
+  }
+}
+fn same(what: Text, expected: Text, got: Text): Unit ! {scenario_failed, div, overflow} {
+  if expected == got { #() } else {
+    match lines_from(Text::split_on(expected, 10), Text::split_on(got, 10), 1) {
+      Some(d) => perform scenario_failed(Text::join("", [what, " differs at ", d]))
+      None => perform scenario_failed(concat(what, " differs only in its line breaks"))
+    }
+  }
+}
+
+// The project of `root` as its `Thirsty.eure` writes it, then with `mods` in
+// place of its own when given, and its compiled content.
+fn compiled_with(root: Text, mods: List(Text)): Project × Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  handle {
+    let authored := result(parse_project(read(concat(root, "/Thirsty.eure"))))
+    let project := match mods { Nil => authored, _ => with_packages(authored, mods) }
+    #(authored, #(project, result(compile_content_cached(root, project.packages))))
+  } with { stop(message) => perform scenario_failed(message) }
+}
+fn compiled(root: Text): Project × Compiled ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+} {
+  compiled_with(root, Nil).snd
+}
+
+fn checked(what: Text, r: &Engine): Unit ! {scenario_failed, div, overflow} {
+  match heap_check(&r) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [what, ": ", m])) }
+}
+
+// One tick, and what the engine process does after it.
+fn go(what: Text, r: &mut Engine): Unit ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+  match step(&mut r) { Ok(_) => #(), Err(m) => perform scenario_failed(Text::join("", [what, ": the engine stops: ", m])) }
+  io(&mut r)
+  checked(what, &r)
+}
+fn steps(what: Text, r: &mut Engine, n: i64): Unit ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+  if n > 0 { go(what, &mut r); steps(what, &mut r, n - 1) }
+}
+
+// `control` was never saved; `kept` loaded its own save; `fresh` is a new
+// engine that loaded it. They go on alike.
+fn alike(t: &Trip, control: &mut Engine, kept: &mut Engine, fresh: &mut Engine, tick: i64): Unit ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+  if tick <= t.after {
+    let at := Text::join("", [t.name, " tick ", Text::of_i64(tick), " after the load"])
+    go(concat(at, ", the world never saved"), &mut control)
+    go(concat(at, ", the world that loaded its own save"), &mut kept)
+    let dump := result(dump_of(if t.inputs { &kept } else { &control }))
+    let said := Text::join("\n", if t.inputs { kept.diagnostics } else { control.diagnostics })
+    same(concat(at, ": the dump of the world that loaded its own save"), dump, result(dump_of(&kept)))
+    same(concat(at, ": the diagnostics of the world that loaded its own save"), said, Text::join("\n", kept.diagnostics))
+    if t.fresh {
+      go(concat(at, ", the fresh engine that loaded the save"), &mut fresh)
+      same(concat(at, ": the dump of the fresh engine that loaded the save"), dump, result(dump_of(&fresh)))
+      same(concat(at, ": the diagnostics of the fresh engine that loaded the save"), said, Text::join("\n", fresh.diagnostics))
+    }
+    alike(t, &mut control, &mut kept, &mut fresh, tick + 1)
+  }
+}
+
+fn round_trip(t: Trip): Text ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  let given := compiled_with(t.root, t.mods)
+  let begun := given.snd
+  var control := result(started(begun.fst, begun.snd))
+  var kept := result(started(begun.fst, begun.snd))
+  steps(concat(t.name, " before the save, the world never saved"), &mut control, t.before)
+  steps(concat(t.name, " before the save"), &mut kept, t.before)
+  // The content that runs when the save is taken.
+  let input := match t.reload {
+    None => begun
+    Some(edit) => {
+      let c := result(candidate(t.root, given.fst, begun.fst, &begun.snd, edit))
+      result(reload(&mut control, c.fst, c.snd))
+      checked(concat(t.name, " after the reload, the world never saved"), &control)
+      result(reload(&mut kept, c.fst, c.snd))
+      checked(concat(t.name, " after the reload"), &kept)
+      // One tick, so that the events of placing the declarations again are
+      // delivered: a load drops those not delivered yet (the saved world is
+      // taken to hold what its triggers made of them).
+      steps(concat(t.name, " after the reload, the world never saved"), &mut control, 1)
+      steps(concat(t.name, " after the reload"), &mut kept, 1)
+      c
+    }
+  }
+  var fresh := result(started(input.fst, input.snd))
+  same(concat(t.name, ": two engines of the same content before the save"), result(dump_of(&control)), result(dump_of(&kept)))
+  // The worlds alone: what tools were shown of the last step is the engine
+  // process's, and a fresh engine has none.
+  let dump := result(worlds_text(&kept))
+  let waiting := parked_everywhere(&kept)
+  if t.parked && waiting == 0 { perform scenario_failed(concat(t.name, ": no continuation is parked when the save is taken")) }
+
+  let text := result(save_of(&mut kept))
+  checked(concat(t.name, " after the save"), &kept)
+  same(concat(t.name, ": the dump after the save"), dump, result(worlds_text(&kept)))
+
+  // The save loads back in the engine that made it.
+  match result(load_into(&mut kept, text)) { Nil => #(), said => perform scenario_failed(Text::join("", [t.name, ": the load in place says: ", Text::join(" | ", said)])) }
+  checked(concat(t.name, " after the load in place"), &kept)
+  same(concat(t.name, ": the dump after the load in place"), dump, result(worlds_text(&kept)))
+  if parked_everywhere(&kept) != waiting { perform scenario_failed(concat(t.name, ": the load in place parked another number of continuations")) }
+  // What was loaded saves as the same world again.
+  let again := result(save_of(&mut kept))
+  checked(concat(t.name, " after the second save"), &kept)
+
+  // And in an engine that has not run.
+  if t.fresh {
+    match result(load_into(&mut fresh, text)) { Nil => #(), said => perform scenario_failed(Text::join("", [t.name, ": the load in a fresh engine says: ", Text::join(" | ", said)])) }
+    checked(concat(t.name, " after the load in a fresh engine"), &fresh)
+    same(concat(t.name, ": the dump after the load in a fresh engine"), dump, result(worlds_text(&fresh)))
+    if parked_everywhere(&fresh) != waiting { perform scenario_failed(concat(t.name, ": the load in a fresh engine parked another number of continuations")) }
+    let third := result(save_of(&mut fresh))
+    // The two saves are the same text, but for the number a process gives the
+    // generation of a parked continuation, which differs after a reload.
+    match t.reload {
+      None => same(concat(t.name, ": the save of the fresh engine that loaded the save, against the save of the world that loaded its own"), again, third)
+      Some(_) => #()
+    }
+  } else {
+    let unfit := result(worlds_text(&fresh))
+    match load_into(&mut fresh, text) {
+      Ok(_) => perform scenario_failed(concat(t.name, ": an engine that never had the types of the save loaded it"))
+      Err(m) => if not(Text::contains(m, "does not register")) { perform scenario_failed(Text::join("", [t.name, ": the fresh engine refuses the save for another reason: ", m])) }
+    }
+    checked(concat(t.name, " after the fresh engine refused the save"), &fresh)
+    same(concat(t.name, ": the dump of the fresh engine after it refused the save"), unfit, result(worlds_text(&fresh)))
+  }
+
+  // A damaged save is refused, and the world stays.
+  match load_into(&mut kept, Text::slice_or_empty(text, 0, U64::shr(Text::len(text), 1))) {
+    Ok(_) => perform scenario_failed(concat(t.name, ": half of a save was loaded"))
+    Err(_) => #()
+  }
+  checked(concat(t.name, " after refusing a damaged save"), &kept)
+  same(concat(t.name, ": the dump after refusing a damaged save"), dump, result(worlds_text(&kept)))
+
+  alike(&t, &mut control, &mut kept, &mut fresh, 1)
+  Text::join("", [t.name, ": a save of ", Text::of_u64(Text::len(text)), " bytes with ", Text::of_u64(waiting), " parked continuations loads back, and ", Text::of_i64(t.after), " ticks go on alike"])
+}
+
+fn trip(t: Trip): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test(Text::join("", ["roundtrip.taut::", t.name, " saves, loads back as it was and goes on as the world never saved"]), () => {
+  handle {
+    let summary := round_trip(t)
+    expect(true, summary)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+fn each_trip(ts: List(Trip)): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  match ts { Nil => #(), Cons(t, rest) => { trip(t); each_trip(rest) } }
+}
+
+// A save of one program does not load in another: its stored types are not
+// the running program's. The running world stays, and its heap adds up.
+fn foreign(): Text ! {
+  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+} {
+  let boids := compiled("boids")
+  let cells := compiled("cells")
+  var source := result(started(boids.fst, boids.snd))
+  var target := result(started(cells.fst, cells.snd))
+  steps("boids", &mut source, 2)
+  steps("cells", &mut target, 2)
+  let text := result(save_of(&mut source))
+  let before := result(dump_of(&target))
+  let reason := match load_into(&mut target, text) { Ok(_) => perform scenario_failed("a save of boids was loaded in cells"), Err(m) => m }
+  checked("cells after refusing the save of boids", &target)
+  same("the dump of cells after refusing the save of boids", before, result(dump_of(&target)))
+  steps("cells after refusing the save of boids", &mut target, 2)
+  let old := match load_into(&mut target, "format = 1\nworlds = []\n") { Ok(_) => perform scenario_failed("a text that is no save of this engine was loaded"), Err(m) => m }
+  checked("cells after refusing a text that is no save", &target)
+  Text::join("", ["refused: ", reason, " | ", old])
+}
+
+fn persist_refusals(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+perform test("roundtrip.taut::a save that does not fit the running program is refused and the running world stays", () => {
+  handle {
+    let reasons := foreign()
+    expect(Text::contains(reasons, "does not register"), reasons)
+  } with {
+    scenario_failed(reason) => expect(false, reason)
+    divzero() => expect(false, "division by zero")
+  }
+})
+}
+
+// The tests of this file, which tests/all.taut performs.
+pub fn roundtrip_tests(): Unit ! {test(() -> Unit ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+  each_trip(trips())
+  persist_refusals()
+}

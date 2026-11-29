@@ -1,0 +1,99 @@
+import std::base
+import std::text
+import sha256::sha256 { sha256_hex }
+import nir::model { NTy, NData, NIndirect, n_ty_eq, n_ty_form, n_ty_word, n_ty_parts }
+import "descriptor.taut" { Field, Variant, describe }
+
+fn atom(t: Text): Text { Text::concat_all([Text::of_nat(Text::len(t)), ":", t]) }
+
+fn seen(ts: List(NTy), t: NTy): Bool ! {div} {
+  match ts { Nil => false, Cons(x, xs) => n_ty_eq(t, x) || seen(xs, t) }
+}
+
+mutual {
+  fn identity(t: NTy): Text ! {div} {
+    Text::concat_all(
+      [atom(Text::of_nat(n_ty_form(t))), atom(n_ty_word(t)), atom(identities(n_ty_parts(t)))]
+    )
+  }
+  fn identities(xs: List(NTy)): Text ! {div} {
+    match xs { Nil => "", Cons(t, rest) => Text::concat_all([atom(identity(t)), identities(rest)]) }
+  }
+}
+
+mutual {
+  fn shape(ds: List(NData), path: List(NTy), t: NTy): Result(Text, Text) ! {div, overflow} {
+    let name := identity(t)
+    if seen(path, t) { Ok(concat("R", atom(name))) } else {
+      match describe(ds, t) {
+        Err(e) => Err(e)
+        Ok(d) => {
+          let ancestors := Cons(t, path)
+          match #(
+            type_shapes(ds, ancestors, n_ty_parts(t)),
+            variant_shapes(ds, ancestors, d.variants)
+          ) {
+            #(Ok(args), Ok(cs)) => Ok(
+              Text::concat_all(["T", atom(name), atom(Text::of_u64(d.words)), atom(args), atom(cs)])
+            )
+            #(Err(e), _) => Err(e)
+            #(_, Err(e)) => Err(e)
+          }
+        }
+      }
+    }
+  }
+
+  fn type_shapes(
+    ds: List(NData),
+    path: List(NTy),
+    xs: List(NTy)
+  ): Result(Text, Text) ! {div, overflow} {
+    match xs {
+      Nil => Ok("")
+      Cons(t, rest) => match #(shape(ds, path, t), type_shapes(ds, path, rest)) {
+        #(Ok(s), Ok(ss)) => Ok(concat(atom(s), ss))
+        #(Err(e), _) => Err(e)
+        #(_, Err(e)) => Err(e)
+      }
+    }
+  }
+
+  fn field_shapes(
+    ds: List(NData),
+    path: List(NTy),
+    fs: List(Field)
+  ): Result(Text, Text) ! {div, overflow} {
+    match fs {
+      Nil => Ok("")
+      Cons(f, rest) => match #(shape(ds, path, f.ty), field_shapes(ds, path, rest)) {
+        #(Ok(s), Ok(ss)) => {
+          let storage := match f.storage { NDirect => "D", NUnique => "U", NShared => "S" }
+          let label := match f.label { Some(n) => concat("L", atom(n)), None => "_" }
+          Ok(Text::concat_all([storage, label, atom(Text::of_u64(f.offset)), atom(s), ss]))
+        }
+        #(Err(e), _) => Err(e)
+        #(_, Err(e)) => Err(e)
+      }
+    }
+  }
+
+  fn variant_shapes(
+    ds: List(NData),
+    path: List(NTy),
+    cs: List(Variant)
+  ): Result(Text, Text) ! {div, overflow} {
+    match cs {
+      Nil => Ok("")
+      Cons(c, rest) => match #(field_shapes(ds, path, c.fields), variant_shapes(ds, path, rest)) {
+        #(Ok(fs), Ok(ss)) => Ok(Text::concat_all([atom(c.name), atom(fs), ss]))
+        #(Err(e), _) => Err(e)
+        #(_, Err(e)) => Err(e)
+      }
+    }
+  }
+}
+
+pub fn shape_hash(ds: List(NData), t: NTy): Result(Text, Text) ! {div, overflow} {
+  match shape(ds, Nil, t) { Err(e) => Err(e), Ok(s) => Ok(sha256_hex([Bytes::of_text(s)])) }
+}

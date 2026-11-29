@@ -1,0 +1,14 @@
+// Open air, not stacked.
+
+$variant: entity
+id: sand::sand-loose
+$world.update: keep_dirty
+
+components {
+  @ "world::position"
+  x = 3
+  y = 3
+
+  @ "sand::sand"
+  $variant: Grain
+}

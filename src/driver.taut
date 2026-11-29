@@ -1,0 +1,1363 @@
+import std::text_ops
+import std::base
+import std::list
+import nir::model { NTy, n_ty_eq }
+import scheduler::schedule { ChildSchedule, Node, Phase, PlanInput, phase_members }
+import repr::pages { Heap, mark, rewind }
+import repr::pool { Pool }
+import repr::memory { read_word }
+import repr::text { get_text }
+import repr::types { Types, find, lookup }
+import repr::descriptor { Descriptor, Field }
+import repr::view { Handle, as_text, field }
+import repr::build { Part, construct, construct_labelled, host_closure, int_value, list_value, unit_value }
+import repr::host {
+  Ask, HostAsk, Run, Step, Ticket, close_run, copy_ticket, generation_image, park_run, release_ticket, release_tickets_since, run_answer,
+  run_ask, run_ops, run_raise, run_step, start_entry, ticket_mark, ticket_registration, wake_run,
+  active_generation, run_generation, save_answer_handles,
+}
+import repr::parked { Parked, entries, is_waiting, park_after, park_value_in, restored_set }
+import "stores/worlds.taut" { Numbering, StateKeys, WorldStore, Undo, release_undo, store_primary, type_number, undo_point, undo_to }
+import "stores/write.taut" {
+  Fact, Tx, abort_txn, commit_txn, despawn_entity, fact_count, open_txn, put_component, put_state, remove_component, replace_component, spawn_entity,
+  state_value, tick_in, tx_facts, tx_facts_since,
+}
+import "stores/rows.taut" { GetOutcome, QueryPlan, get_one, plan_get, plan_lists_rows, rows_list }
+import api::text { split_text }
+import "compiler.taut" { CompiledAction }
+import "content.taut" { Availability, TriggerDef, world_of }
+import "registration.taut" { WorldNamespace, WorldPool }
+import "profile.taut" { Prof, op_kind, prof_back, prof_clock, prof_ops, prof_run, prof_switch, prof_vm }
+import "engine.taut" { Engine, OpName, enter_generation, here_id, here_primary, here_world, is_paused, op_name, state_slot, world_index }
+import "program.taut" { Program, event_of }
+import "placement.taut" { BoundType }
+import "starts.taut" { label_type, rows_plan, type_label }
+import "model.taut" { EntityAt, EventShape, HeldReads, Listener, NsMaterial, Pending, Request, RowPlan, SiteOp, Version }
+import "across.taut" {
+  WorldAsk, ask_inbox, ask_send, ask_sync, ask_world, current_versions, declared_world, held_here, held_reads,
+  is_phase_trigger, material_here, observe_across, realm_material, restore_requests, set_aside, set_held, set_material,
+  set_realm_material, without_held, world_rows,
+}
+import "facts.taut" { Boundary, Fired, Subscription, TriggerArgs, Where, entity_value, trigger_boundary, trigger_value }
+import "render.taut" { frames_back_to, present }
+import "trace.taut" { ask_text, note_wake, trace_line, trace_wake, tracing, value_text, values_text }
+
+// Running content: one execution of a system, trigger or
+// action is a live `Run` (repr::host) inside one store transaction. What the
+// run asks is answered here from the store; the tick that starts the
+// executions is src/play.taut.
+//
+// The run area: an execution takes `mark` before it builds its arguments and
+// rewinds when it has ended, after its run is closed. The executions it
+// starts meanwhile (its inherit triggers, in its transaction; its independent
+// triggers, after it published) take and give back their own part above it.
+
+// A run cannot go on: the execution fails with this reason.
+pub(open) effect run_failed(reason: Text): Never resume 0
+// A chain of `inherit` triggers from one firing execution exceeded its budget.
+effect chain_exceeded(message: Text): Never resume 0
+
+// `Standing`: a system, a `ToteLoaded` trigger or a resumed continuation.
+// `FirstCommit`: a `PhaseDone` trigger, which holds the world it watches
+// until its first commit; the rest of its run is released to its own world.
+// `Inherit`: a same-world trigger run as the finishing work of the execution
+// that fired it, in its transaction: it ends without publishing.
+// `Independent`: a same-world trigger registered `after_commit`, started in
+// its own transaction after the execution that fired it has published; it
+// carries what is left of that execution's chain budget.
+pub(open) enum Task { Standing(Text), FirstCommit(Text), Inherit(Text), Independent(Text, u64) }
+
+// What a trigger is started with.
+pub(open) enum Event { Data(EventShape, TriggerArgs), Tote(Text), PhaseEnded }
+
+fn owner_of(task: &Task): Text {
+  match task { Standing(n) => n, FirstCommit(n) => n, Inherit(n) => n, Independent(n, _) => n }
+}
+
+fn budget(): i64 { 10000000000 }
+// How many `inherit` triggers one firing execution may run, its descendants
+// included (declarations.md: the budget passes to the children).
+fn chain_budget(): u64 { 64 }
+
+fn ok<A>(r: Result(A, Text)): A ! {run_failed} {
+  match r { Ok(x) => x, Err(m) => perform run_failed(m) }
+}
+
+// ---- reading and resolving ------------------------------------------------------
+
+fn unref(ty: NTy): NTy { match ty { NRef(t) => unref(t), _ => ty } }
+
+fn word_at(h: &Heap, at: u64): u64 ! {run_failed} {
+  match read_word(&h.mem, at) { Some(w) => w, None => perform run_failed("a value lies outside the heap") }
+}
+
+// An entity value as content hands it over.
+struct Subject { id: u64, ns: u64, world: Text }
+fn subject(h: &Heap, at: &Option(EntityAt), x: Handle): Subject ! {run_failed, div, overflow} {
+  match at {
+    None => perform run_failed("the generation has no Entity type the engine can read")
+    Some(a) => {
+      let id := word_at(&h, x.addr + a.id)
+      let slot := word_at(&h, x.addr + a.slot)
+      if id > 9223372036854775807 || slot > 9223372036854775807 { perform run_failed("negative entity identity") }
+      match get_text(&h.mem, word_at(&h, x.addr + a.world)) {
+        Some(world) => Subject { id: id, ns: slot, world: world }
+        None => perform run_failed("entity lacks its world")
+      }
+    }
+  }
+}
+
+fn bound(types: &List(BoundType), descriptor: u64): Bool {
+  match types { Nil => false, Cons(x, rest) => x.descriptor == descriptor || bound(rest, descriptor) }
+}
+// The world type number of the registered component type `ty`.
+fn component(ts: &Types, im: &Numbering, types: &List(BoundType), ty: NTy): u64 ! {run_failed, div, overflow} {
+  let wanted := unref(ty)
+  let found := match lookup(&ts, wanted) {
+    Some(d) => if bound(types, d) { type_number(&im, d) } else { None }
+    None => None
+  }
+  match found {
+    Some(n) => n
+    None => match wanted {
+      NData(name, _) => perform run_failed(concat("unregistered component type: ", name))
+      _ => perform run_failed("expected a compiled component data type")
+    }
+  }
+}
+fn named_components(types: &List(BoundType), name: Text): List(u64) {
+  match types {
+    Nil => Nil
+    Cons(x, rest) => {
+      let tail := named_components(rest, name)
+      let same := x.type_name == name || match x.ty { NData(n, _) => n == name, _ => false }
+      if same { Cons(x.world, tail) } else { tail }
+    }
+  }
+}
+// The world type number of the registered component whose compiled type is named `name`.
+fn component_named(types: &List(BoundType), name: Text): u64 ! {run_failed, div} {
+  match named_components(types, name) {
+    Cons(k, Nil) => k
+    Nil => perform run_failed(concat("unregistered component type: ", name))
+    _ => perform run_failed(concat("ambiguous component type: ", name))
+  }
+}
+fn state_type(ts: &Types, im: &Numbering, ty: NTy, name: Text): u64 ! {run_failed, div, overflow} {
+  let found := match lookup(&ts, ty) { Some(d) => type_number(&im, d), None => None }
+  match found { Some(n) => n, None => perform run_failed(concat("a State type was not bound: ", name)) }
+}
+
+fn registered_action(actions: &List(CompiledAction), operation: Text): Option(CompiledAction) {
+  match actions { Nil => None, Cons(a, rest) => if a.operation == operation { Some(a) } else { registered_action(rest, operation) } }
+}
+
+fn first_type(xs: &List(NTy)): Option(NTy) { match xs { Nil => None, Cons(t, _) => Some(t) } }
+fn second_type(xs: &List(NTy)): Option(NTy) { match xs { Cons(_, Cons(t, _)) => Some(t), _ => None } }
+
+// The operations of the engine that are not implemented here: none now.
+fn unsupported(op: Text): Bool { false }
+
+struct Resolved { op: SiteOp, plan: Option(RowPlan) }
+fn plain(op: SiteOp): Resolved { Resolved { op: op, plan: None } }
+
+// `query(T)` and `query_across(T)`: the plan of the row type `T`, prepared
+// once, from the `Rows(T)` the site returns. The start decision reads its
+// filter from the same plan (src/starts.taut).
+fn resolve_query(ts: &Types, im: &Numbering, ask: &Ask, across: Bool): Resolved ! {run_failed, div, overflow} {
+  let why := "query is missing the compiled Rows type"
+  let row := match ask.result {
+    NData(_, Cons(t, Nil)) => t
+    _ => perform run_failed(why)
+  }
+  match rows_plan(&ts, &im, ask.result, row, "query", why) {
+    Ok(found) => Resolved { op: OpQuery(across, found.fst, row), plan: Some(RowPlan { row: found.fst, plan: found.snd }) }
+    Err(m) => perform run_failed(m)
+  }
+}
+
+// `query_in_world(W, T)`: the plan of the row type `T` and the world struct
+// `W`, from the `WorldRows(W, T)` the site returns.
+fn resolve_world_query(ts: &Types, im: &Numbering, ask: &Ask): Resolved ! {run_failed, div, overflow} {
+  let why := "query_in_world is missing the compiled WorldRows type"
+  let parts: Text × NTy := match ask.result {
+    NData(_, Cons(NData(w, _), Cons(t, Nil))) => #(w, t)
+    _ => perform run_failed(why)
+  }
+  let row := parts.snd
+  match rows_plan(&ts, &im, ask.result, row, "query_in_world", why) {
+    Ok(found) => Resolved { op: OpQueryWorld(found.fst, row, parts.fst), plan: Some(RowPlan { row: found.fst, plan: found.snd }) }
+    Err(m) => perform run_failed(m)
+  }
+}
+// `get(T)`: the plan of one row of type `T`, the type the site returns.
+fn resolve_get(ts: &Types, im: &Numbering, ask: &Ask): Resolved ! {run_failed, div, overflow} {
+  match lookup(&ts, ask.result) {
+    None => perform run_failed(concat("unknown compiled data type: ", type_label(ask.result)))
+    Some(r) => match plan_get(&ts, &im, r) {
+      Ok(plan) => Resolved { op: OpGet(r), plan: Some(RowPlan { row: r, plan: plan }) }
+      Err(m) => perform run_failed(Text::join("", ["get ", type_label(ask.result), ": ", m]))
+    }
+  }
+}
+
+// The compiled name of the world struct `W` of a `WorldSync(W)` or `WorldSend(W)`.
+fn world_struct(ask: &Ask, why: Text): Text ! {run_failed} {
+  match ask.result { NData(_, Cons(NData(w, _), Nil)) => w, _ => perform run_failed(why) }
+}
+
+fn missing_type(name: Text): Text ! {div} { concat("mutation is missing its compiled component type: ", name) }
+
+// What the site of `ask` asks.
+fn resolve(ts: &Types, im: &Numbering, types: &List(BoundType), actions: &List(CompiledAction), ask: &Ask): Resolved ! {run_failed, div, overflow} {
+  let name := op_name(ask.name)
+  let op := name.op
+  if op == "query" { resolve_query(&ts, &im, ask, false) } else if op == "query_across" { resolve_query(&ts, &im, ask, true) } else if op == "insert" || op == "update" {
+    match second_type(&ask.arg_types) {
+      None => perform run_failed(missing_type(ask.name))
+      Some(t) => { let k := component(&ts, &im, types, t); plain(if op == "insert" { OpInsert(k) } else { OpUpdate(k) }) }
+    }
+  } else if op == "get" { resolve_get(&ts, &im, ask) } else if op == "remove" {
+    match first_type(&ask.type_args) {
+      Some(t) => plain(OpRemove(component(&ts, &im, types, t)))
+      // The site has no value to take the type from: the operation names it.
+      None => if name.at == "" { perform run_failed(missing_type(ask.name)) } else { plain(OpRemove(component_named(types, name.at))) }
+    }
+  } else if op == "spawn" { plain(OpSpawn) } else if op == "despawn" { plain(OpDespawn) } else if op == "state_get" || op == "state_set" || op == "world_state_get" || op == "world_state_set" {
+    match first_type(&ask.arg_types) {
+      None => perform run_failed(concat("invalid state operation: ", ask.name))
+      Some(t) => {
+        let k := state_type(&ts, &im, t, name.at)
+        let world := op == "world_state_get" || op == "world_state_set"
+        plain(if op == "state_get" || op == "world_state_get" { OpStateGet(k, world) } else { OpStateSet(k, world) })
+      }
+    }
+  } else if op == "place_here" { plain(OpPlaceHere) } else if op == "run_context" { plain(OpRunContext) } else if op == "namespace_count" { plain(OpNamespaceCount) } else if op == "wait" { plain(OpWait) } else if op == "commit" { plain(OpCommit) } else if op == "world_inbox" { plain(OpInbox(ask.result)) } else if op == "entity_not_found" || op == "component_not_found" || op == "component_already_exists" { plain(OpRaise(op)) } else if op == "present_frame" { plain(OpPresent) } else if op == "query_in_world" { resolve_world_query(&ts, &im, ask) } else if op == "sync_world" { plain(OpSync(world_struct(ask, "sync_world is missing the compiled WorldSync type"))) } else if op == "send_to_world" { plain(OpSend(world_struct(ask, "send_to_world is missing the compiled WorldSend type"))) } else if op == "pause_world" { plain(OpPause) } else if op == "pause_world_of" { plain(OpPauseOf) } else if op == "resume_world" { plain(OpResume) } else if op == "branch_namespace" { plain(OpBranch) } else if op == "set_namespace_active" { plain(OpActive) } else if op == "set_primary_namespace" { plain(OpPrimary) } else if op == "save" { plain(OpSave) } else if op == "load" { plain(OpLoad) } else if unsupported(op) { plain(OpUnsupported(op)) } else {
+    match registered_action(actions, ask.name) { Some(a) => plain(OpAction(a)), None => plain(OpUnknown(ask.name)) }
+  }
+}
+
+// ---- placement (namespaces.md 「配置」) --------------------------------------------
+
+fn names_slot(xs: &List(WorldNamespace), ns: u64): Bool {
+  match xs { Nil => false, Cons(x, rest) => U64::of_nat(x.slot) == ns || names_slot(rest, ns) }
+}
+// Whether content `name` may run in namespace `ns` of world `world` by its placement:
+// unplaced content everywhere; placed content only in the namespaces it
+// names and, placed at `Primary`, in the primary.
+pub fn placed(xs: &List(Availability), world: Text, primary: u64, ns: u64, name: Text): Bool {
+  match xs {
+    Nil => true
+    Cons(p, rest) => if p.name == name {
+      (p.world == "" || p.world == world) && ((p.primary && ns == primary) || names_slot(&p.targets, ns))
+    } else { placed(rest, world, primary, ns, name) }
+  }
+}
+fn follows_primary(xs: &List(Availability), primary: u64, ns: u64, name: Text): Bool {
+  match xs {
+    Nil => false
+    Cons(p, rest) => if p.name == name { p.primary && ns == primary && not(names_slot(&p.targets, ns)) } else { follows_primary(rest, primary, ns, name) }
+  }
+}
+
+// ---- the phase of a system (for `run_context`) --------------------------------------
+
+fn node_id(nodes: &List(Node), name: Text): i64 {
+  match nodes { Nil => -1, Cons(n, rest) => if n.label == name { n.id } else { node_id(rest, name) } }
+}
+fn in_ids(xs: &List(i64), id: i64): Bool { match xs { Nil => false, Cons(x, rest) => x == id || in_ids(rest, id) } }
+pub fn phase_of(members: &List(i64 × List(i64)), id: i64): i64 {
+  match members { Nil => -1, Cons(m, rest) => if in_ids(&m.snd, id) { m.fst } else { phase_of(rest, id) } }
+}
+fn label_in(phases: &List(Phase), id: i64): Option(Text) {
+  match phases { Nil => None, Cons(p, rest) => if p.id == id { Some(p.label) } else { label_in(rest, id) } }
+}
+fn child_label(children: &List(ChildSchedule), id: i64): Option(Text) {
+  match children {
+    Nil => None
+    Cons(c, rest) => match label_in(&c.phases, id) { Some(l) => Some(l), None => child_label(rest, id) }
+  }
+}
+pub fn phase_label(input: &PlanInput, id: i64): Option(Text) {
+  match label_in(&input.phases, id) { Some(l) => Some(l), None => child_label(&input.children, id) }
+}
+fn phase_name(input: &PlanInput, system: Text): Text {
+  match phase_label(&input, phase_of(&phase_members(&input), node_id(&input.nodes, system))) { Some(l) => l, None => "" }
+}
+
+// ---- the operations -------------------------------------------------------------------
+
+// `standing`: the system the execution is, when it is one. `slot`: the State
+// slot of a State operation.
+// `world`: the ID of the world in focus. `owner`: the registration that runs.
+struct Context { world: Text, ns: u64, standing: Option(Text), slot: u64, owner: Text }
+
+// `Save(path)`, `Load(path)`: the run stops for a save or a load (src/persist.taut).
+enum Reply { Answer(Handle), Refuse(Text, List(Handle)), Sleep(i64), Publish, Present(Handle), Save(Text), Load(Text) }
+
+fn refusal(error: Text): Option(Text) {
+  if error == "entity not found" { Some("entity_not_found") } else if error == "component not found" { Some("component_not_found") } else if error == "component already exists" { Some("component_already_exists") } else { None }
+}
+// The answer of a mutation: Unit, or the ECS error raised with its entity.
+fn mutated(r: Result(Unit, Text), entity: Handle): Reply ! {run_failed} {
+  match r {
+    Ok(_) => Answer(unit_value())
+    Err(m) => match refusal(m) { Some(name) => Refuse(name, [entity]), None => perform run_failed(m) }
+  }
+}
+
+fn first_arg(ask: &Ask, why: Text): Handle ! {run_failed} {
+  match ask.args { Cons(x, _) => x, Nil => perform run_failed(why) }
+}
+fn second_arg(ask: &Ask, why: Text): Handle ! {run_failed} {
+  match ask.args { Cons(_, Cons(x, _)) => x, _ => perform run_failed(why) }
+}
+
+// The ID of the entity a mutation writes: one of this world and of the
+// transaction's namespace.
+fn mutation_id(h: &Heap, at: &Option(EntityAt), c: &Context, x: Handle): u64 ! {run_failed, div, overflow} {
+  let s := subject(&h, at, x)
+  if s.world != c.world { perform run_failed("mutation cannot write an entity in another world") }
+  if s.ns != c.ns { perform run_failed("mutation cannot write an entity in another namespace") }
+  s.id
+}
+
+fn plan_of(xs: &List(RowPlan), row: u64): Option(QueryPlan) {
+  match xs { Nil => None, Cons(x, rest) => if x.row == row { Some(x.plan) } else { plan_of(rest, row) } }
+}
+
+fn pool_named(ws: &List(WorldPool), id: Text): Option(u64) {
+  match ws { Nil => None, Cons(w, rest) => if w.id == id { Some(U64::of_nat(List::length(w.names))) } else { pool_named(rest, id) } }
+}
+
+fn parts_of(xs: List(Handle)): List(Part) { match xs { Nil => Nil, Cons(x, rest) => Cons(PValue(x), parts_of(rest)) } }
+
+fn rows_value(h: &mut Heap, ts: &Types, rows: NTy, row: NTy, across: Bool): Reply ! {run_failed, div, overflow, divzero} {
+  let iter := ok(host_closure(&mut h, &ts, "thirsty::rows_iter", [PType(row), PBool(across)]))
+  Answer(ok(construct_labelled(&mut h, &ts, rows, "Mk", [#("iter", PValue(iter))])))
+}
+
+// `query_in_world(W, T)`: a `WorldRows` whose `iter` reads world `id`.
+fn world_rows_value(h: &mut Heap, ts: &Types, rows: NTy, row: NTy, id: Text): Reply ! {run_failed, div, overflow, divzero} {
+  let iter := ok(host_closure(&mut h, &ts, "thirsty::world_rows_iter", [PType(row), PText(id)]))
+  let world := match label_type(&ts, rows, "world") { Some(t) => ok(list_value(&mut h, &ts, t, Nil)), None => perform run_failed("query_in_world is missing the compiled WorldRows type") }
+  Answer(ok(construct_labelled(&mut h, &ts, rows, "Mk", [#("iter", PValue(iter)), #("world", PValue(world))])))
+}
+
+// `get(entity)`: the row of an entity of this world and of the transaction's
+// namespace (another namespace or world is a run failure, as for a mutation),
+// read in the transaction's pinned version with its own writes laid over. An
+// entity that is not there is `entity_not_found`; one the row does not match
+// (a required component absent, a filter that fails) `component_not_found`.
+fn get_row(
+  h: &mut Heap, ts: &Types, im: &Numbering, w: &WorldStore, tx: &mut Tx,
+  plans: &List(RowPlan), at: &Option(EntityAt), c: &Context, row: u64, ask: &Ask
+): Reply ! {run_failed, div, overflow, divzero} {
+  let why := "invalid get arguments"
+  let plan := match plan_of(plans, row) { Some(p) => p, None => perform run_failed(why) }
+  let entity := first_arg(ask, why)
+  let s := subject(&h, at, entity)
+  if s.world != c.world { perform run_failed("get cannot read an entity in another world") }
+  if s.ns != c.ns { perform run_failed("get cannot read an entity in another namespace") }
+  match ok(get_one(&mut h, &ts, &im, &w, &mut tx, &plan, c.world, s.id, ask.result)) {
+    GotRow(x) => Answer(x)
+    GotNoEntity => Refuse("entity_not_found", [entity])
+    GotNoMatch => Refuse("component_not_found", [entity])
+  }
+}
+
+fn perform_op(
+  h: &mut Heap, p: &mut Pool, ts: &Types, im: &Numbering, keys: &StateKeys, w: &mut WorldStore, tx: &mut Tx,
+  at: &Option(EntityAt), program: &Program, c: &Context, op: SiteOp, ask: &Ask
+): Reply ! {run_failed, div, overflow, divzero} {
+  match op {
+    OpQuery(across, _, row) => rows_value(&mut h, &ts, ask.result, row, across)
+    OpInsert(k) => {
+      let entity := first_arg(ask, "invalid component mutation arguments")
+      let value := second_arg(ask, "invalid component mutation arguments")
+      let id := mutation_id(&h, at, c, entity)
+      mutated(put_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, k, value), entity)
+    }
+    OpUpdate(k) => {
+      let entity := first_arg(ask, "invalid component mutation arguments")
+      let value := second_arg(ask, "invalid component mutation arguments")
+      let id := mutation_id(&h, at, c, entity)
+      mutated(replace_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, k, value), entity)
+    }
+    OpRemove(k) => {
+      let entity := first_arg(ask, "invalid component remove arguments")
+      let id := mutation_id(&h, at, c, entity)
+      mutated(remove_component(&mut h, &mut p, &ts, &im, &w, &mut tx, id, k), entity)
+    }
+    OpDespawn => {
+      let entity := first_arg(ask, "invalid despawn arguments")
+      let id := mutation_id(&h, at, c, entity)
+      mutated(despawn_entity(&mut h, &mut p, &ts, &im, &w, &mut tx, id), entity)
+    }
+    // A new entity of the transaction's namespace, with no components.
+    OpSpawn => {
+      let made := ok(spawn_entity(&mut w, &mut tx))
+      let space := match label_type(&ts, ask.result, "namespace") { Some(t) => t, None => perform run_failed("expected compiled struct: Entity") }
+      Answer(ok(entity_value(&mut h, &ts, &Where { entity: ask.result, space: space, world: c.world, ns: c.ns }, made)))
+    }
+    OpStateGet(k, _) => {
+      let value := first_arg(ask, concat("invalid state operation: ", ask.name))
+      Answer(ok(state_value(&mut h, &mut p, &ts, &im, &keys, &w, &mut tx, c.slot, k, value, ask.result)))
+    }
+    OpStateSet(k, _) => {
+      let value := first_arg(ask, concat("invalid state operation: ", ask.name))
+      ok(put_state(&mut h, &mut p, &ts, &im, &keys, &w, &mut tx, c.slot, k, value))
+      Answer(unit_value())
+    }
+    // `place_here()`: api `Place { world, namespace }`.
+    OpPlaceHere => {
+      let space := match label_type(&ts, ask.result, "namespace") { Some(t) => t, None => perform run_failed("expected compiled struct: Place") }
+      let slot := ok(construct_labelled(&mut h, &ts, space, "Mk", [#("slot", PNat(c.ns))]))
+      Answer(ok(construct_labelled(&mut h, &ts, ask.result, "Mk", [#("world", PText(c.world)), #("namespace", PValue(slot))])))
+    }
+    OpRunContext => {
+      let space := match label_type(&ts, ask.result, "namespace") { Some(t) => t, None => perform run_failed("expected compiled struct: RunContext") }
+      let slot := ok(construct_labelled(&mut h, &ts, space, "Mk", [#("slot", PNat(c.ns))]))
+      let phase := match c.standing { Some(name) => phase_name(&program.schedule, name), None => "" }
+      let tick := ok(tick_in(&h, &w, &tx))
+      Answer(ok(construct_labelled(&mut h, &ts, ask.result, "Mk", [
+        #("tick", PInt(tick)), #("world", PText(c.world)), #("namespace", PValue(slot)), #("phase", PText(phase))
+      ])))
+    }
+    OpNamespaceCount => {
+      let why := "namespace_count takes a WorldDeclaration"
+      let target := ok(as_text(&h, match field(&h, &ts, first_arg(ask, why), "id") { Ok(x) => x, Err(_) => perform run_failed(why) }))
+      match pool_named(&program.registered.worlds, target) {
+        Some(n) => Answer(int_value(&mut h, I64::of_u64(n)))
+        None => perform run_failed(Text::join("", ["namespace_count names world ", target, ", which is not registered"]))
+      }
+    }
+    OpWait => {
+      let n := I64::of_u64(word_at(&h, first_arg(ask, "wait takes a duration").addr))
+      if n <= 0 { perform run_failed("wait requires a positive duration") }
+      Sleep(n)
+    }
+    OpCommit => Publish
+    OpSave => Save(ok(as_text(&h, first_arg(ask, "save and load take a path"))))
+    OpLoad => Load(ok(as_text(&h, first_arg(ask, "save and load take a path"))))
+    // `present_frame(frame)`: the hand-over to the host; `told` keeps the value.
+    OpPresent => Present(first_arg(ask, "present_frame takes a value"))
+    OpRaise(name) => Refuse(name, ask.args)
+    // A registered action that no handler of the content took: its default
+    // is to execute (totes/macros `Execute`).
+    OpAction(a) => {
+      if not(placed(&program.placements, c.world, store_primary(&w), c.ns, a.registration)) {
+        perform run_failed(concat("action is unavailable in this namespace: ", a.registration))
+      }
+      match ask.result {
+        NData(owner, Nil) => if owner == a.owner {
+          match ask.args {
+            Nil => perform run_failed(concat("invalid action arguments: ", a.registration))
+            args => Answer(ok(construct(&mut h, &ts, ask.result, "Execute", parts_of(args))))
+          }
+        } else { perform run_failed(concat("invalid action result type: ", a.registration)) }
+        _ => perform run_failed(concat("action is missing its compiled result type: ", a.registration))
+      }
+    }
+    OpQueryWorld(_, row, w) => match declared_world(&program.reads, c.owner, w) {
+      None => perform run_failed(concat("query_in_world reads a world its system or trigger did not declare: ", w))
+      Some(id) => world_rows_value(&mut h, &ts, ask.result, row, id)
+    }
+    OpUnsupported(name) => perform run_failed(Text::join("", ["the operation ", name, " is not implemented by the engine yet"]))
+    OpUnknown(name) => perform run_failed(concat("unknown host operation ", name))
+    // What the worlds do between them is answered by `told` (src/across.taut).
+    _ => perform run_failed("an operation between worlds reached the store")
+  }
+}
+
+// `rows.iter()`: the host function a `Rows(T)` holds, with its captures (the
+// row type and whether it reads across namespaces).
+fn rows_op(
+  h: &mut Heap, ts: &Types, im: &Numbering, w: &WorldStore, tx: &mut Tx,
+  plans: &List(RowPlan), at: &Option(EntityAt), c: &Context, f: &HostAsk, ask: &Ask
+): Reply ! {run_failed, div, overflow, divzero} {
+  if f.name != "thirsty::rows_iter" {
+    perform run_failed(Text::join("", ["the host function ", f.name, " is not implemented by the engine yet"]))
+  }
+  let why := "invalid Rows.iter adapter arguments"
+  match f.captures {
+    Cons(row, Cons(far, Nil)) => {
+      let across := word_at(&h, far.addr) != 0
+      let plan := match plan_of(plans, word_at(&h, row.addr)) { Some(p) => p, None => perform run_failed(why) }
+      Answer(ok(rows_list(&mut h, &ts, &im, &w, &mut tx, &plan, c.world, across, ask.result)))
+    }
+    _ => perform run_failed(why)
+  }
+}
+
+// ---- one stop of a run ----------------------------------------------------------------
+
+// Whether an abort raised in body `body` stops unwinding at its caller: the
+// boundary of an action (`{fn}_body` called by `{fn}_run`).
+fn action_boundary(body: Text, caller: Text): Bool ! {div, overflow} {
+  if Text::ends_with(body, "_body") {
+    match List::last(split_text(body, "::")) {
+      None => false
+      Some(leaf) => {
+        let stem := Text::slice_or_empty(leaf, 0, Text::len(leaf) - 5)
+        caller == concat(stem, "_run") || Text::ends_with(caller, Text::join("", [stem, "_sealed::", stem, "_run"]))
+      }
+    }
+  } else { false }
+}
+
+// `plans` with `made`: a plan of one row (`get`) does not replace one that
+// lists its rows (`query`); one that lists replaces one that does not.
+fn has_plan(xs: &List(RowPlan), row: u64): Bool { match xs { Nil => false, Cons(x, rest) => x.row == row || has_plan(rest, row) } }
+fn upgraded(xs: List(RowPlan), made: RowPlan): List(RowPlan) {
+  match xs {
+    Nil => Nil
+    Cons(x, rest) => if x.row == made.row {
+      if plan_lists_rows(&made.plan) && not(plan_lists_rows(&x.plan)) { Cons(made, rest) } else { Cons(x, rest) }
+    } else { Cons(x, upgraded(rest, made)) }
+  }
+}
+fn with_plan(xs: List(RowPlan), made: RowPlan): List(RowPlan) {
+  if has_plan(&xs, made.row) { upgraded(xs, made) } else { Cons(made, xs) }
+}
+
+// The operation of effect site `site`, resolved the first time it is reached.
+// `sites` keeps those of the generation the host starts runs in; a site of
+// another generation in use (a continuation parked before a reload or read
+// by a load) is resolved each time it is reached.
+fn site_op(e: &mut Engine, site: u64, ask: &Ask): SiteOp ! {run_failed, div, overflow} {
+  let kept := active_generation(&e.host) == Some(e.generation.id)
+  let known: Option(SiteOp) := if kept { match Vec::get(&e.sites, site) { Some(Some(op)) => Some(op), _ => None } } else { None }
+  match known {
+    Some(op) => op
+    None => {
+      let r := match generation_image(&e.host, e.generation.id) {
+        None => perform run_failed("no installed code for an operation")
+        Some(img) => resolve(&img.types, &e.generation.map, &e.generation.types, &e.program.actions, ask)
+      }
+      match r.plan {
+        Some(made) => { e.plans := with_plan(e.plans, made) }
+        None => {}
+      }
+      if kept {
+        while Vec::len(&e.sites) <= site { Vec::push(&mut e.sites, None) }
+        match Vec::get_mut(&mut e.sites, site) { Some(slot) => { *slot := Some(r.op) }, None => {} }
+      }
+      r.op
+    }
+  }
+}
+
+// Whether the `Rows` whose function `f` is reads across namespaces.
+fn reads_across(h: &Heap, f: &HostAsk): Bool {
+  match f.captures { Cons(_, Cons(far, Nil)) => match read_word(&h.mem, far.addr) { Some(w) => w != 0, None => false }, _ => false }
+}
+
+enum Told { Go, Over, Park(i64), Commit, Saving(Text), Loading(Text) }
+
+fn at(e: &mut Engine, owner: Text, bucket: Text): Unit ! {prof_clock, div} {
+  if e.prof.on { e.prof := prof_switch(e.prof, owner, bucket) }
+}
+
+// Answers what `run` asks at `site`: the run goes on (`Go`), is over (an
+// ECS error no handler took unwound it to its entry), waits or commits.
+fn told(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx, run: &mut Run, site: u64): Told ! {run_failed, div, overflow, divzero, prof_clock} {
+  let ask := ok(run_ask(&e.heap, &e.host, &run))
+  // `--trace`: what is asked, said before it is answered; a `wait` is said
+  // by what it turns out to be (src/trace.taut).
+  let asked := if tracing(&e) { ask_text(&e, &ask) } else { "" }
+  // Asked only while tracing: `op_name` splits the name, which is not free on every ask.
+  let waits := if tracing(&e) { match ask.function { Some(_) => false, None => op_name(ask.name).op == "wait" } } else { false }
+  if tracing(&e) && not(waits) { trace_line(&mut e, concat("need ", asked)) }
+  e.asks := e.asks + 1
+  let owner := owner_of(task)
+  if e.prof.on { e.prof := prof_switch(e.prof, owner, concat("host ", op_kind(ask.name))) }
+  // A call of a host function value is answered by its name; the site it
+  // goes through is shared by every such value, so it has no entry of its own.
+  let op: Option(SiteOp) := match ask.function { Some(_) => None, None => Some(site_op(&mut e, site, &ask)) }
+  let slot := match op {
+    Some(OpStateGet(k, world)) => ok(state_slot(&mut e, if world { "" } else { owner }, k))
+    Some(OpStateSet(k, world)) => ok(state_slot(&mut e, if world { "" } else { owner }, k))
+    _ => 0
+  }
+  let world := here_id(&e)
+  let c := Context { world: world, ns: ns, standing: match task { Standing(n) => Some(n), _ => None }, slot: slot, owner: owner }
+  // What the worlds do between them (src/across.taut).
+  let between: Option(Reply) := match op {
+    Some(OpSync(w)) => Some(Answer(ok(ask_sync(&mut e, owner, w, &ask))))
+    Some(OpSend(w)) => Some(Answer(ok(ask_send(&mut e, owner, w, &ask))))
+    Some(OpInbox(_)) => { let tick := tx_tick(&e, ns, &tx); Some(Answer(ok(ask_inbox(&mut e, owner, ns, tick, &ask)))) }
+    Some(OpPause) => Some(Answer(ok(ask_world(&mut e, AskPause, &ask))))
+    Some(OpPauseOf) => Some(Answer(ok(ask_world(&mut e, AskPauseOf, &ask))))
+    Some(OpResume) => Some(Answer(ok(ask_world(&mut e, AskResume, &ask))))
+    Some(OpBranch) => Some(Answer(ok(ask_world(&mut e, AskBranch, &ask))))
+    Some(OpActive) => Some(Answer(ok(ask_world(&mut e, AskActive, &ask))))
+    Some(OpPrimary) => Some(Answer(ok(ask_world(&mut e, AskPrimary, &ask))))
+    _ => None
+  }
+  let at := e.at
+  let reply := match between {
+    Some(r) => r
+    None => match op {
+      None => match ask.function {
+        None => perform run_failed("a stopped run asks nothing")
+        Some(f) => if f.name == "thirsty::world_rows_iter" {
+          Answer(ok(world_rows(&mut e, &f, &ask)))
+        } else {
+          let answered := match #(generation_image(&e.host, e.generation.id), Vec::get(&e.worlds, at)) {
+            #(Some(img), Some(r)) => rows_op(&mut e.heap, &img.types, &e.generation.map, &r.named, &mut tx, &e.plans, &e.entity, &c, &f, &ask)
+            _ => perform run_failed("no installed code for an operation")
+          }
+          // Tools see what `query_across` read.
+          match answered {
+            Answer(x) => if f.name == "thirsty::rows_iter" && reads_across(&e.heap, &f) { let tick := tx_tick(&e, ns, &tx); observe_across(&mut e, owner, ns, tick, x) }
+            _ => {}
+          }
+          answered
+        }
+      }
+      Some(OpGet(row)) => match #(generation_image(&e.host, e.generation.id), Vec::get(&e.worlds, at)) {
+        #(Some(img), Some(r)) => get_row(&mut e.heap, &img.types, &e.generation.map, &r.named, &mut tx, &e.plans, &e.entity, &c, row, &ask)
+        _ => perform run_failed("no installed code for an operation")
+      }
+      Some(known) => match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, at)) {
+        #(Some(img), Some(r)) => perform_op(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, &mut tx, &e.entity, &e.program, &c, known, &ask)
+        _ => perform run_failed("no installed code for an operation")
+      }
+    }
+  }
+  if tracing(&e) { trace_reply(&mut e, asked, waits, &reply) }
+  match reply {
+    Answer(x) => { ok(run_answer(&mut e.heap, &e.host, &mut run, x)); Go }
+    Refuse(name, args) => if ok(run_raise(&mut e.heap, &e.host, &mut run, name, args, action_boundary)) { Go } else { Over }
+    Sleep(n) => Park(n)
+    Publish => Commit
+    Save(path) => Saving(path)
+    Load(path) => Loading(path)
+    // The latest value this world handed to the host, kept until the host
+    // takes it (src/render.taut, src/run.taut).
+    Present(x) => {
+      let kept := match generation_image(&e.host, e.generation.id) {
+        None => perform run_failed("no installed code for an operation")
+        Some(img) => ok(present(&mut e.heap, &mut e.pool, &img.types, e.frames, world, x))
+      }
+      e.frames := kept
+      ok(run_answer(&mut e.heap, &e.host, &mut run, unit_value()))
+      Go
+    }
+  }
+}
+
+// The lines of `--trace` for what the engine tells a run that asked.
+fn trace_reply(e: &mut Engine, asked: Text, waits: Bool, reply: &Reply): Unit ! {div, overflow} {
+  match reply {
+    Sleep(n) => trace_line(&mut e, concat("wait ", Text::of_i64(n)))
+    other => {
+      if waits { trace_line(&mut e, concat("need ", asked)) }
+      match other {
+        Answer(x) => { let line := concat("resume ", value_text(&e, x)); trace_line(&mut e, line) }
+        Refuse(name, args) => { let line := Text::join("", ["raise ", name, values_text(&e, args)]); trace_line(&mut e, line) }
+        Present(_) => trace_line(&mut e, "resume ()")
+        _ => {}
+      }
+    }
+  }
+}
+
+// ---- transactions -----------------------------------------------------------------------
+
+pub fn open_tx(e: &Engine, ns: u64): Tx ! {run_failed} {
+  match here_world(&e) {
+    None => perform run_failed("the engine has no world in focus")
+    Some(w) => match open_txn(&w, ns) { None => perform run_failed("unknown executing namespace"), Some(tx) => tx }
+  }
+}
+
+pub fn publish(e: &mut Engine, tx: &mut Tx): Unit ! {run_failed, div, overflow} {
+  let at := e.at
+  let out := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, at)) {
+    #(Some(img), Some(r)) => ok(commit_txn(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, &mut tx, &mut e.kept))
+    _ => perform run_failed("no installed code for a commit")
+  }
+  // The boxes of the values before stay until the step ends: the triggers'
+  // material refers to them (`e.kept`).
+  if out { e.commits := e.commits + 1 } else { perform run_failed("serial execution observed a transaction conflict") }
+}
+
+// Gives up what `tx` staged. Nothing to do for one that was published.
+pub fn drop_tx(e: &mut Engine, tx: &mut Tx): Unit ! {div, overflow} {
+  match generation_image(&e.host, e.generation.id) {
+    None => {}
+    Some(img) => { let freed := abort_txn(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &mut tx) }
+  }
+}
+
+fn tx_tick(e: &Engine, ns: u64, tx: &Tx): i64 ! {run_failed, overflow} {
+  match here_world(&e) {
+    None => perform run_failed("the engine has no world in focus")
+    Some(w) => ok(tick_in(&e.heap, &w, &tx))
+  }
+}
+
+// The facts of `tx` so far: src/stores/write.taut `tx_facts`, `fact_count`, `tx_facts_since`.
+
+// ---- runs ---------------------------------------------------------------------------------
+
+fn start(e: &mut Engine, name: Text, args: List(Handle)): Run ! {run_failed, div, overflow, divzero, prof_clock} {
+  e.runs := e.runs + 1
+  if tracing(&e) {
+    let line := Text::join("", ["start ", name, values_text(&e, args)])
+    trace_line(&mut e, line)
+  }
+  if e.prof.on { e.prof := prof_vm(prof_run(e.prof, name), name, "start") }
+  ok(start_entry(&mut e.heap, &e.host, name, args, budget()))
+}
+
+// Closes `run`; `base` is what it had executed when this execution took it.
+fn close(e: &mut Engine, run: &mut Run, base: u64): Unit ! {div, overflow} {
+  let now := run_ops(&run)
+  e.ops := e.ops + (if now > base { now - base } else { 0 })
+  if not(close_run(&mut e.heap, &mut e.pool, &e.host, &mut run)) {
+    e.diagnostics := List::append(e.diagnostics, ["a run of the content did not close"])
+  }
+}
+
+// `Released`: a `PhaseDone` trigger reached its first commit. `Saves(path)`,
+// `Loads(path)`: the run asked for a save or a load.
+enum End { Returned, Slept(i64), Released, Saves(Text), Loads(Text) }
+
+// `told` for a run of any generation: one whose code is not that of the
+// generation in use is answered with its own generation in use.
+fn told_in(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx, run: &mut Run, site: u64): Told ! {run_failed, div, overflow, divzero, prof_clock} {
+  let gen := run_generation(&run)
+  if gen == e.generation.id { told(&mut e, ns, task, &mut tx, &mut run, site) } else {
+    let home := e.generation.id
+    ok(enter_generation(&mut e, gen))
+    let out: Result(Told, Text) := handle { Ok(told(&mut e, ns, task, &mut tx, &mut run, site)) } with { run_failed(m) => Err(m) }
+    let back := enter_generation(&mut e, home)
+    match #(out, back) {
+      #(Err(m), _) => perform run_failed(m)
+      #(_, Err(m)) => perform run_failed(m)
+      #(Ok(t), Ok(_)) => t
+    }
+  }
+}
+
+// Steps `run` until it returns or waits. An explicit commit publishes `tx`,
+// opens the next one and goes on: it is not a judgement point, so its facts
+// are held until the execution's next one.
+fn drive(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx, run: &mut Run): End ! {run_failed, div, overflow, divzero, prof_clock} {
+  var end := Returned
+  var going := true
+  var counted := run_ops(&run)
+  let owner := owner_of(task)
+  while going {
+    let step := run_step(&mut e.heap, &e.host, &mut run)
+    if e.prof.on {
+      let now := run_ops(&run)
+      e.prof := prof_ops(e.prof, owner, I64::of_u64(if now > counted { now - counted } else { 0 }))
+      counted := now
+    }
+    match step {
+      RunValue(v) => {
+        if not(n_ty_eq(v.ty, NUnit)) { perform run_failed("system or namespace body must return Unit") }
+        trace_line(&mut e, "finished ()")
+        at(&mut e, owner, "judge")
+        going := false
+      }
+      RunAsked(site) => match told_in(&mut e, ns, task, &mut tx, &mut run, site) {
+        Go => { if e.prof.on { e.prof := prof_vm(e.prof, owner, "resume") } }
+        Over => { trace_line(&mut e, "finished ()"); at(&mut e, owner, "judge"); going := false }
+        Park(n) => { at(&mut e, owner, "judge"); end := Slept(n); going := false }
+        Saving(path) => match task {
+          Inherit(name) => perform run_failed(concat("an inherit trigger cannot save or load: ", name))
+          _ => { at(&mut e, owner, "judge"); end := Saves(path); going := false }
+        }
+        Loading(path) => match task {
+          Inherit(name) => perform run_failed(concat("an inherit trigger cannot save or load: ", name))
+          _ => { at(&mut e, owner, "judge"); end := Loads(path); going := false }
+        }
+        Commit => match task {
+          Inherit(name) => perform run_failed(concat("an inherit trigger cannot commit: ", name))
+          FirstCommit(_) => { at(&mut e, owner, "judge"); end := Released; going := false }
+          _ => {
+            let facts := tx_facts(&tx)
+            publish(&mut e, &mut tx)
+            let held := held_here(&e)
+            set_held(&mut e, List::append(held, facts))
+            *tx := open_tx(&e, ns)
+            ok(run_answer(&mut e.heap, &e.host, &mut run, unit_value()))
+            trace_line(&mut e, "resume ()")
+            if e.prof.on { e.prof := prof_vm(e.prof, owner, "resume") }
+          }
+        }
+      }
+      RunFailed(m) => perform run_failed(m)
+      RunTrapped(m) => perform run_failed(m)
+      RunExhausted => perform run_failed("VM instruction budget exhausted")
+    }
+  }
+  end
+}
+
+// ---- same-world triggers (declarations.md 「trigger」) ------------------------------------
+
+// An independent trigger that fired: started after the firing execution
+// publishes, with the event of its judgement point.
+struct Queued { name: Text, shape: EventShape, args: TriggerArgs }
+enum Judged { Ready(List(Queued), u64), Dropped }
+
+fn subscriptions_in(listeners: &List(Listener), placements: &List(Availability), world: Text, primary: u64, ns: u64): List(Subscription) {
+  match listeners {
+    Nil => Nil
+    Cons(l, rest) => if placed(placements, world, primary, ns, l.name) {
+      Cons(Subscription { id: l.id, listen: l.listen }, subscriptions_in(rest, placements, world, primary, ns))
+    } else { subscriptions_in(rest, placements, world, primary, ns) }
+  }
+}
+fn listener_by(xs: &List(Listener), id: i64): Option(Listener) {
+  match xs { Nil => None, Cons(l, rest) => if l.id == id { Some(l) } else { listener_by(rest, id) } }
+}
+
+// The value trigger `name` is called with, built in the run area.
+fn event_value(e: &mut Engine, ns: u64, name: Text, event: Event): Handle ! {run_failed, div, overflow, divzero} {
+  let types: Option(NTy × NTy) := match e.entity { Some(a) => Some(#(a.ty, a.space)), None => None }
+  let world := here_id(&e)
+  match generation_image(&e.host, e.generation.id) {
+    None => perform run_failed("no installed code for a trigger")
+    Some(img) => match event {
+      Data(shape, args) => match types {
+        None => perform run_failed("the generation has no Entity type for the event of a trigger")
+        Some(t) => ok(trigger_value(&mut e.heap, &img.types, &Where { entity: t.fst, space: t.snd, world: world, ns: ns }, shape, args))
+      }
+      Tote(tote) => match event_of(&e.program.events, name) {
+        None => perform run_failed("the compiled program has no ToteLoaded event type")
+        Some(ty) => ok(construct_labelled(&mut e.heap, &img.types, unref(ty), "Mk", [#("tote", PText(tote))]))
+      }
+      // `PhaseDone(World, Phase)` has no fields.
+      PhaseEnded => match event_of(&e.program.events, name) {
+        None => perform run_failed("the compiled program has no PhaseDone event type")
+        Some(ty) => ok(construct_labelled(&mut e.heap, &img.types, unref(ty), "Mk", Nil))
+      }
+    }
+  }
+}
+
+mutual {
+  // A judgement point inside `tx`: the material of the namespace plus `fresh`
+  // fires each trigger whose condition is met, once, depth first.
+  fn judge(
+    e: &mut Engine, ns: u64, root: Text, tx: &mut Tx, fresh: List(Fact), left: &mut u64, trail: List(Text), queued: &mut List(Queued)
+  ): Unit ! {run_failed, chain_exceeded, div, overflow, divzero, prof_clock} {
+    let world := here_id(&e)
+    match subscriptions_in(&e.listeners, &e.program.placements, world, here_primary(&e), ns) {
+      Nil => {}
+      subs => {
+        let b := trigger_boundary(subs, material_here(&e, ns), fresh)
+        set_material(&mut e, ns, b.pending)
+        run_fired(&mut e, ns, root, &mut tx, b.fired, &mut left, trail, &mut queued)
+      }
+    }
+  }
+  // Each fired trigger counts one launch of the chain's budget. An `inherit`
+  // one runs now, inside `tx`, and its own judgement follows; an independent
+  // one is queued to start after the firing execution publishes.
+  fn run_fired(
+    e: &mut Engine, ns: u64, root: Text, tx: &mut Tx, fired: List(Fired), left: &mut u64, trail: List(Text), queued: &mut List(Queued)
+  ): Unit ! {run_failed, chain_exceeded, div, overflow, divzero, prof_clock} {
+    match fired {
+      Nil => {}
+      Cons(f, rest) => {
+        match listener_by(&e.listeners, f.id) {
+          None => {}
+          Some(l) => {
+            let path := List::append(trail, [l.name])
+            if left == 0 {
+              perform chain_exceeded(Text::join("", ["trigger chain of ", root, " exceeded its budget at ", Text::join(" → ", path), "; its uncommitted changes are dropped"]))
+            }
+            *left := left - 1
+            if l.independent {
+              *queued := List::append(queued, [Queued { name: l.name, shape: l.shape, args: f.args }])
+            } else {
+              let before := fact_count(&tx)
+              run_inherit(&mut e, ns, l.name, Data(l.shape, f.args), &mut tx)
+              judge(&mut e, ns, root, &mut tx, tx_facts_since(&tx, before), &mut left, path, &mut queued)
+              if e.prof.on { e.prof := prof_back(e.prof, root, "judge") }
+            }
+          }
+        }
+        run_fired(&mut e, ns, root, &mut tx, rest, &mut left, trail, &mut queued)
+      }
+    }
+  }
+  // An inherit trigger: one run in the transaction of the execution that fired it.
+  fn run_inherit(e: &mut Engine, ns: u64, name: Text, event: Event, tx: &mut Tx): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+    let value := event_value(&mut e, ns, name, event)
+    var run := start(&mut e, name, [value])
+    let task := Inherit(name)
+    let out: Result(End, Text) := handle { Ok(drive(&mut e, ns, &task, &mut tx, &mut run)) } with { run_failed(m) => Err(m) }
+    close(&mut e, &mut run, 0)
+    match out {
+      Err(m) => perform run_failed(m)
+      Ok(Slept(_)) => perform run_failed(concat("an inherit trigger cannot wait: ", name))
+      Ok(_) => {}
+    }
+  }
+}
+
+// A judgement point of execution `task` (it finished or reached `wait`): what
+// it brought (its held facts and its open transaction) fires the triggers
+// inside `tx`. A chain over budget is reported and leaves the triggers'
+// material as it was; the caller drops `tx`.
+fn judged(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx): Judged ! {run_failed, div, overflow, divzero, prof_clock} {
+  let fresh := List::append(held_here(&e), tx_facts(&tx))
+  e.judged := List::append(held_here(&e), tx_facts(&tx))
+  set_held(&mut e, Nil)
+  match e.listeners {
+    Nil => Ready(Nil, 0)
+    _ => {
+      let material := realm_material(&e)
+      var left := match task { Independent(_, n) => n, _ => chain_budget() }
+      var queued: List(Queued) := Nil
+      let traced := e.trace
+      let over: Option(Text) := handle { judge(&mut e, ns, owner_of(task), &mut tx, fresh, &mut left, Nil, &mut queued); None } with { chain_exceeded(m) => Some(m) }
+      match over {
+        None => Ready(queued, left)
+        Some(m) => {
+          set_realm_material(&mut e, material)
+          // The chain is undone with its lines of `--trace`.
+          e.trace := traced
+          e.diagnostics := List::append(e.diagnostics, [m])
+          Dropped
+        }
+      }
+    }
+  }
+}
+
+// ---- executions ---------------------------------------------------------------------------
+
+// What a failing execution must not leave behind: the published state of every
+// namespace, the continuations parked since, the triggers' material, what
+// was requested, what tools were shown and what was presented to the host. `whole`: a step of the engine,
+// over every world; otherwise one trigger, in the world in focus.
+struct RealmKeep { at: u64, paused: Bool, parked: List(Parked), material: List(NsMaterial), held: List(Fact) }
+pub struct Guard {
+  whole: Bool, saves: List(u64 × Undo), tickets: u64, realms: List(RealmKeep), diagnostics: List(Text), commits: u64,
+  requests: List(Text × Request), reads: List(Version), kept_reads: List(HeldReads), observations: List(Text),
+  // How many values were presented to the host and not taken when it opened.
+  frames: u64,
+  // The lines of `--trace` when it opened (src/trace.taut).
+  trace: Option(List(Text))
+}
+
+pub fn guard_open(e: &mut Engine, whole: Bool): Guard ! {div, overflow} {
+  var saves: List(u64 × Undo) := Nil
+  var realms: List(RealmKeep) := Nil
+  var i := Vec::len(&e.worlds)
+  while i > 0 {
+    i := i - 1
+    if whole || i == e.at {
+      match Vec::get(&e.worlds, i) {
+        None => {}
+        Some(r) => {
+          realms := Cons(RealmKeep { at: i, paused: r.paused, parked: entries(&r.parked), material: r.material, held: r.held }, realms)
+          match undo_point(&mut e.heap, &r.named) { Ok(s) => { saves := Cons(#(i, s), saves) }, Err(_) => {} }
+        }
+      }
+    }
+  }
+  Guard {
+    whole: whole, saves: saves, tickets: ticket_mark(&e.host), realms: realms, diagnostics: e.diagnostics, commits: e.commits,
+    requests: e.requests, reads: e.reads, kept_reads: e.kept_reads, observations: e.observations,
+    frames: U64::of_nat(List::length(e.frames)),
+    trace: e.trace
+  }
+}
+
+fn before_mark(xs: List(Parked), mark: u64): List(Parked) {
+  match xs { Nil => Nil, Cons(p, rest) => if p.ticket.id < mark { Cons(p, before_mark(rest, mark)) } else { before_mark(rest, mark) } }
+}
+fn still_live(e: &Engine, xs: List(Parked)): List(Parked) {
+  match xs { Nil => Nil, Cons(p, rest) => if ticket_registration(&e.host, p.ticket) == None { still_live(&e, rest) } else { Cons(p, still_live(&e, rest)) } }
+}
+// The worlds as they were kept. After a step, a continuation it woke or
+// dropped is back (it was set aside); after a trigger, those parked since
+// are gone.
+fn restore_realms(e: &mut Engine, g: &Guard, keeps: List(RealmKeep)): List(Text) ! {div, overflow} {
+  match keeps {
+    Nil => Nil
+    Cons(k, rest) => {
+      let now := match Vec::get(&e.worlds, k.at) { Some(r) => entries(&r.parked), None => Nil }
+      let parked := if g.whole { still_live(&e, k.parked) } else { before_mark(now, g.tickets) }
+      let lost := g.whole && List::length(parked) != List::length(k.parked)
+      match Vec::get_mut(&mut e.worlds, k.at) {
+        None => {}
+        Some(r) => { r.paused := k.paused; r.parked := restored_set(parked); r.material := k.material; r.held := k.held }
+      }
+      let more := restore_realms(&mut e, g, rest)
+      if lost { Cons("a continuation woken before the failure could not be put back", more) } else { more }
+    }
+  }
+}
+fn undo_saves(e: &mut Engine, saves: List(u64 × Undo), undo: Bool): List(Text) ! {div, overflow} {
+  match saves {
+    Nil => Nil
+    Cons(s, rest) => {
+      let problem: Option(Text) := match #(generation_image(&e.host, e.generation.id), Vec::get_mut(&mut e.worlds, s.fst)) {
+        #(Some(img), Some(r)) => {
+          let back := if undo { undo_to(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, &mut r.named, &s.snd) } else { Ok(()) }
+          let released := release_undo(&mut e.heap, &mut e.pool, &img.types, &e.generation.map, &e.keys, s.snd)
+          match back { Ok(_) => None, Err(m) => Some(concat("what was published before the failure could not be taken back: ", m)) }
+        }
+        _ => None
+      }
+      let more := undo_saves(&mut e, rest, undo)
+      match problem { Some(m) => Cons(m, more), None => more }
+    }
+  }
+}
+
+// Ends the guard. After a failure everything since `guard_open` is undone and
+// the diagnostics are those from before; what could not be undone is returned.
+pub fn guard_close(e: &mut Engine, g: Guard, failed: Bool): List(Text) ! {div, overflow} {
+  var problems: List(Text) := Nil
+  if failed {
+    let freed := release_tickets_since(&mut e.heap, &mut e.pool, &mut e.host, g.tickets)
+    problems := restore_realms(&mut e, &g, g.realms)
+    restore_requests(&mut e, g.requests, g.whole)
+    e.reads := g.reads
+    e.kept_reads := g.kept_reads
+    e.observations := g.observations
+    e.trace := g.trace
+    e.diagnostics := g.diagnostics
+    if g.whole { e.spent := Nil }
+    // What was presented to the host since is dropped: a world's latest
+    // value is again the one from before.
+    let presented := e.frames
+    e.frames := Nil
+    e.frames := match generation_image(&e.host, e.generation.id) {
+      Some(img) => frames_back_to(&mut e.heap, &mut e.pool, &img.types, presented, g.frames)
+      None => presented
+    }
+  }
+  let undo := failed && (g.whole || e.commits != g.commits)
+  if undo && List::length(g.saves) != List::length(g.realms) {
+    problems := List::append(problems, ["what was published before the failure could not be taken back"])
+  }
+  List::append(problems, undo_saves(&mut e, g.saves, undo))
+}
+
+// A trigger that failed loses what it did and is reported; the world goes on.
+fn trigger_ended(e: &mut Engine, g: Guard, name: Text, out: Result(Unit, Text)): Unit ! {div, overflow} {
+  match out {
+    Ok(_) => { let none := guard_close(&mut e, g, false) }
+    Err(m) => {
+      let problems := guard_close(&mut e, g, true)
+      e.diagnostics := List::append(e.diagnostics, Cons(Text::join("", ["trigger ", name, " failed: ", m]), problems))
+    }
+  }
+}
+
+fn park(e: &mut Engine, ns: u64, owner: Text, due: i64, ticket: Ticket): Unit ! {run_failed, div, overflow} {
+  park_with(&mut e, ns, owner, due, ticket, unit_value())
+}
+// Whether a save or a load is requested and not carried out yet.
+fn io_pending(xs: &List(Text × Request)): Bool {
+  match xs {
+    Nil => false
+    Cons(r, rest) => match r.snd { SaveTo(_, _) => true, Written(_, _) => true, LoadFrom(_) => true, _ => io_pending(rest) }
+  }
+}
+// The same, resuming with `wake`.
+fn park_with(e: &mut Engine, ns: u64, owner: Text, due: i64, ticket: Ticket, wake: Handle): Unit ! {run_failed, div, overflow} {
+  let entry := Parked {
+    system: owner, namespace: ns, due: due, ticket: ticket,
+    primary: follows_primary(&e.program.placements, here_primary(&e), ns, owner)
+  }
+  let at := e.at
+  match Vec::get_mut(&mut e.worlds, at) {
+    None => perform run_failed("the engine has no world in focus")
+    Some(r) => {
+      if is_waiting(&r.parked, ns, owner) { perform run_failed(concat("a continuation is already parked for ", owner)) }
+      ok(park_value_in(&mut e.heap, &mut e.pool, &mut e.host, &mut r.parked, entry, wake))
+    }
+  }
+  // A parked `PhaseDone` trigger keeps the versions it reads until it ends.
+  if is_phase_trigger(&e.program.triggers, owner) {
+    let world := here_id(&e)
+    e.kept_reads := Cons(HeldReads { world: world, ns: ns, owner: owner, reads: e.reads }, without_held(e.kept_reads, world, ns, owner))
+  }
+}
+
+fn io_asked(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx, run: &Run, saving: Bool, path: Text): Unit ! {run_failed, div, overflow, divzero} {
+  let owner := owner_of(task)
+  let here := here_id(&e)
+  let here_ok := e.at == 0 && ns == here_primary(&e)
+  let facts := tx_facts(&tx)
+  if not(here_ok) || io_pending(&e.requests) {
+    let why := if not(here_ok) { " is accepted only from the primary namespace of main" } else { " was requested while another save or load is in progress" }
+    publish(&mut e, &mut tx)
+    let held := held_here(&e)
+    set_held(&mut e, List::append(held, facts))
+    e.diagnostics := List::append(e.diagnostics, [Text::join("", [if saving { "save" } else { "load" }, why, "; ", owner, " does not continue"])])
+  } else if saving {
+    let ticket := ok(park_run(&mut e.heap, &mut e.pool, &mut e.host, &run))
+    let due := tx_tick(&e, ns, &tx) + 1
+    e.requests := List::append(e.requests, [#(here, SaveTo(path, owner))])
+    let held := held_here(&e)
+    set_held(&mut e, List::append(held, facts))
+    publish(&mut e, &mut tx)
+    let answers := ok(save_answer_handles(&mut e.heap, &e.host, ticket))
+    park_with(&mut e, ns, owner, due, ticket, answers.fst)
+    if tracing(&e) {
+      let woken := value_text(&e, answers.fst)
+      let world := e.at
+      note_wake(&mut e, world, ns, owner, woken)
+    }
+  } else {
+    publish(&mut e, &mut tx)
+    let held := held_here(&e)
+    set_held(&mut e, List::append(held, facts))
+    e.requests := List::append(e.requests, [#(here, LoadFrom(path))])
+  }
+}
+
+mutual {
+  // The end of an execution that is not an `inherit` trigger: its judgement
+  // point, then its commit, then the independent triggers it fired.
+  fn finish(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+    match judged(&mut e, ns, task, &mut tx) {
+      Dropped => drop_tx(&mut e, &mut tx)
+      Ready(queued, left) => {
+        at(&mut e, owner_of(task), "commit")
+        publish(&mut e, &mut tx)
+        start_independent(&mut e, ns, queued, left)
+      }
+    }
+  }
+
+  // After the firing execution has published: each queued independent
+  // trigger starts in `ns`, in fire order, each in its own transaction, with
+  // what is left of the chain budget. A failing one loses what it did and is
+  // reported.
+  fn start_independent(e: &mut Engine, ns: u64, queued: List(Queued), left: u64): Unit ! {div, overflow, divzero, prof_clock} {
+    match queued {
+      Nil => {}
+      Cons(q, rest) => {
+        trigger_unit(&mut e, ns, Independent(q.name, left), q.name, Some(Data(q.shape, q.args)))
+        start_independent(&mut e, ns, rest, left)
+      }
+    }
+  }
+
+  // Runs `run` of `task` in `tx` to the end of the execution: published, or
+  // parked at a `wait` with its segment published.
+  fn execute(e: &mut Engine, ns: u64, task: &Task, tx: &mut Tx, run: &mut Run): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+    match drive(&mut e, ns, task, &mut tx, &mut run) {
+      Returned => finish(&mut e, ns, task, &mut tx)
+      // The first commit of a `PhaseDone` trigger releases the watched world:
+      // the rest of the trigger runs when its own world is next stepped. An
+      // explicit commit is not a judgement point; its facts are held.
+      Released => {
+        let ticket := ok(park_run(&mut e.heap, &mut e.pool, &mut e.host, &run))
+        let facts := tx_facts(&tx)
+        let due := tx_tick(&e, ns, &tx)
+        let held := held_here(&e)
+        set_held(&mut e, List::append(held, facts))
+        publish(&mut e, &mut tx)
+        park(&mut e, ns, owner_of(task), due, ticket)
+      }
+      // `save` and `load` (persistence.md 「save と load」): the segment that
+      // asks commits; it is not a judgement point, so its facts are held.
+      // `save` parks its caller, due at the next tick, resuming with `Saved`
+      // here and with `Loaded` in the save made when main's step ends.
+      // `load`'s caller does not continue; the load applies between this
+      // step and the next. Only main's primary may ask, one at a time.
+      Saves(path) => io_asked(&mut e, ns, task, &mut tx, &run, true, path)
+      Loads(path) => io_asked(&mut e, ns, task, &mut tx, &run, false, path)
+      Slept(n) => {
+        // A continuation that cannot be kept is refused here, before the
+        // segment is judged and published (runtime.md 「transaction と wait」).
+        let ticket := ok(park_run(&mut e.heap, &mut e.pool, &mut e.host, &run))
+        match judged(&mut e, ns, task, &mut tx) {
+          Dropped => {
+            let freed := release_ticket(&mut e.heap, &mut e.pool, &mut e.host, ticket)
+            drop_tx(&mut e, &mut tx)
+          }
+          Ready(queued, left) => {
+            let due := ok(park_after(tx_tick(&e, ns, &tx), n))
+            at(&mut e, owner_of(task), "commit")
+            publish(&mut e, &mut tx)
+            park(&mut e, ns, owner_of(task), due, ticket)
+            start_independent(&mut e, ns, queued, left)
+          }
+        }
+      }
+    }
+  }
+
+  // One execution of registration `name` from its start, in its own
+  // transaction and its own part of the run area.
+  fn start_unit(e: &mut Engine, ns: u64, task: Task, name: Text, event: Option(Event)): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+    let origin := mark(&e.heap)
+    var tx := open_tx(&e, ns)
+    let out: Result(Unit, Text) := handle {
+      let args := match event { None => Nil, Some(ev) => [event_value(&mut e, ns, name, ev)] }
+      var run := start(&mut e, name, args)
+      let ran: Result(Unit, Text) := handle { execute(&mut e, ns, &task, &mut tx, &mut run); Ok(()) } with { run_failed(m) => Err(m) }
+      close(&mut e, &mut run, 0)
+      ran
+    } with { run_failed(m) => Err(m) }
+    drop_tx(&mut e, &mut tx)
+    rewind(&mut e.heap, origin)
+    match out { Ok(_) => {}, Err(m) => perform run_failed(m) }
+  }
+
+  // The same for a trigger: a failure is reported and undone, and the world goes on.
+  fn trigger_unit(e: &mut Engine, ns: u64, task: Task, name: Text, event: Option(Event)): Unit ! {div, overflow, divzero, prof_clock} {
+    let g := guard_open(&mut e, false)
+    let out: Result(Unit, Text) := handle { start_unit(&mut e, ns, task, name, event); Ok(()) } with { run_failed(m) => Err(m) }
+    trigger_ended(&mut e, g, name, out)
+  }
+}
+
+// ---- what src/play.taut starts --------------------------------------------------------------
+
+// One run of standing system `name` in namespace `ns`.
+pub fn run_system(e: &mut Engine, ns: u64, name: Text): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  start_unit(&mut e, ns, Standing(name), name, None)
+}
+
+// One run of trigger `name` with `event`, as a standing execution (`ToteLoaded`).
+pub fn run_trigger(e: &mut Engine, ns: u64, name: Text, event: Event): Unit ! {div, overflow, divzero, prof_clock} {
+  trigger_unit(&mut e, ns, Standing(name), name, Some(event))
+}
+
+// A judgement point with no body: `facts` (in execution order) are what an
+// execution named `name` brought, and its triggers fire as for any run.
+pub fn run_facts(e: &mut Engine, ns: u64, name: Text, facts: List(Fact)): Unit ! {div, overflow, divzero, prof_clock} {
+  let g := guard_open(&mut e, false)
+  let origin := mark(&e.heap)
+  let out: Result(Unit, Text) := handle {
+    var tx := open_tx(&e, ns)
+    let held := held_here(&e)
+    set_held(&mut e, List::append(held, facts))
+    let task := Standing(name)
+    let ran: Result(Unit, Text) := handle { finish(&mut e, ns, &task, &mut tx); Ok(()) } with { run_failed(m) => Err(m) }
+    drop_tx(&mut e, &mut tx)
+    ran
+  } with { run_failed(m) => Err(m) }
+  rewind(&mut e.heap, origin)
+  trigger_ended(&mut e, g, name, out)
+}
+
+// Resumes the continuation `p` took out of the parked set of the world in
+// focus: a new transaction in its namespace, the run from where it waited,
+// and its ticket released. A ticket from before this step is woken through a
+// copy and set aside, so that a failing step can put it back.
+fn resume_unit(e: &mut Engine, p: Parked): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  let origin := mark(&e.heap)
+  var tx := open_tx(&e, p.namespace)
+  let copied: Option(Ticket) := if p.ticket.id < e.step_mark {
+    match copy_ticket(&mut e.heap, &mut e.pool, &mut e.host, p.ticket) { Ok(t) => Some(t), Err(_) => None }
+  } else { None }
+  let woken := match copied { Some(t) => { e.spent := Cons(p.ticket, e.spent); t }, None => p.ticket }
+  let out: Result(Unit, Text) := handle {
+    e.runs := e.runs + 1
+    if e.prof.on { e.prof := prof_vm(prof_run(e.prof, p.system), p.system, "wake") }
+    let world := e.at
+    trace_wake(&mut e, world, p.namespace, p.system)
+    var run := ok(wake_run(&mut e.heap, &mut e.host, woken))
+    let base := run_ops(&run)
+    let task := Standing(p.system)
+    let ran: Result(Unit, Text) := handle { execute(&mut e, p.namespace, &task, &mut tx, &mut run); Ok(()) } with { run_failed(m) => Err(m) }
+    close(&mut e, &mut run, base)
+    ran
+  } with { run_failed(m) => Err(m) }
+  let freed := release_ticket(&mut e.heap, &mut e.pool, &mut e.host, woken)
+  drop_tx(&mut e, &mut tx)
+  rewind(&mut e.heap, origin)
+  match out { Ok(_) => {}, Err(m) => perform run_failed(m) }
+}
+
+// The same for any parked continuation. The rest of a `PhaseDone` trigger
+// reads the versions it kept from when it fired; when it fails it is
+// reported and undone, and the world goes on.
+pub fn resume_parked(e: &mut Engine, p: Parked): Unit ! {run_failed, div, overflow, divzero, prof_clock} {
+  if is_phase_trigger(&e.program.triggers, p.system) {
+    let outer := e.reads
+    let world := here_id(&e)
+    let kept := held_reads(&e.kept_reads, world, p.namespace, p.system)
+    e.kept_reads := without_held(e.kept_reads, world, p.namespace, p.system)
+    let g := guard_open(&mut e, false)
+    e.reads := match kept { Some(reads) => reads, None => outer }
+    let out: Result(Unit, Text) := handle { resume_unit(&mut e, p); Ok(()) } with { run_failed(m) => Err(m) }
+    trigger_ended(&mut e, g, p.system, out)
+    e.reads := outer
+  } else { resume_unit(&mut e, p) }
+}
+
+// ---- `PhaseDone` triggers (worlds.md 「trigger」) -----------------------------------------------
+
+// Where a trigger runs: the first namespace of its placement, else the primary.
+pub fn trigger_namespace(xs: &List(Availability), primary: u64, name: Text): u64 {
+  match xs {
+    Nil => primary
+    Cons(p, rest) => if p.name == name {
+      match p.targets { Cons(ns, _) => U64::of_nat(ns.slot), Nil => primary }
+    } else { trigger_namespace(rest, primary, name) }
+  }
+}
+// Whether `name` (a system or a `PhaseDone` trigger) is marked `while_paused`.
+pub fn runs_paused(names: &List(Text), name: Text): Bool {
+  match names { Nil => false, Cons(n, rest) => n == name || runs_paused(rest, name) }
+}
+
+// A phase of the world in focus has ended: trigger `name`, subscribed to it,
+// runs in its own world up to its first commit, and the watched world is in
+// focus again. Its transaction is its own. It reads the versions as they are
+// when it fires, the watched world just past the phase. A trigger of a
+// paused world fires only if it is marked `while_paused`. A failing one
+// loses what it did and is reported; the watched world goes on.
+pub fn run_phase_trigger(e: &mut Engine, name: Text): Unit ! {div, overflow, divzero, prof_clock} {
+  let home := world_of(&e.program.placements, name)
+  if not(is_paused(&e, home) && not(runs_paused(&e.program.while_paused, name))) {
+    let watched := e.at
+    let outer := e.reads
+    let versions := current_versions(&e)
+    match world_index(&e, home) { Some(i) => { e.at := i }, None => {} }
+    let g := guard_open(&mut e, false)
+    e.reads := versions
+    let ns := trigger_namespace(&e.program.placements, here_primary(&e), name)
+    let out: Result(Unit, Text) := handle { start_unit(&mut e, ns, FirstCommit(name), name, Some(PhaseEnded)); Ok(()) } with { run_failed(m) => Err(m) }
+    trigger_ended(&mut e, g, name, out)
+    e.reads := outer
+    e.at := watched
+  }
+}
+
+// ---- an execution taken from another namespace (src/play.taut) ------------------------------
+
+// What the judgement point of an execution that brought `facts` would do in
+// namespace `ns`: `None` when it would fire a trigger there (the namespace
+// runs the system itself then); otherwise the triggers' material the
+// namespace has after it, or `Some(None)` when it keeps its material. Nothing
+// changes here.
+pub fn quiet_judgement(e: &Engine, ns: u64, facts: List(Fact)): Option(Option(List(Pending))) ! {div} {
+  match held_here(&e) {
+    Cons(_, _) => None
+    Nil => match e.listeners {
+      Nil => Some(None)
+      _ => match subscriptions_in(&e.listeners, &e.program.placements, here_id(&e), here_primary(&e), ns) {
+        Nil => Some(None)
+        subs => {
+          let b := trigger_boundary(subs, material_here(&e, ns), facts)
+          match b.fired { Nil => Some(Some(b.pending)), _ => None }
+        }
+      }
+    }
+  }
+}
+pub fn keep_material(e: &mut Engine, ns: u64, pending: List(Pending)): Unit { set_material(&mut e, ns, pending) }
