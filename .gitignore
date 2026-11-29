@@ -51,7 +51,6 @@
 !/fixtures/*/*/Tauto.eure
 !/fixtures/*/*/*/*.eure
 !/fixtures/*/*/*/src/*.taut
-!/fixtures/linked/game/events
 
 !/docs/design.md
 !/docs/design/*.md

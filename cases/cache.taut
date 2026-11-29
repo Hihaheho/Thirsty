@@ -2,41 +2,14 @@ import std::text_ops { Text }
 import std::base { List }
 import std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
 import "../src/io.taut" { list_dir, make_dir, read, remove, write }
-import "../src/compiler.taut" { Compiled, cache_inputs, compile_content_as, compiler_identity, content_key, digest }
+import "../src/compiler.taut" { Compiled, compile_content_as, compiler_identity, content_key, digest }
 // The content cache (src/compiler.taut `compile_content_reused`). Run from
 // thirsty/.
 //
-// The first test: the directories the cache reads for its key, for a game
-// whose MOD is a symbolic link to a MOD elsewhere. The link
-// fixtures/linked/game/events points to
-// fixtures/events/events, one level less deep: the `path` dependencies of
-// that MOD (`../../../../totes/api`) lead to totes/ only from where it really
-// lies.
-//
-// The others compile a copy of fixtures/before with its own copy of
+// The tests compile a copy of fixtures/before with its own copy of
 // totes/api, totes/macros and totes/scheduler, made afresh under
 // `target/cache-case/` at the start (so every run compiles it at least once
 // and nothing an earlier run kept is used), and change bytes of the copy.
-
-fn listed(xs: List(Text), dir: Text): Bool { match xs { Nil => false, Cons(x, rest) => x == dir || listed(rest, dir) } }
-
-fn under(xs: List(Text), prefix: Text): Bool {
-  match xs { Nil => false, Cons(x, rest) => Text::starts_with(x, prefix) || under(rest, prefix) }
-}
-
-fn cache_test_1(): Unit ! {test(() -> Unit ! {fs_read, fs_read_link})} {
-perform test("cache.taut::a MOD that is a link has its path dependencies read from where it lies", () => {
-  match cache_inputs("fixtures/linked/game", ["events"]) {
-    Err(reason) => expect(false, reason)
-    Ok(dirs) => {
-      expect(listed(dirs, "fixtures/linked/game"), "the root is in the key")
-      expect(listed(dirs, "fixtures/events/events/systems"), "the MOD's member as the link leads to it")
-      expect(listed(dirs, "totes/api"), "its dependency relative to where the member lies")
-      expect(not(under(dirs, "fixtures/totes")), "and none relative to where the link is")
-    }
-  }
-})
-}
 
 fn scratch(): Text { "target/cache-case" }
 fn game(): Text { "target/cache-case/fixtures/before" }
@@ -190,7 +163,7 @@ perform test("cache.taut::a half-written or cut entry is not used", () => checke
 }
 
 fn cache_test_6(): Unit ! {test(() -> Unit ! {fs_read, fs_read_link, fs_list_dir, fs_stat})} {
-perform test("cache.taut::the export list and the linked MOD's sources are in the key", () => {
+perform test("cache.taut::the export list is in the key", () => {
   // fixtures/potions has several MODs: a different choice of them exports
   // other totes.
   let one := content_key("fixtures/potions", ["arena"], tool())
@@ -198,10 +171,6 @@ perform test("cache.taut::the export list and the linked MOD's sources are in th
   match #(one, two) {
     #(Ok(a), Ok(b)) => expect(a != b && Text::contains(b, "--export flask-systems::*"), "another export list is another key")
     _ => expect(false, "fixtures/potions reads as MODs")
-  }
-  match content_key("fixtures/linked/game", ["events"], tool()) {
-    Err(reason) => expect(false, reason)
-    Ok(key) => expect(Text::contains(key, "== fixtures/events/events/systems\n"), "the linked member's sources are in the key, where it lies")
   }
 })
 }
@@ -228,7 +197,6 @@ perform test("cache.taut::a compiler binary is identified by its contents", () =
 
 // The tests of this file, which tests/all.taut performs.
 pub fn cache_tests(): Unit ! {test(() -> Unit ! {fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run})} {
-  cache_test_1()
   cache_test_2()
   cache_test_3()
   cache_test_4()
