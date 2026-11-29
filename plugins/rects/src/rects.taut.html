@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>plugins/rects/src/rects.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / plugins/rects/src/rects.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The standard rendering pipeline plugin `rects` (docs/users-guide/rendering.md):</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// the frame of the render MOD decoded into `HostFrame` (totes/frames), drawn</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// with the wgpu tote as instanced rectangles read from a storage buffer, on</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// whatever target the engine gives (window surface or offscreen RGBA8).</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// The drawing is shallow code: it runs on the process main thread.</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> std::base
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::list
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> wgpu::render
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> frames::frame { <span class="ty">HostFrame</span>, <span class="ty">PixelRect</span>, decode_frame, layout }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> pipeline::pipeline { <span class="ty">Plugin</span> }
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// What the engine links under the name &quot;rects&quot; (src/pipelines.taut).</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rects_plugin</span>(): <span class="ty">Plugin</span>(<span class="ty">HostFrame</span>, <a href="#L57"><span class="ty">Painter</span></a>) {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="ty">Plugin</span> {
+<a class="ln" id="L18" href="#L18">18</a>    decode: (<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>) =&gt; <span class="fn">decode_frame</span>(&amp;h, &amp;ts, x),
+<a class="ln" id="L19" href="#L19">19</a>    size: (<span class="var">f</span>: &amp;<span class="ty">HostFrame</span>) =&gt; #(f.width, f.height),
+<a class="ln" id="L20" href="#L20">20</a>    init: (<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">t</span>: <span class="ty">Target</span>, <span class="var">w</span>: i64, <span class="var">h</span>: i64) =&gt; <a href="#L61"><span class="fn">painter</span></a>(&amp;<span class="kw">mut</span> d, t, w, h),
+<a class="ln" id="L21" href="#L21">21</a>    resize: (<span class="var">p</span>: <span class="ty">Painter</span>, <span class="var">w</span>: i64, <span class="var">h</span>: i64) =&gt; <a href="#L75"><span class="fn">resized</span></a>(p, w, h),
+<a class="ln" id="L22" href="#L22">22</a>    draw: (<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <span class="ty">Painter</span>, <span class="var">f</span>: &amp;<span class="ty">HostFrame</span>) =&gt; <a href="#L175"><span class="fn">paint</span></a>(&amp;<span class="kw">mut</span> d, p, f),
+<a class="ln" id="L23" href="#L23">23</a>    close: (<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <span class="ty">Painter</span>) =&gt; <a href="#L28"><span class="fn">close_painter</span></a>(&amp;<span class="kw">mut</span> d, p),
+<a class="ln" id="L24" href="#L24">24</a>  }
+<a class="ln" id="L25" href="#L25">25</a>}
+<a class="ln" id="L26" href="#L26">26</a>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// Releases what `painter` made (not the target).</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">close_painter</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <a href="#L57"><span class="ty">Painter</span></a>): <span class="ty">Unit</span> {
+<a class="ln" id="L29" href="#L29">29</a>  <span class="kw">let</span> _p := <span class="fn">Pipeline::close</span>(&amp;<span class="kw">mut</span> d, p.pipeline)
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">let</span> _r := <span class="fn">Buffer::close</span>(&amp;<span class="kw">mut</span> d, p.rects)
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">let</span> _s := <span class="fn">Buffer::close</span>(&amp;<span class="kw">mut</span> d, p.size)
+<a class="ln" id="L32" href="#L32">32</a>  #()
+<a class="ln" id="L33" href="#L33">33</a>}
+<a class="ln" id="L34" href="#L34">34</a>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// Per instance: `box` = left, top, width, height in pixels (y downward);</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// `color.x` = 0xRRGGBBAA. `size.xy` = the target's pixel size.</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">shader</span>(): <span class="ty">Text</span> {
+<a class="ln" id="L38" href="#L38">38</a>  <span class="str">&quot;struct R { box: vec4i, color: vec4u }
+<a class="ln" id="L39" href="#L39">39</a>@group(0) @binding(0) var&lt;storage, read&gt; rects: array&lt;R&gt;;
+<a class="ln" id="L40" href="#L40">40</a>@group(0) @binding(1) var&lt;uniform&gt; size: vec4u;
+<a class="ln" id="L41" href="#L41">41</a>struct V { @builtin(position) p: vec4f, @location(0) @interpolate(flat) c: vec4f }
+<a class="ln" id="L42" href="#L42">42</a>@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -&gt; V {
+<a class="ln" id="L43" href="#L43">43</a>  let corners = array&lt;vec2f, 6&gt;(vec2f(0,0), vec2f(1,0), vec2f(0,1), vec2f(0,1), vec2f(1,0), vec2f(1,1));
+<a class="ln" id="L44" href="#L44">44</a>  let r = rects[i];
+<a class="ln" id="L45" href="#L45">45</a>  let px = vec2f(r.box.xy) + corners[v] * vec2f(r.box.zw);
+<a class="ln" id="L46" href="#L46">46</a>  let s = vec2f(size.xy);
+<a class="ln" id="L47" href="#L47">47</a>  let c = r.color.x;
+<a class="ln" id="L48" href="#L48">48</a>  let col = vec4f(f32((c &gt;&gt; 24u) &amp; 255u), f32((c &gt;&gt; 16u) &amp; 255u), f32((c &gt;&gt; 8u) &amp; 255u), f32(c &amp; 255u)) / 255.0;
+<a class="ln" id="L49" href="#L49">49</a>  return V(vec4f(px.x / s.x * 2.0 - 1.0, 1.0 - px.y / s.y * 2.0, 0.0, 1.0), col);
+<a class="ln" id="L50" href="#L50">50</a>}
+<a class="ln" id="L51" href="#L51">51</a>@fragment fn fs_main(input: V) -&gt; @location(0) vec4f { return input.c; }&quot;</span>
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a>
+<a class="ln" id="L54" href="#L54">54</a><span class="com">// What the painter keeps between frames: the target and its pixel size,</span>
+<a class="ln" id="L55" href="#L55">55</a><span class="com">// the pipeline, the instance buffer (room for `capacity` rectangles) and the</span>
+<a class="ln" id="L56" href="#L56">56</a><span class="com">// size uniform.</span>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Painter</span> { target: <span class="ty">Target</span>, pipeline: <span class="ty">Pipeline</span>, rects: <span class="ty">Buffer</span>, capacity: u64, size: <span class="ty">Buffer</span>, width: i64, height: i64 }
+<a class="ln" id="L58" href="#L58">58</a>
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">fn</span> <span class="fn">instance_bytes</span>(): u64 { <span class="num">32</span> }
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">painter</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">target</span>: <span class="ty">Target</span>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <span class="ty">Result</span>(<a href="#L57"><span class="ty">Painter</span></a>, <span class="ty">Text</span>) {
+<a class="ln" id="L62" href="#L62">62</a>  <span class="kw">match</span> <span class="fn">Pipeline::create</span>(&amp;<span class="kw">mut</span> d, target, <a href="#L37"><span class="fn">shader</span></a>(), <span class="ty">SourceOver</span>) {
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Ok</span>(pipeline) =&gt; <span class="kw">match</span> <span class="fn">Buffer::create</span>(&amp;<span class="kw">mut</span> d, <a href="#L59"><span class="fn">instance_bytes</span></a>(), <span class="ty">Storage</span>) {
+<a class="ln" id="L65" href="#L65">65</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L66" href="#L66">66</a>      <span class="ty">Ok</span>(rects) =&gt; <span class="kw">match</span> <span class="fn">Buffer::create</span>(&amp;<span class="kw">mut</span> d, <span class="num">16</span>, <span class="ty">Uniform</span>) {
+<a class="ln" id="L67" href="#L67">67</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L68" href="#L68">68</a>        <span class="ty">Ok</span>(size) =&gt; <span class="ty">Ok</span>(<span class="ty">Painter</span> { target: target, pipeline: pipeline, rects: rects, capacity: <span class="num">1</span>, size: size, width: width, height: height })
+<a class="ln" id="L69" href="#L69">69</a>      }
+<a class="ln" id="L70" href="#L70">70</a>    }
+<a class="ln" id="L71" href="#L71">71</a>  }
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="com">// The same painter for a target now `width` × `height` pixels.</span>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">resized</span>(<span class="var">p</span>: <a href="#L57"><span class="ty">Painter</span></a>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <a href="#L57"><span class="ty">Painter</span></a> {
+<a class="ln" id="L76" href="#L76">76</a>  <span class="ty">Painter</span> { target: p.target, pipeline: p.pipeline, rects: p.rects, capacity: p.capacity, size: p.size, width: width, height: height }
+<a class="ln" id="L77" href="#L77">77</a>}
+<a class="ln" id="L78" href="#L78">78</a>
+<a class="ln" id="L79" href="#L79">79</a><span class="com">// Two's complement, little-endian.</span>
+<a class="ln" id="L80" href="#L80">80</a><span class="kw">fn</span> <span class="fn">push_word</span>(<span class="var">bytes</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u8), <span class="var">v</span>: i64): <span class="ty">Unit</span> ! {div, divzero, overflow} {
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">let</span> u := <span class="kw">if</span> v &lt; <span class="num">0</span> { v + <span class="num">4294967296</span> } <span class="kw">else</span> { v }
+<a class="ln" id="L82" href="#L82">82</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> bytes, <span class="fn">U8::of_u64</span>(<span class="fn">U64::of_i64</span>(<span class="fn">mod</span>(u, <span class="num">256</span>))))
+<a class="ln" id="L83" href="#L83">83</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> bytes, <span class="fn">U8::of_u64</span>(<span class="fn">U64::of_i64</span>(<span class="fn">mod</span>(<span class="fn">div</span>(u, <span class="num">256</span>), <span class="num">256</span>))))
+<a class="ln" id="L84" href="#L84">84</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> bytes, <span class="fn">U8::of_u64</span>(<span class="fn">U64::of_i64</span>(<span class="fn">mod</span>(<span class="fn">div</span>(u, <span class="num">65536</span>), <span class="num">256</span>))))
+<a class="ln" id="L85" href="#L85">85</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> bytes, <span class="fn">U8::of_u64</span>(<span class="fn">U64::of_i64</span>(<span class="fn">mod</span>(<span class="fn">div</span>(u, <span class="num">16777216</span>), <span class="num">256</span>))))
+<a class="ln" id="L86" href="#L86">86</a>}
+<a class="ln" id="L87" href="#L87">87</a>
+<a class="ln" id="L88" href="#L88">88</a><span class="kw">fn</span> <span class="fn">push_rects</span>(<span class="var">bytes</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u8), <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">PixelRect</span>), <span class="var">dx</span>: i64, <span class="var">dy</span>: i64): u64 ! {div, divzero, overflow} {
+<a class="ln" id="L89" href="#L89">89</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L90" href="#L90">90</a>    <span class="ty">Nil</span> =&gt; <span class="num">0</span>
+<a class="ln" id="L91" href="#L91">91</a>    <span class="ty">Cons</span>(r, rest) =&gt; {
+<a class="ln" id="L92" href="#L92">92</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, r.left + dx)
+<a class="ln" id="L93" href="#L93">93</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, r.top + dy)
+<a class="ln" id="L94" href="#L94">94</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, r.w)
+<a class="ln" id="L95" href="#L95">95</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, r.h)
+<a class="ln" id="L96" href="#L96">96</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, r.rgba)
+<a class="ln" id="L97" href="#L97">97</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, <span class="num">0</span>)
+<a class="ln" id="L98" href="#L98">98</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, <span class="num">0</span>)
+<a class="ln" id="L99" href="#L99">99</a>      <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, <span class="num">0</span>)
+<a class="ln" id="L100" href="#L100">100</a>      <span class="num">1</span> + <a href="#L88"><span class="fn">push_rects</span></a>(&amp;<span class="kw">mut</span> bytes, rest, dx, dy)
+<a class="ln" id="L101" href="#L101">101</a>    }
+<a class="ln" id="L102" href="#L102">102</a>  }
+<a class="ln" id="L103" href="#L103">103</a>}
+<a class="ln" id="L104" href="#L104">104</a>
+<a class="ln" id="L105" href="#L105">105</a><span class="com">// Where the camera's picture goes on a `width` × `height` target: centred,</span>
+<a class="ln" id="L106" href="#L106">106</a><span class="com">// with the camera's aspect ratio, the rest left in the background colour</span>
+<a class="ln" id="L107" href="#L107">107</a><span class="com">// (letterbox). When at least one pixel per game unit fits, every unit gets</span>
+<a class="ln" id="L108" href="#L108">108</a><span class="com">// the same whole number of pixels, so cells stay crisp squares; otherwise</span>
+<a class="ln" id="L109" href="#L109">109</a><span class="com">// the largest picture of the same aspect that fits.</span>
+<a class="ln" id="L110" href="#L110">110</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Fit</span> { left: i64, top: i64, w: i64, h: i64 }
+<a class="ln" id="L111" href="#L111">111</a>
+<a class="ln" id="L112" href="#L112">112</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fit</span>(<span class="var">f</span>: &amp;<span class="ty">HostFrame</span>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <a href="#L110"><span class="ty">Fit</span></a> ! {div, divzero, overflow} {
+<a class="ln" id="L113" href="#L113">113</a>  <span class="kw">let</span> cw := f.camera.w
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">let</span> ch := f.camera.h
+<a class="ln" id="L115" href="#L115">115</a>  <span class="kw">let</span> kx := <span class="fn">div</span>(width, cw)
+<a class="ln" id="L116" href="#L116">116</a>  <span class="kw">let</span> ky := <span class="fn">div</span>(height, ch)
+<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">let</span> k := <span class="kw">if</span> kx &lt; ky { kx } <span class="kw">else</span> { ky }
+<a class="ln" id="L118" href="#L118">118</a>  <span class="kw">let</span> size := <span class="kw">if</span> k &gt;= <span class="num">1</span> { #(cw * k, ch * k) } <span class="kw">else</span> <span class="kw">if</span> width * ch &lt;= height * cw { #(width, <span class="fn">div</span>(width * ch, cw)) } <span class="kw">else</span> { #(<span class="fn">div</span>(height * cw, ch), height) }
+<a class="ln" id="L119" href="#L119">119</a>  <span class="ty">Fit</span> { left: <span class="fn">div</span>(width - size.fst, <span class="num">2</span>), top: <span class="fn">div</span>(height - size.snd, <span class="num">2</span>), w: size.fst, h: size.snd }
+<a class="ln" id="L120" href="#L120">120</a>}
+<a class="ln" id="L121" href="#L121">121</a>
+<a class="ln" id="L122" href="#L122">122</a><span class="com">// The instance data of `f` for a `width` × `height` target, fitted (`fit`).</span>
+<a class="ln" id="L123" href="#L123">123</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">frame_bytes</span>(<span class="var">f</span>: &amp;<span class="ty">HostFrame</span>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <span class="ty">Vec</span>(u8) × u64 ! {div, divzero, overflow} {
+<a class="ln" id="L124" href="#L124">124</a>  <span class="kw">var</span> bytes: <span class="ty">Vec</span>(u8) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L125" href="#L125">125</a>  <span class="kw">let</span> at := <a href="#L112"><span class="fn">fit</span></a>(f, width, height)
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">let</span> n := <a href="#L88"><span class="fn">push_rects</span></a>(&amp;<span class="kw">mut</span> bytes, <a href="#L134"><span class="fn">clipped</span></a>(<span class="fn">layout</span>(f, at.w, at.h), at.w, at.h), at.left, at.top)
+<a class="ln" id="L127" href="#L127">127</a>  #(bytes, n)
+<a class="ln" id="L128" href="#L128">128</a>}
+<a class="ln" id="L129" href="#L129">129</a>
+<a class="ln" id="L130" href="#L130">130</a><span class="kw">fn</span> <span class="fn">clamp</span>(<span class="var">v</span>: i64, <span class="var">hi</span>: i64): i64 { <span class="kw">if</span> v &lt; <span class="num">0</span> { <span class="num">0</span> } <span class="kw">else</span> <span class="kw">if</span> v &gt; hi { hi } <span class="kw">else</span> { v } }
+<a class="ln" id="L131" href="#L131">131</a>
+<a class="ln" id="L132" href="#L132">132</a><span class="com">// Cut to the picture `w` × `h`, so nothing outside the camera reaches the</span>
+<a class="ln" id="L133" href="#L133">133</a><span class="com">// letterbox; empty rectangles are dropped.</span>
+<a class="ln" id="L134" href="#L134">134</a><span class="kw">fn</span> <span class="fn">clipped</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">PixelRect</span>), <span class="var">w</span>: i64, <span class="var">h</span>: i64): <span class="ty">List</span>(<span class="ty">PixelRect</span>) ! {overflow} {
+<a class="ln" id="L135" href="#L135">135</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L136" href="#L136">136</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L137" href="#L137">137</a>    <span class="ty">Cons</span>(r, rest) =&gt; {
+<a class="ln" id="L138" href="#L138">138</a>      <span class="kw">let</span> left := <a href="#L130"><span class="fn">clamp</span></a>(r.left, w)
+<a class="ln" id="L139" href="#L139">139</a>      <span class="kw">let</span> top := <a href="#L130"><span class="fn">clamp</span></a>(r.top, h)
+<a class="ln" id="L140" href="#L140">140</a>      <span class="kw">let</span> right := <a href="#L130"><span class="fn">clamp</span></a>(r.left + r.w, w)
+<a class="ln" id="L141" href="#L141">141</a>      <span class="kw">let</span> bottom := <a href="#L130"><span class="fn">clamp</span></a>(r.top + r.h, h)
+<a class="ln" id="L142" href="#L142">142</a>      <span class="kw">if</span> right &gt; left &amp;&amp; bottom &gt; top {
+<a class="ln" id="L143" href="#L143">143</a>        <span class="ty">Cons</span>(<span class="ty">PixelRect</span> { left: left, top: top, w: right - left, h: bottom - top, rgba: r.rgba }, <a href="#L134"><span class="fn">clipped</span></a>(rest, w, h))
+<a class="ln" id="L144" href="#L144">144</a>      } <span class="kw">else</span> { <a href="#L134"><span class="fn">clipped</span></a>(rest, w, h) }
+<a class="ln" id="L145" href="#L145">145</a>    }
+<a class="ln" id="L146" href="#L146">146</a>  }
+<a class="ln" id="L147" href="#L147">147</a>}
+<a class="ln" id="L148" href="#L148">148</a>
+<a class="ln" id="L149" href="#L149">149</a><span class="kw">fn</span> <span class="fn">size_bytes</span>(<span class="var">width</span>: i64, <span class="var">height</span>: i64): <span class="ty">Vec</span>(u8) ! {div, divzero, overflow} {
+<a class="ln" id="L150" href="#L150">150</a>  <span class="kw">var</span> bytes: <span class="ty">Vec</span>(u8) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L151" href="#L151">151</a>  <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, width)
+<a class="ln" id="L152" href="#L152">152</a>  <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, height)
+<a class="ln" id="L153" href="#L153">153</a>  <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, <span class="num">0</span>)
+<a class="ln" id="L154" href="#L154">154</a>  <a href="#L80"><span class="fn">push_word</span></a>(&amp;<span class="kw">mut</span> bytes, <span class="num">0</span>)
+<a class="ln" id="L155" href="#L155">155</a>  bytes
+<a class="ln" id="L156" href="#L156">156</a>}
+<a class="ln" id="L157" href="#L157">157</a>
+<a class="ln" id="L158" href="#L158">158</a><span class="kw">fn</span> <span class="fn">with_room</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <a href="#L57"><span class="ty">Painter</span></a>, <span class="var">n</span>: u64): <span class="ty">Result</span>(<a href="#L57"><span class="ty">Painter</span></a>, <span class="ty">Text</span>) ! {overflow} {
+<a class="ln" id="L159" href="#L159">159</a>  <span class="kw">if</span> n &lt;= p.capacity { <span class="ty">Ok</span>(p) } <span class="kw">else</span> {
+<a class="ln" id="L160" href="#L160">160</a>    <span class="kw">match</span> <span class="fn">Buffer::close</span>(&amp;<span class="kw">mut</span> d, p.rects) {
+<a class="ln" id="L161" href="#L161">161</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L162" href="#L162">162</a>      <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <span class="fn">Buffer::create</span>(&amp;<span class="kw">mut</span> d, n * <a href="#L59"><span class="fn">instance_bytes</span></a>(), <span class="ty">Storage</span>) {
+<a class="ln" id="L163" href="#L163">163</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L164" href="#L164">164</a>        <span class="ty">Ok</span>(rects) =&gt; <span class="ty">Ok</span>(<span class="ty">Painter</span> { target: p.target, pipeline: p.pipeline, rects: rects, capacity: n, size: p.size, width: p.width, height: p.height })
+<a class="ln" id="L165" href="#L165">165</a>      }
+<a class="ln" id="L166" href="#L166">166</a>    }
+<a class="ln" id="L167" href="#L167">167</a>  }
+<a class="ln" id="L168" href="#L168">168</a>}
+<a class="ln" id="L169" href="#L169">169</a>
+<a class="ln" id="L170" href="#L170">170</a><span class="kw">fn</span> <span class="fn">u32_of</span>(<span class="var">v</span>: i64): u32 ! {div, divzero, overflow} { <span class="fn">U32::of_u64</span>(<span class="fn">U64::of_i64</span>(<span class="fn">mod</span>(v, <span class="num">4294967296</span>))) }
+<a class="ln" id="L171" href="#L171">171</a>
+<a class="ln" id="L172" href="#L172">172</a><span class="com">// Clears to the frame's background and draws its rectangles in order.</span>
+<a class="ln" id="L173" href="#L173">173</a><span class="com">// Offscreen the status is always `Submitted`; on a window see the wgpu</span>
+<a class="ln" id="L174" href="#L174">174</a><span class="com">// README (`Outdated`, `Lost`, `TimedOut`).</span>
+<a class="ln" id="L175" href="#L175">175</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">paint</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <a href="#L57"><span class="ty">Painter</span></a>, <span class="var">f</span>: &amp;<span class="ty">HostFrame</span>): <span class="ty">Result</span>(<a href="#L57"><span class="ty">Painter</span></a> × <span class="ty">FrameStatus</span>, <span class="ty">Text</span>) ! {div, divzero, overflow} {
+<a class="ln" id="L176" href="#L176">176</a>  <span class="kw">let</span> data := <a href="#L123"><span class="fn">frame_bytes</span></a>(f, p.width, p.height)
+<a class="ln" id="L177" href="#L177">177</a>  <span class="kw">match</span> <a href="#L158"><span class="fn">with_room</span></a>(&amp;<span class="kw">mut</span> d, p, data.snd) {
+<a class="ln" id="L178" href="#L178">178</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L179" href="#L179">179</a>    <span class="ty">Ok</span>(q) =&gt; {
+<a class="ln" id="L180" href="#L180">180</a>      <span class="kw">let</span> uploaded := <span class="kw">if</span> data.snd == <span class="num">0</span> { <span class="ty">Ok</span>(#()) } <span class="kw">else</span> { <span class="fn">Buffer::write</span>(&amp;<span class="kw">mut</span> d, q.rects, <span class="num">0</span>, &amp;data.fst) }
+<a class="ln" id="L181" href="#L181">181</a>      <span class="kw">match</span> uploaded {
+<a class="ln" id="L182" href="#L182">182</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L183" href="#L183">183</a>        <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <span class="fn">Buffer::write</span>(&amp;<span class="kw">mut</span> d, q.size, <span class="num">0</span>, &amp;<a href="#L149"><span class="fn">size_bytes</span></a>(q.width, q.height)) {
+<a class="ln" id="L184" href="#L184">184</a>          <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L185" href="#L185">185</a>          <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <span class="fn">Pass::submit_frame</span>(&amp;<span class="kw">mut</span> d, <span class="ty">Pass</span> {
+<a class="ln" id="L186" href="#L186">186</a>            target: q.target, pipeline: q.pipeline, bindings: [<span class="ty">BindBuffer</span>(q.rects), <span class="ty">BindBuffer</span>(q.size)],
+<a class="ln" id="L187" href="#L187">187</a>            clear_rgba: <span class="ty">Some</span>(<a href="#L170"><span class="fn">u32_of</span></a>(f.clear)), vertices: <span class="num">6</span>, instances: <span class="fn">U32::of_u64</span>(data.snd)
+<a class="ln" id="L188" href="#L188">188</a>          }) {
+<a class="ln" id="L189" href="#L189">189</a>            <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L190" href="#L190">190</a>            <span class="ty">Ok</span>(status) =&gt; <span class="ty">Ok</span>(#(q, status))
+<a class="ln" id="L191" href="#L191">191</a>          }
+<a class="ln" id="L192" href="#L192">192</a>        }
+<a class="ln" id="L193" href="#L193">193</a>      }
+<a class="ln" id="L194" href="#L194">194</a>    }
+<a class="ln" id="L195" href="#L195">195</a>  }
+<a class="ln" id="L196" href="#L196">196</a>}
+</code></pre>
+</html>

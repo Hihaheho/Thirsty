@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/save.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/save.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L3" href="#L3">3</a>
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> api::codec { <span class="ty">Tok</span>, render, read_tokens, bool_tok, take_bool }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;fiber.taut&quot;</span> { <span class="ty">CodeOrigin</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;host.taut&quot;</span> { <span class="ty">Run</span>, save_answer_handles, resume_run, <span class="ty">Host</span>, <span class="ty">Ticket</span>, <span class="ty">SavedCode</span>, save_generation, save_ticket, load_generation, load_ticket, copy_for_wait, release_ticket }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;parked.taut&quot;</span> { <span class="ty">Parked</span>, <span class="ty">ParkedSet</span>, entries, restored_set, park_value_in, release_parked }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;pages.taut&quot;</span> { <span class="ty">Heap</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;pool.taut&quot;</span> { <span class="ty">Pool</span> }
+<a class="ln" id="L10" href="#L10">10</a>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// A system whose continuation could not be read. The host starts it again</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// from its registration in the active generation, whose code survives a load.</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Restart</span> { system: <span class="ty">Text</span>, namespace: u64 }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Loaded</span> {
+<a class="ln" id="L15" href="#L15">15</a>  parked: <a href="../../../totes/repr/src/parked.taut.html#L10"><span class="ty">ParkedSet</span></a>, reused: <span class="ty">List</span>(u64), rebuilt: <span class="ty">List</span>(u64),
+<a class="ln" id="L16" href="#L16">16</a>  restart: <span class="ty">List</span>(<a href="#L13"><span class="ty">Restart</span></a>), diagnostics: <span class="ty">List</span>(<span class="ty">Text</span>)
+<a class="ln" id="L17" href="#L17">17</a>}
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">struct</span> <span class="ty">GenRecord</span> { saved: u64, data: <a href="../../../totes/repr/src/host.taut.html#L224"><span class="ty">SavedCode</span></a> }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">struct</span> <span class="ty">SavedEntry</span> { system: <span class="ty">Text</span>, ns: u64, due: i64, primary: <span class="ty">Bool</span>, gen: u64, fiber: <span class="ty">Text</span> }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">struct</span> <span class="ty">Envelope</span> { generations: <span class="ty">List</span>(<a href="#L18"><span class="ty">GenRecord</span></a>), parked: <span class="ty">List</span>(<a href="#L19"><span class="ty">SavedEntry</span></a>) }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">n</span>(<span class="var">x</span>: u64): <span class="ty">Tok</span> { <span class="ty">TN</span>(<span class="fn">Nat::of_u64</span>(x)) }
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">has</span>(<span class="var">ids</span>: <span class="ty">List</span>(u64), <span class="var">wanted</span>: u64): <span class="ty">Bool</span> {
+<a class="ln" id="L24" href="#L24">24</a>  <span class="kw">match</span> ids { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(id, rest) =&gt; id == wanted || <a href="#L23"><span class="fn">has</span></a>(rest, wanted) }
+<a class="ln" id="L25" href="#L25">25</a>}
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">fn</span> <span class="fn">needed</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/parked.taut.html#L9"><span class="ty">Parked</span></a>), <span class="var">seen</span>: <span class="ty">List</span>(u64)): <span class="ty">List</span>(u64) ! {div} {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="fn">List::reverse</span>(seen), <span class="ty">Cons</span>(p, rest) =&gt; {
+<a class="ln" id="L28" href="#L28">28</a>    <span class="kw">let</span> gen := p.ticket.generation
+<a class="ln" id="L29" href="#L29">29</a>    <a href="#L26"><span class="fn">needed</span></a>(rest, <span class="kw">if</span> <a href="#L23"><span class="fn">has</span></a>(seen, gen) { seen } <span class="kw">else</span> { <span class="ty">Cons</span>(gen, seen) })
+<a class="ln" id="L30" href="#L30">30</a>  } }
+<a class="ln" id="L31" href="#L31">31</a>}
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">fn</span> <span class="fn">save_gens</span>(<span class="var">host</span>: &amp;<a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">ids</span>: <span class="ty">List</span>(u64), <span class="var">rev</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(<span class="ty">Tok</span>)): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L33" href="#L33">33</a>  <span class="kw">match</span> ids { <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(()), <span class="ty">Cons</span>(id, rest) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/host.taut.html#L225"><span class="fn">save_generation</span></a>(&amp;host, id) {
+<a class="ln" id="L34" href="#L34">34</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L35" href="#L35">35</a>    <span class="ty">Ok</span>(g) =&gt; {
+<a class="ln" id="L36" href="#L36">36</a>      *rev := <span class="ty">Cons</span>(<span class="ty">TT</span>(g.hash), <span class="ty">Cons</span>(<span class="ty">TT</span>(g.code), <span class="ty">Cons</span>(<span class="ty">TT</span>(g.source), <span class="ty">Cons</span>(<a href="#L21"><span class="fn">n</span></a>(id), <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;generation&quot;</span>), rev)))))
+<a class="ln" id="L37" href="#L37">37</a>      <a href="#L32"><span class="fn">save_gens</span></a>(&amp;host, rest, &amp;<span class="kw">mut</span> rev)
+<a class="ln" id="L38" href="#L38">38</a>    }
+<a class="ln" id="L39" href="#L39">39</a>  } }
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">fn</span> <span class="fn">save_entries</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">host</span>: &amp;<a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/parked.taut.html#L9"><span class="ty">Parked</span></a>), <span class="var">rev</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(<span class="ty">Tok</span>)): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L43" href="#L43">43</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="fn">render</span>(&amp;<span class="fn">List::reverse</span>(<span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;end&quot;</span>), rev))))
+<a class="ln" id="L44" href="#L44">44</a>    <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/host.taut.html#L234"><span class="fn">save_ticket</span></a>(&amp;<span class="kw">mut</span> h, &amp;host, p.ticket) {
+<a class="ln" id="L45" href="#L45">45</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L46" href="#L46">46</a>      <span class="ty">Ok</span>(data) =&gt; {
+<a class="ln" id="L47" href="#L47">47</a>        *rev := <span class="ty">Cons</span>(<span class="ty">TT</span>(data), <span class="ty">Cons</span>(<a href="#L21"><span class="fn">n</span></a>(p.ticket.generation), <span class="ty">Cons</span>(<span class="fn">bool_tok</span>(p.primary),
+<a class="ln" id="L48" href="#L48">48</a>          <span class="ty">Cons</span>(<span class="ty">TI</span>(p.due), <span class="ty">Cons</span>(<a href="#L21"><span class="fn">n</span></a>(p.namespace), <span class="ty">Cons</span>(<span class="ty">TT</span>(p.system), <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;system&quot;</span>), rev)))))))
+<a class="ln" id="L49" href="#L49">49</a>        <a href="#L41"><span class="fn">save_entries</span></a>(&amp;<span class="kw">mut</span> h, &amp;host, rest, &amp;<span class="kw">mut</span> rev)
+<a class="ln" id="L50" href="#L50">50</a>      }
+<a class="ln" id="L51" href="#L51">51</a>    }
+<a class="ln" id="L52" href="#L52">52</a>  }
+<a class="ln" id="L53" href="#L53">53</a>}
+<a class="ln" id="L54" href="#L54">54</a>
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">save_parked</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">host</span>: &amp;<a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">set</span>: &amp;<a href="../../../totes/repr/src/parked.taut.html#L10"><span class="ty">ParkedSet</span></a>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> xs := <a href="../../../totes/repr/src/parked.taut.html#L12"><span class="fn">entries</span></a>(&amp;set)
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">var</span> rev := [<span class="ty">TK</span>(<span class="str">&quot;thirsty-world-fibers-1&quot;</span>)]
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> <a href="#L32"><span class="fn">save_gens</span></a>(&amp;host, <a href="#L26"><span class="fn">needed</span></a>(xs, <span class="ty">Nil</span>), &amp;<span class="kw">mut</span> rev) {
+<a class="ln" id="L59" href="#L59">59</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L60" href="#L60">60</a>    <span class="ty">Ok</span>(_) =&gt; <a href="#L41"><span class="fn">save_entries</span></a>(&amp;<span class="kw">mut</span> h, &amp;host, xs, &amp;<span class="kw">mut</span> rev)
+<a class="ln" id="L61" href="#L61">61</a>  }
+<a class="ln" id="L62" href="#L62">62</a>}
+<a class="ln" id="L63" href="#L63">63</a>
+<a class="ln" id="L64" href="#L64">64</a><span class="com">// The envelope is checked before updating the host. A bad body in an</span>
+<a class="ln" id="L65" href="#L65">65</a><span class="com">// otherwise valid file affects only the system owning that body.</span>
+<a class="ln" id="L66" href="#L66">66</a><span class="kw">fn</span> <span class="fn">duplicate</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L19"><span class="ty">SavedEntry</span></a>), <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">ns</span>: u64): <span class="ty">Bool</span> {
+<a class="ln" id="L67" href="#L67">67</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(e, rest) =&gt; (e.system == name &amp;&amp; e.ns == ns) || <a href="#L66"><span class="fn">duplicate</span></a>(rest, name, ns) }
+<a class="ln" id="L68" href="#L68">68</a>}
+<a class="ln" id="L69" href="#L69">69</a><span class="kw">fn</span> <span class="fn">read_entries</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Tok</span>), <span class="var">parsed</span>: <span class="ty">List</span>(<a href="#L19"><span class="ty">SavedEntry</span></a>)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L19"><span class="ty">SavedEntry</span></a>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L70" href="#L70">70</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L71" href="#L71">71</a>    <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;end&quot;</span>), <span class="ty">Nil</span>) =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(parsed))
+<a class="ln" id="L72" href="#L72">72</a>    <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;system&quot;</span>), <span class="ty">Cons</span>(<span class="ty">TT</span>(name), <span class="ty">Cons</span>(<span class="ty">TN</span>(ns), <span class="ty">Cons</span>(<span class="ty">TI</span>(due), tail)))) =&gt; <span class="kw">match</span> <span class="fn">take_bool</span>(tail) {
+<a class="ln" id="L73" href="#L73">73</a>      <span class="ty">Some</span>(b) =&gt; <span class="kw">match</span> b.rest {
+<a class="ln" id="L74" href="#L74">74</a>        <span class="ty">Cons</span>(<span class="ty">TN</span>(gen), <span class="ty">Cons</span>(<span class="ty">TT</span>(data), rest)) =&gt; {
+<a class="ln" id="L75" href="#L75">75</a>          <span class="kw">let</span> slot := <span class="fn">U64::of_nat</span>(ns)
+<a class="ln" id="L76" href="#L76">76</a>          <span class="kw">if</span> <a href="#L66"><span class="fn">duplicate</span></a>(parsed, name, slot) { <span class="ty">Err</span>(<span class="str">&quot;duplicate parked system&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L77" href="#L77">77</a>            <span class="kw">let</span> e := <span class="ty">SavedEntry</span> { system: name, ns: slot, due: due, primary: b.value, gen: <span class="fn">U64::of_nat</span>(gen), fiber: data }
+<a class="ln" id="L78" href="#L78">78</a>            <a href="#L69"><span class="fn">read_entries</span></a>(rest, <span class="ty">Cons</span>(e, parsed))
+<a class="ln" id="L79" href="#L79">79</a>          }
+<a class="ln" id="L80" href="#L80">80</a>        }
+<a class="ln" id="L81" href="#L81">81</a>        _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;damaged save file&quot;</span>)
+<a class="ln" id="L82" href="#L82">82</a>      }
+<a class="ln" id="L83" href="#L83">83</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;damaged save file&quot;</span>)
+<a class="ln" id="L84" href="#L84">84</a>    }
+<a class="ln" id="L85" href="#L85">85</a>    _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;damaged save file&quot;</span>)
+<a class="ln" id="L86" href="#L86">86</a>  }
+<a class="ln" id="L87" href="#L87">87</a>}
+<a class="ln" id="L88" href="#L88">88</a><span class="kw">fn</span> <span class="fn">read_gens</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Tok</span>), <span class="var">ids</span>: <span class="ty">List</span>(u64), <span class="var">found</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">GenRecord</span></a>)): <span class="ty">Result</span>(<a href="#L20"><span class="ty">Envelope</span></a>, <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L89" href="#L89">89</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L90" href="#L90">90</a>    <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;generation&quot;</span>), <span class="ty">Cons</span>(<span class="ty">TN</span>(n), <span class="ty">Cons</span>(<span class="ty">TT</span>(source), <span class="ty">Cons</span>(<span class="ty">TT</span>(code), <span class="ty">Cons</span>(<span class="ty">TT</span>(hash), more))))) =&gt; {
+<a class="ln" id="L91" href="#L91">91</a>      <span class="kw">let</span> id := <span class="fn">U64::of_nat</span>(n)
+<a class="ln" id="L92" href="#L92">92</a>      <span class="kw">if</span> <a href="#L23"><span class="fn">has</span></a>(ids, id) { <span class="ty">Err</span>(<span class="str">&quot;duplicate generation&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L93" href="#L93">93</a>        <span class="kw">let</span> g := <span class="ty">GenRecord</span> { saved: id, data: <span class="ty">SavedCode</span> { source: source, code: code, hash: hash } }
+<a class="ln" id="L94" href="#L94">94</a>        <a href="#L88"><span class="fn">read_gens</span></a>(more, <span class="ty">Cons</span>(id, ids), <span class="ty">Cons</span>(g, found))
+<a class="ln" id="L95" href="#L95">95</a>      }
+<a class="ln" id="L96" href="#L96">96</a>    }
+<a class="ln" id="L97" href="#L97">97</a>    _ =&gt; <span class="kw">match</span> <a href="#L69"><span class="fn">read_entries</span></a>(xs, <span class="ty">Nil</span>) {
+<a class="ln" id="L98" href="#L98">98</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L99" href="#L99">99</a>      <span class="ty">Ok</span>(parked) =&gt; <span class="ty">Ok</span>(<span class="ty">Envelope</span> { generations: <span class="fn">List::reverse</span>(found), parked: parked })
+<a class="ln" id="L100" href="#L100">100</a>    }
+<a class="ln" id="L101" href="#L101">101</a>  }
+<a class="ln" id="L102" href="#L102">102</a>}
+<a class="ln" id="L103" href="#L103">103</a>
+<a class="ln" id="L104" href="#L104">104</a><span class="kw">struct</span> <span class="ty">Reads</span> { map: <span class="ty">List</span>(u64 × u64), reused: <span class="ty">List</span>(u64), rebuilt: <span class="ty">List</span>(u64), notes: <span class="ty">List</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L105" href="#L105">105</a><span class="kw">fn</span> <span class="fn">restore_gens</span>(<span class="var">host</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">gs</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">GenRecord</span></a>), <span class="var">acc</span>: &amp;<span class="kw">mut</span> <a href="#L104"><span class="ty">Reads</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L106" href="#L106">106</a>  <span class="kw">match</span> gs {
+<a class="ln" id="L107" href="#L107">107</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L108" href="#L108">108</a>    <span class="ty">Cons</span>(rec, rest) =&gt; {
+<a class="ln" id="L109" href="#L109">109</a>      <span class="kw">match</span> <a href="../../../totes/repr/src/host.taut.html#L242"><span class="fn">load_generation</span></a>(&amp;<span class="kw">mut</span> host, rec.data) {
+<a class="ln" id="L110" href="#L110">110</a>        <span class="ty">Err</span>(_) =&gt; {
+<a class="ln" id="L111" href="#L111">111</a>          <span class="kw">let</span> label := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;generation &quot;</span>, <span class="fn">Text::of_u64</span>(rec.saved), <span class="str">&quot;: bytecode and NIR are unreadable&quot;</span>])
+<a class="ln" id="L112" href="#L112">112</a>          acc.notes := <span class="ty">Cons</span>(label, acc.notes)
+<a class="ln" id="L113" href="#L113">113</a>        }
+<a class="ln" id="L114" href="#L114">114</a>        <span class="ty">Ok</span>(pair) =&gt; {
+<a class="ln" id="L115" href="#L115">115</a>          acc.map := <span class="ty">Cons</span>(#(rec.saved, pair.fst), acc.map)
+<a class="ln" id="L116" href="#L116">116</a>          <span class="kw">match</span> pair.snd { <span class="ty">ReusedIsa</span> =&gt; { acc.reused := <span class="ty">Cons</span>(rec.saved, acc.reused) }, <span class="ty">RebuiltNir</span> =&gt; { acc.rebuilt := <span class="ty">Cons</span>(rec.saved, acc.rebuilt) } }
+<a class="ln" id="L117" href="#L117">117</a>        }
+<a class="ln" id="L118" href="#L118">118</a>      }
+<a class="ln" id="L119" href="#L119">119</a>      <a href="#L105"><span class="fn">restore_gens</span></a>(&amp;<span class="kw">mut</span> host, rest, &amp;<span class="kw">mut</span> acc)
+<a class="ln" id="L120" href="#L120">120</a>    }
+<a class="ln" id="L121" href="#L121">121</a>  }
+<a class="ln" id="L122" href="#L122">122</a>}
+<a class="ln" id="L123" href="#L123">123</a><span class="kw">fn</span> <span class="fn">restored_generation</span>(<span class="var">map</span>: <span class="ty">List</span>(u64 × u64), <span class="var">saved</span>: u64): <span class="ty">Option</span>(u64) {
+<a class="ln" id="L124" href="#L124">124</a>  <span class="kw">match</span> map { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">if</span> p.fst == saved { <span class="ty">Some</span>(p.snd) } <span class="kw">else</span> { <a href="#L123"><span class="fn">restored_generation</span></a>(rest, saved) } }
+<a class="ln" id="L125" href="#L125">125</a>}
+<a class="ln" id="L126" href="#L126">126</a><span class="kw">fn</span> <span class="fn">restore_entries</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">host</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">gs</span>: &amp;<a href="#L104"><span class="ty">Reads</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="#L19"><span class="ty">SavedEntry</span></a>), <span class="var">held</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(<a href="../../../totes/repr/src/parked.taut.html#L9"><span class="ty">Parked</span></a>), <span class="var">restarts</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(<a href="#L13"><span class="ty">Restart</span></a>), <span class="var">notes</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {div, overflow, divzero} {
+<a class="ln" id="L127" href="#L127">127</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(e, rest) =&gt; {
+<a class="ln" id="L128" href="#L128">128</a>    <span class="kw">let</span> restored := <span class="kw">match</span> <a href="#L123"><span class="fn">restored_generation</span></a>(gs.map, e.gen) {
+<a class="ln" id="L129" href="#L129">129</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;missing continuation code&quot;</span>)
+<a class="ln" id="L130" href="#L130">130</a>      <span class="ty">Some</span>(gen) =&gt; <a href="../../../totes/repr/src/host.taut.html#L258"><span class="fn">load_ticket</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, gen, e.fiber)
+<a class="ln" id="L131" href="#L131">131</a>    }
+<a class="ln" id="L132" href="#L132">132</a>    <span class="kw">match</span> restored {
+<a class="ln" id="L133" href="#L133">133</a>      <span class="ty">Ok</span>(t) =&gt; { *held := <span class="ty">Cons</span>(<span class="ty">Parked</span> { system: e.system, namespace: e.ns, due: e.due, primary: e.primary, ticket: t }, held) }
+<a class="ln" id="L134" href="#L134">134</a>      <span class="ty">Err</span>(_) =&gt; {
+<a class="ln" id="L135" href="#L135">135</a>        *restarts := <span class="ty">Cons</span>(<span class="ty">Restart</span> { system: e.system, namespace: e.ns }, restarts)
+<a class="ln" id="L136" href="#L136">136</a>        *notes := <span class="ty">Cons</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;the continuation of &quot;</span>, e.system, <span class="str">&quot; could not be read; the system starts from the top&quot;</span>]), notes)
+<a class="ln" id="L137" href="#L137">137</a>      }
+<a class="ln" id="L138" href="#L138">138</a>    }
+<a class="ln" id="L139" href="#L139">139</a>    <a href="#L126"><span class="fn">restore_entries</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, &amp;gs, rest, &amp;<span class="kw">mut</span> held, &amp;<span class="kw">mut</span> restarts, &amp;<span class="kw">mut</span> notes)
+<a class="ln" id="L140" href="#L140">140</a>  } }
+<a class="ln" id="L141" href="#L141">141</a>}
+<a class="ln" id="L142" href="#L142">142</a>
+<a class="ln" id="L143" href="#L143">143</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">load_parked</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">host</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">text</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L14"><span class="ty">Loaded</span></a>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L144" href="#L144">144</a>  <span class="kw">match</span> <span class="fn">read_tokens</span>(text) {
+<a class="ln" id="L145" href="#L145">145</a>    <span class="ty">Some</span>(<span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;thirsty-world-fibers-1&quot;</span>), xs)) =&gt; <span class="kw">match</span> <a href="#L88"><span class="fn">read_gens</span></a>(xs, <span class="ty">Nil</span>, <span class="ty">Nil</span>) {
+<a class="ln" id="L146" href="#L146">146</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L147" href="#L147">147</a>      <span class="ty">Ok</span>(envelope) =&gt; {
+<a class="ln" id="L148" href="#L148">148</a>        <span class="kw">var</span> gs := <span class="ty">Reads</span> { map: <span class="ty">Nil</span>, reused: <span class="ty">Nil</span>, rebuilt: <span class="ty">Nil</span>, notes: <span class="ty">Nil</span> }
+<a class="ln" id="L149" href="#L149">149</a>        <a href="#L105"><span class="fn">restore_gens</span></a>(&amp;<span class="kw">mut</span> host, envelope.generations, &amp;<span class="kw">mut</span> gs)
+<a class="ln" id="L150" href="#L150">150</a>        <span class="kw">var</span> held: <span class="ty">List</span>(<a href="../../../totes/repr/src/parked.taut.html#L9"><span class="ty">Parked</span></a>) := <span class="ty">Nil</span>
+<a class="ln" id="L151" href="#L151">151</a>        <span class="kw">var</span> restarted: <span class="ty">List</span>(<a href="#L13"><span class="ty">Restart</span></a>) := <span class="ty">Nil</span>
+<a class="ln" id="L152" href="#L152">152</a>        <span class="kw">var</span> notes := gs.notes
+<a class="ln" id="L153" href="#L153">153</a>        <a href="#L126"><span class="fn">restore_entries</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, &amp;gs, envelope.parked, &amp;<span class="kw">mut</span> held, &amp;<span class="kw">mut</span> restarted, &amp;<span class="kw">mut</span> notes)
+<a class="ln" id="L154" href="#L154">154</a>        <span class="ty">Ok</span>(<span class="ty">Loaded</span> { reused: <span class="fn">List::reverse</span>(gs.reused), rebuilt: <span class="fn">List::reverse</span>(gs.rebuilt), parked: <a href="../../../totes/repr/src/parked.taut.html#L126"><span class="fn">restored_set</span></a>(<span class="fn">List::reverse</span>(held)), restart: <span class="fn">List::reverse</span>(restarted), diagnostics: <span class="fn">List::reverse</span>(notes) })
+<a class="ln" id="L155" href="#L155">155</a>      }
+<a class="ln" id="L156" href="#L156">156</a>    }
+<a class="ln" id="L157" href="#L157">157</a>    <span class="ty">Some</span>(<span class="ty">Cons</span>(<span class="ty">TK</span>(_), _)) =&gt; <span class="ty">Err</span>(<span class="str">&quot;unknown save format&quot;</span>)
+<a class="ln" id="L158" href="#L158">158</a>    _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;not a save file&quot;</span>)
+<a class="ln" id="L159" href="#L159">159</a>  }
+<a class="ln" id="L160" href="#L160">160</a>}
+<a class="ln" id="L161" href="#L161">161</a>
+<a class="ln" id="L162" href="#L162">162</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">LoadReport</span> { reused: <span class="ty">List</span>(u64), rebuilt: <span class="ty">List</span>(u64), restart: <span class="ty">List</span>(<a href="#L13"><span class="ty">Restart</span></a>), diagnostics: <span class="ty">List</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L163" href="#L163">163</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">replace_parked</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">host</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">set</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/parked.taut.html#L10"><span class="ty">ParkedSet</span></a>, <span class="var">text</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L162"><span class="ty">LoadReport</span></a>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L164" href="#L164">164</a>  <span class="kw">match</span> <a href="#L143"><span class="fn">load_parked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, text) {
+<a class="ln" id="L165" href="#L165">165</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L166" href="#L166">166</a>    <span class="ty">Ok</span>(done) =&gt; {
+<a class="ln" id="L167" href="#L167">167</a>      <a href="../../../totes/repr/src/parked.taut.html#L128"><span class="fn">release_parked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, &amp;<span class="kw">mut</span> set)
+<a class="ln" id="L168" href="#L168">168</a>      *set := done.parked
+<a class="ln" id="L169" href="#L169">169</a>      <span class="ty">Ok</span>(<span class="ty">LoadReport</span> { reused: done.reused, rebuilt: done.rebuilt, restart: done.restart, diagnostics: done.diagnostics })
+<a class="ln" id="L170" href="#L170">170</a>    }
+<a class="ln" id="L171" href="#L171">171</a>  }
+<a class="ln" id="L172" href="#L172">172</a>}
+<a class="ln" id="L173" href="#L173">173</a>
+<a class="ln" id="L174" href="#L174">174</a><span class="com">// A save from content: the caller is a ticket parked in its save call. It</span>
+<a class="ln" id="L175" href="#L175">175</a><span class="com">// joins the file's wait list, due immediately: the file holds a copy that</span>
+<a class="ln" id="L176" href="#L176">176</a><span class="com">// will wake with Loaded; the caller itself continues as a live run that the</span>
+<a class="ln" id="L177" href="#L177">177</a><span class="com">// save call answered with Saved.</span>
+<a class="ln" id="L178" href="#L178">178</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">save_world_run</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">host</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/host.taut.html#L28"><span class="ty">Host</span></a>, <span class="var">set</span>: &amp;<a href="../../../totes/repr/src/parked.taut.html#L10"><span class="ty">ParkedSet</span></a>, <span class="var">caller</span>: <a href="../../../totes/repr/src/parked.taut.html#L9"><span class="ty">Parked</span></a>): <span class="ty">Result</span>(<span class="ty">Text</span> × <a href="../../../totes/repr/src/host.taut.html#L290"><span class="ty">Run</span></a>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L179" href="#L179">179</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/host.taut.html#L603"><span class="fn">save_answer_handles</span></a>(&amp;<span class="kw">mut</span> h, &amp;host, caller.ticket) {
+<a class="ln" id="L180" href="#L180">180</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L181" href="#L181">181</a>    <span class="ty">Ok</span>(answers) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/host.taut.html#L273"><span class="fn">copy_for_wait</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, caller.ticket) {
+<a class="ln" id="L182" href="#L182">182</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L183" href="#L183">183</a>      <span class="ty">Ok</span>(temp) =&gt; {
+<a class="ln" id="L184" href="#L184">184</a>        <span class="kw">var</span> file_set := <a href="../../../totes/repr/src/parked.taut.html#L126"><span class="fn">restored_set</span></a>(<a href="../../../totes/repr/src/parked.taut.html#L12"><span class="fn">entries</span></a>(&amp;set))
+<a class="ln" id="L185" href="#L185">185</a>        <span class="kw">var</span> me := caller
+<a class="ln" id="L186" href="#L186">186</a>        me.ticket := temp
+<a class="ln" id="L187" href="#L187">187</a>        <span class="kw">let</span> file := <span class="kw">match</span> <a href="../../../totes/repr/src/parked.taut.html#L136"><span class="fn">park_value_in</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, &amp;<span class="kw">mut</span> file_set, me, answers.snd) {
+<a class="ln" id="L188" href="#L188">188</a>          <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L189" href="#L189">189</a>          <span class="ty">Ok</span>(_) =&gt; <a href="#L55"><span class="fn">save_parked</span></a>(&amp;<span class="kw">mut</span> h, &amp;host, &amp;file_set)
+<a class="ln" id="L190" href="#L190">190</a>        }
+<a class="ln" id="L191" href="#L191">191</a>        <span class="kw">let</span> freed := <a href="../../../totes/repr/src/host.taut.html#L134"><span class="fn">release_ticket</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;<span class="kw">mut</span> host, temp)
+<a class="ln" id="L192" href="#L192">192</a>        <span class="kw">match</span> file {
+<a class="ln" id="L193" href="#L193">193</a>          <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L194" href="#L194">194</a>          <span class="ty">Ok</span>(text) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/host.taut.html#L540"><span class="fn">resume_run</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> host, caller.ticket, answers.fst) { <span class="ty">Ok</span>(run) =&gt; <span class="ty">Ok</span>(#(text, run)), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L195" href="#L195">195</a>        }
+<a class="ln" id="L196" href="#L196">196</a>      }
+<a class="ln" id="L197" href="#L197">197</a>    }
+<a class="ln" id="L198" href="#L198">198</a>  }
+<a class="ln" id="L199" href="#L199">199</a>}
+</code></pre>
+</html>

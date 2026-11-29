@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/profile.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/profile.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::list
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::map
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::text { split_text }
+<a class="ln" id="L6" href="#L6">6</a>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// The engine's profile (docs/users-guide/running.md 「profile」, jit.md 「計測」).</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">//</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// Off, it is one `Bool` the engine looks at; nothing is timed or kept. On,</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// the engine says at every boundary what it is doing now — whose code</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// (`owner`: a registered system, trigger or action name, or `engine`) and</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// in which part (`bucket`: `vm`, `host query`, `judge`, `commit`,</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// `schedule`, …) — and the time since the previous boundary goes to the</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// previous pair. The parts therefore never overlap and add up to the tick.</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// Phases are timed apart, as spans that contain everything run in them.</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">//</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// The instruction counts come from the interpreter (`repr::host` `run_ops`);</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// an entry is a function's start (a registration) or the position a perform</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// resumes at, and the instructions from it to the next stop are its.</span>
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// The current time in nanoseconds. `advance` answers 0 (the profile is off</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// there and never asks); `advance_profiled` answers with the monotonic clock.</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub(open)</span> <span class="kw">effect</span> <span class="fn">prof_clock</span>(): i64
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// `a`, `b`, `c`: the parts of the key (owner and bucket; owner and entry;</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// world, namespace and phase).</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Acc</span> { a: <span class="ty">Text</span>, b: <span class="ty">Text</span>, c: <span class="ty">Text</span>, ns: i64, count: i64, rows: i64, ops: i64 }
+<a class="ln" id="L28" href="#L28">28</a>
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Prof</span> {
+<a class="ln" id="L30" href="#L30">30</a>  on: <span class="ty">Bool</span>,
+<a class="ln" id="L31" href="#L31">31</a>  owner: <span class="ty">Text</span>,
+<a class="ln" id="L32" href="#L32">32</a>  bucket: <span class="ty">Text</span>,
+<a class="ln" id="L33" href="#L33">33</a>  since: i64,
+<a class="ln" id="L34" href="#L34">34</a>  <span class="com">// The entry the next VM stop is attributed to.</span>
+<a class="ln" id="L35" href="#L35">35</a>  entry: <span class="ty">Text</span>,
+<a class="ln" id="L36" href="#L36">36</a>  parts: <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>),
+<a class="ln" id="L37" href="#L37">37</a>  entries: <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>),
+<a class="ln" id="L38" href="#L38">38</a>  spans: <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>),
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_new</span>(<span class="var">on</span>: <span class="ty">Bool</span>): <a href="#L29"><span class="ty">Prof</span></a> {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="ty">Prof</span> { on: on, owner: <span class="str">&quot;engine&quot;</span>, bucket: <span class="str">&quot;other&quot;</span>, since: <span class="num">0</span>, entry: <span class="str">&quot;&quot;</span>, parts: <span class="fn">Ordmap::empty</span>(), entries: <span class="fn">Ordmap::empty</span>(), spans: <span class="fn">Ordmap::empty</span>() }
+<a class="ln" id="L43" href="#L43">43</a>}
+<a class="ln" id="L44" href="#L44">44</a>
+<a class="ln" id="L45" href="#L45">45</a><span class="com">// An empty profile that is on and times from `now`.</span>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_from</span>(<span class="var">now</span>: i64): <a href="#L29"><span class="ty">Prof</span></a> {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: <span class="str">&quot;engine&quot;</span>, bucket: <span class="str">&quot;other&quot;</span>, since: now, entry: <span class="str">&quot;&quot;</span>, parts: <span class="fn">Ordmap::empty</span>(), entries: <span class="fn">Ordmap::empty</span>(), spans: <span class="fn">Ordmap::empty</span>() }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">plus</span>(<span class="var">a</span>: i64, <span class="var">b</span>: i64): i64 { <span class="kw">handle</span> { a + b } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; a } }
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">fn</span> <span class="fn">minus</span>(<span class="var">a</span>: i64, <span class="var">b</span>: i64): i64 { <span class="kw">handle</span> { a - b } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="num">0</span> } }
+<a class="ln" id="L52" href="#L52">52</a>
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">fn</span> <span class="fn">key3</span>(<span class="var">a</span>: <span class="ty">Text</span>, <span class="var">b</span>: <span class="ty">Text</span>, <span class="var">c</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} { <span class="fn">Text::join</span>(<span class="str">&quot;\t&quot;</span>, [a, b, c]) }
+<a class="ln" id="L54" href="#L54">54</a>
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">acc_add</span>(<span class="var">m</span>: <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>), <span class="var">a</span>: <span class="ty">Text</span>, <span class="var">b</span>: <span class="ty">Text</span>, <span class="var">c</span>: <span class="ty">Text</span>, <span class="var">ns</span>: i64, <span class="var">count</span>: i64, <span class="var">rows</span>: i64, <span class="var">ops</span>: i64): <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>) ! {div} {
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> key := <a href="#L53"><span class="fn">key3</span></a>(a, b, c)
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">let</span> old := <span class="kw">match</span> <span class="fn">Ordmap::get</span>(m, key, Ordmap::compare_text) { <span class="ty">Some</span>(x) =&gt; x, <span class="ty">None</span> =&gt; <span class="ty">Acc</span> { a: a, b: b, c: c, ns: <span class="num">0</span>, count: <span class="num">0</span>, rows: <span class="num">0</span>, ops: <span class="num">0</span> } }
+<a class="ln" id="L58" href="#L58">58</a>  <span class="fn">Ordmap::insert</span>(m, key, <span class="ty">Acc</span> { a: a, b: b, c: c, ns: <a href="#L50"><span class="fn">plus</span></a>(old.ns, ns), count: <a href="#L50"><span class="fn">plus</span></a>(old.count, count), rows: <a href="#L50"><span class="fn">plus</span></a>(old.rows, rows), ops: <a href="#L50"><span class="fn">plus</span></a>(old.ops, ops) }, Ordmap::compare_text)
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">fn</span> <span class="fn">moved</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">bucket</span>: <span class="ty">Text</span>, <span class="var">now</span>: i64, <span class="var">stays</span>: i64): <a href="#L29"><span class="ty">Prof</span></a> ! {div} {
+<a class="ln" id="L62" href="#L62">62</a>  <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: owner, bucket: bucket, since: now, entry: p.entry,
+<a class="ln" id="L63" href="#L63">63</a>    parts: <a href="#L55"><span class="fn">acc_add</span></a>(p.parts, p.owner, p.bucket, <span class="str">&quot;&quot;</span>, <a href="#L51"><span class="fn">minus</span></a>(now, p.since), stays, <span class="num">0</span>, <span class="num">0</span>), entries: p.entries, spans: p.spans }
+<a class="ln" id="L64" href="#L64">64</a>}
+<a class="ln" id="L65" href="#L65">65</a>
+<a class="ln" id="L66" href="#L66">66</a><span class="com">// From now on the time goes to (`owner`, `bucket`); the time since the</span>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// previous boundary goes to the previous pair, which counts one more stay.</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_switch</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">bucket</span>: <span class="ty">Text</span>): <a href="#L29"><span class="ty">Prof</span></a> ! {prof_clock, div} {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> { <a href="#L61"><span class="fn">moved</span></a>(p, owner, bucket, <span class="kw">perform</span> <span class="fn">prof_clock</span>(), <span class="num">1</span>) }
+<a class="ln" id="L70" href="#L70">70</a>}
+<a class="ln" id="L71" href="#L71">71</a>
+<a class="ln" id="L72" href="#L72">72</a><span class="com">// The same, without counting a stay of the previous pair (going back to a</span>
+<a class="ln" id="L73" href="#L73">73</a><span class="com">// part that was interrupted, such as a judgement after an inherit trigger).</span>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_back</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">bucket</span>: <span class="ty">Text</span>): <a href="#L29"><span class="ty">Prof</span></a> ! {prof_clock, div} {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> { <a href="#L61"><span class="fn">moved</span></a>(p, owner, bucket, <span class="kw">perform</span> <span class="fn">prof_clock</span>(), <span class="num">0</span>) }
+<a class="ln" id="L76" href="#L76">76</a>}
+<a class="ln" id="L77" href="#L77">77</a>
+<a class="ln" id="L78" href="#L78">78</a><span class="com">// The VM runs `owner` from `entry` until its next stop.</span>
+<a class="ln" id="L79" href="#L79">79</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_vm</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">entry</span>: <span class="ty">Text</span>): <a href="#L29"><span class="ty">Prof</span></a> ! {prof_clock, div} {
+<a class="ln" id="L80" href="#L80">80</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> {
+<a class="ln" id="L81" href="#L81">81</a>    <span class="kw">let</span> q := <a href="#L61"><span class="fn">moved</span></a>(p, owner, <span class="str">&quot;vm&quot;</span>, <span class="kw">perform</span> <span class="fn">prof_clock</span>(), <span class="num">1</span>)
+<a class="ln" id="L82" href="#L82">82</a>    <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: q.owner, bucket: q.bucket, since: q.since, entry: entry, parts: q.parts, entries: q.entries, spans: q.spans }
+<a class="ln" id="L83" href="#L83">83</a>  }
+<a class="ln" id="L84" href="#L84">84</a>}
+<a class="ln" id="L85" href="#L85">85</a>
+<a class="ln" id="L86" href="#L86">86</a><span class="com">// The VM stopped after `ops` instructions from the pending entry of `owner`.</span>
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_ops</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">ops</span>: i64): <a href="#L29"><span class="ty">Prof</span></a> ! {div} {
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> {
+<a class="ln" id="L89" href="#L89">89</a>    <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+<a class="ln" id="L90" href="#L90">90</a>      parts: <a href="#L55"><span class="fn">acc_add</span></a>(p.parts, owner, <span class="str">&quot;vm&quot;</span>, <span class="str">&quot;&quot;</span>, <span class="num">0</span>, <span class="num">0</span>, <span class="num">0</span>, ops), entries: <a href="#L55"><span class="fn">acc_add</span></a>(p.entries, owner, p.entry, <span class="str">&quot;&quot;</span>, <span class="num">0</span>, <span class="num">1</span>, <span class="num">0</span>, ops), spans: p.spans }
+<a class="ln" id="L91" href="#L91">91</a>  }
+<a class="ln" id="L92" href="#L92">92</a>}
+<a class="ln" id="L93" href="#L93">93</a>
+<a class="ln" id="L94" href="#L94">94</a><span class="com">// `rows` rows handed over by the current part.</span>
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_rows</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">rows</span>: i64): <a href="#L29"><span class="ty">Prof</span></a> ! {div} {
+<a class="ln" id="L96" href="#L96">96</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> {
+<a class="ln" id="L97" href="#L97">97</a>    <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+<a class="ln" id="L98" href="#L98">98</a>      parts: <a href="#L55"><span class="fn">acc_add</span></a>(p.parts, p.owner, p.bucket, <span class="str">&quot;&quot;</span>, <span class="num">0</span>, <span class="num">0</span>, rows, <span class="num">0</span>), entries: p.entries, spans: p.spans }
+<a class="ln" id="L99" href="#L99">99</a>  }
+<a class="ln" id="L100" href="#L100">100</a>}
+<a class="ln" id="L101" href="#L101">101</a>
+<a class="ln" id="L102" href="#L102">102</a><span class="com">// One run of `owner` started.</span>
+<a class="ln" id="L103" href="#L103">103</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_run</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>): <a href="#L29"><span class="ty">Prof</span></a> ! {div} {
+<a class="ln" id="L104" href="#L104">104</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> {
+<a class="ln" id="L105" href="#L105">105</a>    <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+<a class="ln" id="L106" href="#L106">106</a>      parts: <a href="#L55"><span class="fn">acc_add</span></a>(p.parts, owner, <span class="str">&quot; runs&quot;</span>, <span class="str">&quot;&quot;</span>, <span class="num">0</span>, <span class="num">1</span>, <span class="num">0</span>, <span class="num">0</span>), entries: p.entries, spans: p.spans }
+<a class="ln" id="L107" href="#L107">107</a>  }
+<a class="ln" id="L108" href="#L108">108</a>}
+<a class="ln" id="L109" href="#L109">109</a>
+<a class="ln" id="L110" href="#L110">110</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_now</span>(<span class="var">p</span>: &amp;<a href="#L29"><span class="ty">Prof</span></a>): i64 ! {prof_clock} { <span class="kw">if</span> p.on { <span class="kw">perform</span> <span class="fn">prof_clock</span>() } <span class="kw">else</span> { <span class="num">0</span> } }
+<a class="ln" id="L111" href="#L111">111</a>
+<a class="ln" id="L112" href="#L112">112</a><span class="com">// Phase `phase` of namespace `ns_name` of `world` ran from `start` until now.</span>
+<a class="ln" id="L113" href="#L113">113</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_span</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">world</span>: <span class="ty">Text</span>, <span class="var">ns_name</span>: <span class="ty">Text</span>, <span class="var">phase</span>: <span class="ty">Text</span>, <span class="var">start</span>: i64): <a href="#L29"><span class="ty">Prof</span></a> ! {prof_clock, div} {
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">if</span> <span class="fn">not</span>(p.on) { p } <span class="kw">else</span> {
+<a class="ln" id="L115" href="#L115">115</a>    <span class="kw">let</span> now := <span class="kw">perform</span> <span class="fn">prof_clock</span>()
+<a class="ln" id="L116" href="#L116">116</a>    <span class="ty">Prof</span> { on: <span class="kw">true</span>, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry,
+<a class="ln" id="L117" href="#L117">117</a>      parts: p.parts, entries: p.entries, spans: <a href="#L55"><span class="fn">acc_add</span></a>(p.spans, world, ns_name, phase, <a href="#L51"><span class="fn">minus</span></a>(now, start), <span class="num">1</span>, <span class="num">0</span>, <span class="num">0</span>) }
+<a class="ln" id="L118" href="#L118">118</a>  }
+<a class="ln" id="L119" href="#L119">119</a>}
+<a class="ln" id="L120" href="#L120">120</a>
+<a class="ln" id="L121" href="#L121">121</a><span class="com">// The kind of a host operation, for the bucket of its bridge time:</span>
+<a class="ln" id="L122" href="#L122">122</a><span class="com">// `thirsty::rows_iter` → `query`, `insert@Candidate` → `insert`.</span>
+<a class="ln" id="L123" href="#L123">123</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">op_kind</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L124" href="#L124">124</a>  <span class="kw">handle</span> {
+<a class="ln" id="L125" href="#L125">125</a>    <span class="kw">let</span> leaf := <span class="kw">match</span> <span class="fn">List::last</span>(<span class="fn">split_text</span>(name, <span class="str">&quot;::&quot;</span>)) { <span class="ty">Some</span>(l) =&gt; l, <span class="ty">None</span> =&gt; name }
+<a class="ln" id="L126" href="#L126">126</a>    <span class="kw">let</span> base := <span class="kw">match</span> <span class="fn">split_text</span>(leaf, <span class="str">&quot;@&quot;</span>) { <span class="ty">Cons</span>(h, _) =&gt; h, <span class="ty">Nil</span> =&gt; leaf }
+<a class="ln" id="L127" href="#L127">127</a>    <span class="kw">if</span> base == <span class="str">&quot;rows_iter&quot;</span> || base == <span class="str">&quot;world_rows_iter&quot;</span> { <span class="str">&quot;query&quot;</span> } <span class="kw">else</span> { base }
+<a class="ln" id="L128" href="#L128">128</a>  } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; name }
+<a class="ln" id="L129" href="#L129">129</a>}
+<a class="ln" id="L130" href="#L130">130</a>
+<a class="ln" id="L131" href="#L131">131</a><span class="com">// ---- totals and the report</span>
+<a class="ln" id="L132" href="#L132">132</a>
+<a class="ln" id="L133" href="#L133">133</a><span class="kw">fn</span> <span class="fn">merge_map</span>(<span class="var">into</span>: <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>), <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <a href="#L27"><span class="ty">Acc</span></a>)): <span class="ty">Ordmap</span>(<span class="ty">Text</span>, <a href="#L27"><span class="ty">Acc</span></a>) ! {div} {
+<a class="ln" id="L134" href="#L134">134</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; into, <span class="ty">Cons</span>(kv, rest) =&gt; <a href="#L133"><span class="fn">merge_map</span></a>(<a href="#L55"><span class="fn">acc_add</span></a>(into, kv.snd.a, kv.snd.b, kv.snd.c, kv.snd.ns, kv.snd.count, kv.snd.rows, kv.snd.ops), rest) }
+<a class="ln" id="L135" href="#L135">135</a>}
+<a class="ln" id="L136" href="#L136">136</a>
+<a class="ln" id="L137" href="#L137">137</a><span class="com">// `total` with the counts of `tick` added.</span>
+<a class="ln" id="L138" href="#L138">138</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_merge</span>(<span class="var">total</span>: <a href="#L29"><span class="ty">Prof</span></a>, <span class="var">tick</span>: &amp;<a href="#L29"><span class="ty">Prof</span></a>): <a href="#L29"><span class="ty">Prof</span></a> ! {div} {
+<a class="ln" id="L139" href="#L139">139</a>  <span class="ty">Prof</span> { on: total.on, owner: total.owner, bucket: total.bucket, since: total.since, entry: total.entry,
+<a class="ln" id="L140" href="#L140">140</a>    parts: <a href="#L133"><span class="fn">merge_map</span></a>(total.parts, <span class="fn">Ordmap::entries</span>(tick.parts)), entries: <a href="#L133"><span class="fn">merge_map</span></a>(total.entries, <span class="fn">Ordmap::entries</span>(tick.entries)),
+<a class="ln" id="L141" href="#L141">141</a>    spans: <a href="#L133"><span class="fn">merge_map</span></a>(total.spans, <span class="fn">Ordmap::entries</span>(tick.spans)) }
+<a class="ln" id="L142" href="#L142">142</a>}
+<a class="ln" id="L143" href="#L143">143</a>
+<a class="ln" id="L144" href="#L144">144</a><span class="com">// The same profile with nothing counted, still timing the current part.</span>
+<a class="ln" id="L145" href="#L145">145</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_cleared</span>(<span class="var">p</span>: <a href="#L29"><span class="ty">Prof</span></a>): <a href="#L29"><span class="ty">Prof</span></a> {
+<a class="ln" id="L146" href="#L146">146</a>  <span class="ty">Prof</span> { on: p.on, owner: p.owner, bucket: p.bucket, since: p.since, entry: p.entry, parts: <span class="fn">Ordmap::empty</span>(), entries: <span class="fn">Ordmap::empty</span>(), spans: <span class="fn">Ordmap::empty</span>() }
+<a class="ln" id="L147" href="#L147">147</a>}
+<a class="ln" id="L148" href="#L148">148</a>
+<a class="ln" id="L149" href="#L149">149</a><span class="com">// &quot;12.3&quot; for 12 345 678 ns.</span>
+<a class="ln" id="L150" href="#L150">150</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">ms</span>(<span class="var">ns</span>: i64): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L151" href="#L151">151</a>  <span class="kw">handle</span> {
+<a class="ln" id="L152" href="#L152">152</a>    <span class="kw">let</span> tenths := <span class="fn">div</span>(ns, <span class="num">100000</span>)
+<a class="ln" id="L153" href="#L153">153</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="fn">Text::of_i64</span>(<span class="fn">div</span>(tenths, <span class="num">10</span>)), <span class="str">&quot;.&quot;</span>, <span class="fn">Text::of_i64</span>(<span class="fn">mod</span>(tenths, <span class="num">10</span>))])
+<a class="ln" id="L154" href="#L154">154</a>  } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="str">&quot;?&quot;</span>, <span class="fn">divzero</span>() =&gt; <span class="str">&quot;?&quot;</span> }
+<a class="ln" id="L155" href="#L155">155</a>}
+<a class="ln" id="L156" href="#L156">156</a>
+<a class="ln" id="L157" href="#L157">157</a><span class="kw">fn</span> <span class="fn">pad_left</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">width</span>: u64): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L158" href="#L158">158</a>  <span class="kw">if</span> <span class="fn">Text::len</span>(t) &gt;= width { t } <span class="kw">else</span> { <a href="#L157"><span class="fn">pad_left</span></a>(<span class="fn">concat</span>(<span class="str">&quot; &quot;</span>, t), width) }
+<a class="ln" id="L159" href="#L159">159</a>}
+<a class="ln" id="L160" href="#L160">160</a><span class="kw">fn</span> <span class="fn">pad_right</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">width</span>: u64): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L161" href="#L161">161</a>  <span class="kw">if</span> <span class="fn">Text::len</span>(t) &gt;= width { t } <span class="kw">else</span> { <a href="#L160"><span class="fn">pad_right</span></a>(<span class="fn">concat</span>(t, <span class="str">&quot; &quot;</span>), width) }
+<a class="ln" id="L162" href="#L162">162</a>}
+<a class="ln" id="L163" href="#L163">163</a>
+<a class="ln" id="L164" href="#L164">164</a><span class="kw">fn</span> <span class="fn">values</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <a href="#L27"><span class="ty">Acc</span></a>)): <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>) {
+<a class="ln" id="L165" href="#L165">165</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(kv, rest) =&gt; <span class="ty">Cons</span>(kv.snd, <a href="#L164"><span class="fn">values</span></a>(rest)) }
+<a class="ln" id="L166" href="#L166">166</a>}
+<a class="ln" id="L167" href="#L167">167</a>
+<a class="ln" id="L168" href="#L168">168</a><span class="kw">fn</span> <span class="fn">sum_ns</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">n</span>: i64): i64 { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; n, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L168"><span class="fn">sum_ns</span></a>(rest, <a href="#L50"><span class="fn">plus</span></a>(n, x.ns)) } }
+<a class="ln" id="L169" href="#L169">169</a><span class="kw">fn</span> <span class="fn">sum_ops</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">n</span>: i64): i64 { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; n, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L169"><span class="fn">sum_ops</span></a>(rest, <a href="#L50"><span class="fn">plus</span></a>(n, x.ops)) } }
+<a class="ln" id="L170" href="#L170">170</a><span class="kw">fn</span> <span class="fn">vm_ns</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">n</span>: i64): i64 { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; n, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L170"><span class="fn">vm_ns</span></a>(rest, <span class="kw">if</span> x.b == <span class="str">&quot;vm&quot;</span> { <a href="#L50"><span class="fn">plus</span></a>(n, x.ns) } <span class="kw">else</span> { n }) } }
+<a class="ln" id="L171" href="#L171">171</a><span class="kw">fn</span> <span class="fn">runs_of</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">n</span>: i64): i64 { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; n, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L171"><span class="fn">runs_of</span></a>(rest, <span class="kw">if</span> x.b == <span class="str">&quot; runs&quot;</span> { <a href="#L50"><span class="fn">plus</span></a>(n, x.count) } <span class="kw">else</span> { n }) } }
+<a class="ln" id="L172" href="#L172">172</a>
+<a class="ln" id="L173" href="#L173">173</a><span class="com">// The rows of the first owner of `xs` and the rest (`xs` is in key order, so</span>
+<a class="ln" id="L174" href="#L174">174</a><span class="com">// an owner's rows are together).</span>
+<a class="ln" id="L175" href="#L175">175</a><span class="kw">fn</span> <span class="fn">owner_rows</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">owner</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>) × <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>) {
+<a class="ln" id="L176" href="#L176">176</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L177" href="#L177">177</a>    <span class="ty">Nil</span> =&gt; #(<span class="ty">Nil</span>, <span class="ty">Nil</span>)
+<a class="ln" id="L178" href="#L178">178</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> x.a == owner {
+<a class="ln" id="L179" href="#L179">179</a>      <span class="kw">let</span> more := <a href="#L175"><span class="fn">owner_rows</span></a>(rest, owner)
+<a class="ln" id="L180" href="#L180">180</a>      #(<span class="ty">Cons</span>(x, more.fst), more.snd)
+<a class="ln" id="L181" href="#L181">181</a>    } <span class="kw">else</span> { #(<span class="ty">Nil</span>, xs) }
+<a class="ln" id="L182" href="#L182">182</a>  }
+<a class="ln" id="L183" href="#L183">183</a>}
+<a class="ln" id="L184" href="#L184">184</a>
+<a class="ln" id="L185" href="#L185">185</a><span class="kw">fn</span> <span class="fn">part_lines</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L186" href="#L186">186</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L187" href="#L187">187</a>    <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L188" href="#L188">188</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> x.b == <span class="str">&quot; runs&quot;</span> { <a href="#L185"><span class="fn">part_lines</span></a>(rest) } <span class="kw">else</span> {
+<a class="ln" id="L189" href="#L189">189</a>      <span class="kw">let</span> extra := <span class="kw">if</span> x.b == <span class="str">&quot;vm&quot;</span> { <span class="fn">concat</span>(<span class="str">&quot;  ops &quot;</span>, <span class="fn">Text::of_i64</span>(x.ops)) } <span class="kw">else</span> <span class="kw">if</span> x.rows &gt; <span class="num">0</span> { <span class="fn">concat</span>(<span class="str">&quot;  rows &quot;</span>, <span class="fn">Text::of_i64</span>(x.rows)) } <span class="kw">else</span> { <span class="str">&quot;&quot;</span> }
+<a class="ln" id="L190" href="#L190">190</a>      <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;      &quot;</span>, <a href="#L160"><span class="fn">pad_right</span></a>(x.b, <span class="num">24</span>), <a href="#L157"><span class="fn">pad_left</span></a>(<a href="#L150"><span class="fn">ms</span></a>(x.ns), <span class="num">10</span>), <span class="str">&quot; ms  n &quot;</span>, <span class="fn">Text::of_i64</span>(x.count), extra, <span class="str">&quot;\n&quot;</span>, <a href="#L185"><span class="fn">part_lines</span></a>(rest)])
+<a class="ln" id="L191" href="#L191">191</a>    }
+<a class="ln" id="L192" href="#L192">192</a>  }
+<a class="ln" id="L193" href="#L193">193</a>}
+<a class="ln" id="L194" href="#L194">194</a>
+<a class="ln" id="L195" href="#L195">195</a><span class="kw">fn</span> <span class="fn">owner_blocks</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L196" href="#L196">196</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L197" href="#L197">197</a>    <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L198" href="#L198">198</a>    <span class="ty">Cons</span>(x, _) =&gt; {
+<a class="ln" id="L199" href="#L199">199</a>      <span class="kw">let</span> split := <a href="#L175"><span class="fn">owner_rows</span></a>(xs, x.a)
+<a class="ln" id="L200" href="#L200">200</a>      <span class="kw">let</span> mine := split.fst
+<a class="ln" id="L201" href="#L201">201</a>      <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [
+<a class="ln" id="L202" href="#L202">202</a>        <span class="str">&quot;    &quot;</span>, <a href="#L160"><span class="fn">pad_right</span></a>(x.a, <span class="num">46</span>), <a href="#L157"><span class="fn">pad_left</span></a>(<a href="#L150"><span class="fn">ms</span></a>(<a href="#L168"><span class="fn">sum_ns</span></a>(mine, <span class="num">0</span>)), <span class="num">10</span>), <span class="str">&quot; ms  runs &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L171"><span class="fn">runs_of</span></a>(mine, <span class="num">0</span>)), <span class="str">&quot;  ops &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L169"><span class="fn">sum_ops</span></a>(mine, <span class="num">0</span>)), <span class="str">&quot;\n&quot;</span>,
+<a class="ln" id="L203" href="#L203">203</a>        <a href="#L185"><span class="fn">part_lines</span></a>(mine), <a href="#L195"><span class="fn">owner_blocks</span></a>(split.snd),
+<a class="ln" id="L204" href="#L204">204</a>      ])
+<a class="ln" id="L205" href="#L205">205</a>    }
+<a class="ln" id="L206" href="#L206">206</a>  }
+<a class="ln" id="L207" href="#L207">207</a>}
+<a class="ln" id="L208" href="#L208">208</a>
+<a class="ln" id="L209" href="#L209">209</a><span class="kw">fn</span> <span class="fn">take_n</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">n</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>) {
+<a class="ln" id="L210" href="#L210">210</a>  <span class="kw">match</span> n { <span class="ty">Zero</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Succ</span>(m) =&gt; <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(h, t) =&gt; <span class="ty">Cons</span>(h, <a href="#L209"><span class="fn">take_n</span></a>(t, m)) } }
+<a class="ln" id="L211" href="#L211">211</a>}
+<a class="ln" id="L212" href="#L212">212</a><span class="com">// Inserts into a list sorted by instructions, most first (ties keep key</span>
+<a class="ln" id="L213" href="#L213">213</a><span class="com">// order); keeps `n`.</span>
+<a class="ln" id="L214" href="#L214">214</a><span class="kw">fn</span> <span class="fn">top_insert</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">x</span>: <a href="#L27"><span class="ty">Acc</span></a>, <span class="var">n</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>) {
+<a class="ln" id="L215" href="#L215">215</a>  <span class="kw">match</span> n {
+<a class="ln" id="L216" href="#L216">216</a>    <span class="ty">Zero</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L217" href="#L217">217</a>    <span class="ty">Succ</span>(m) =&gt; <span class="kw">match</span> xs {
+<a class="ln" id="L218" href="#L218">218</a>      <span class="ty">Nil</span> =&gt; [x]
+<a class="ln" id="L219" href="#L219">219</a>      <span class="ty">Cons</span>(h, t) =&gt; <span class="kw">if</span> x.ops &gt; h.ops { <span class="ty">Cons</span>(x, <a href="#L209"><span class="fn">take_n</span></a>(xs, m)) } <span class="kw">else</span> { <span class="ty">Cons</span>(h, <a href="#L214"><span class="fn">top_insert</span></a>(t, x, m)) }
+<a class="ln" id="L220" href="#L220">220</a>    }
+<a class="ln" id="L221" href="#L221">221</a>  }
+<a class="ln" id="L222" href="#L222">222</a>}
+<a class="ln" id="L223" href="#L223">223</a><span class="kw">fn</span> <span class="fn">tops</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">acc</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>), <span class="var">n</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>) {
+<a class="ln" id="L224" href="#L224">224</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; acc, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L223"><span class="fn">tops</span></a>(rest, <a href="#L214"><span class="fn">top_insert</span></a>(acc, x, n), n) }
+<a class="ln" id="L225" href="#L225">225</a>}
+<a class="ln" id="L226" href="#L226">226</a><span class="kw">fn</span> <span class="fn">nat_of</span>(<span class="var">n</span>: i64): <span class="ty">Nat</span> ! {div} { <span class="kw">if</span> n &lt;= <span class="num">0</span> { <span class="ty">Zero</span> } <span class="kw">else</span> { <span class="ty">Succ</span>(<a href="#L226"><span class="fn">nat_of</span></a>(<a href="#L51"><span class="fn">minus</span></a>(n, <span class="num">1</span>))) } }
+<a class="ln" id="L227" href="#L227">227</a>
+<a class="ln" id="L228" href="#L228">228</a><span class="kw">fn</span> <span class="fn">entry_lines</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L229" href="#L229">229</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L230" href="#L230">230</a>    <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L231" href="#L231">231</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;    &quot;</span>, <a href="#L157"><span class="fn">pad_left</span></a>(<span class="fn">Text::of_i64</span>(x.ops), <span class="num">12</span>), <a href="#L157"><span class="fn">pad_left</span></a>(<span class="fn">Text::of_i64</span>(x.count), <span class="num">9</span>), <span class="str">&quot;  &quot;</span>, x.a, <span class="str">&quot;  &quot;</span>, x.b, <span class="str">&quot;\n&quot;</span>, <a href="#L228"><span class="fn">entry_lines</span></a>(rest)])
+<a class="ln" id="L232" href="#L232">232</a>  }
+<a class="ln" id="L233" href="#L233">233</a>}
+<a class="ln" id="L234" href="#L234">234</a>
+<a class="ln" id="L235" href="#L235">235</a><span class="kw">fn</span> <span class="fn">span_lines</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Acc</span></a>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L236" href="#L236">236</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L237" href="#L237">237</a>    <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L238" href="#L238">238</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;    &quot;</span>, <a href="#L160"><span class="fn">pad_right</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot; &quot;</span>, [x.a, x.b, x.c]), <span class="num">70</span>), <a href="#L157"><span class="fn">pad_left</span></a>(<a href="#L150"><span class="fn">ms</span></a>(x.ns), <span class="num">10</span>), <span class="str">&quot; ms\n&quot;</span>, <a href="#L235"><span class="fn">span_lines</span></a>(rest)])
+<a class="ln" id="L239" href="#L239">239</a>  }
+<a class="ln" id="L240" href="#L240">240</a>}
+<a class="ln" id="L241" href="#L241">241</a>
+<a class="ln" id="L242" href="#L242">242</a><span class="com">// The report of `p` under the heading `title`: the phases, then every owner</span>
+<a class="ln" id="L243" href="#L243">243</a><span class="com">// with its parts (`engine` is the engine's own work outside runs), then the</span>
+<a class="ln" id="L244" href="#L244">244</a><span class="com">// `top` entries by instructions. Sorted by key (the entries by their</span>
+<a class="ln" id="L245" href="#L245">245</a><span class="com">// instruction counts), so the order does not depend on the times.</span>
+<a class="ln" id="L246" href="#L246">246</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_report</span>(<span class="var">p</span>: &amp;<a href="#L29"><span class="ty">Prof</span></a>, <span class="var">title</span>: <span class="ty">Text</span>, <span class="var">top</span>: i64): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L247" href="#L247">247</a>  <span class="kw">let</span> parts := <a href="#L164"><span class="fn">values</span></a>(<span class="fn">Ordmap::entries</span>(p.parts))
+<a class="ln" id="L248" href="#L248">248</a>  <span class="kw">let</span> total := <a href="#L168"><span class="fn">sum_ns</span></a>(parts, <span class="num">0</span>)
+<a class="ln" id="L249" href="#L249">249</a>  <span class="kw">let</span> vm := <a href="#L170"><span class="fn">vm_ns</span></a>(parts, <span class="num">0</span>)
+<a class="ln" id="L250" href="#L250">250</a>  <span class="kw">let</span> share := <span class="kw">handle</span> { <span class="fn">Text::of_i64</span>(<span class="fn">div</span>(vm * <span class="num">100</span>, <span class="kw">if</span> total &gt; <span class="num">0</span> { total } <span class="kw">else</span> { <span class="num">1</span> })) } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="str">&quot;?&quot;</span>, <span class="fn">divzero</span>() =&gt; <span class="str">&quot;?&quot;</span> }
+<a class="ln" id="L251" href="#L251">251</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [
+<a class="ln" id="L252" href="#L252">252</a>    <span class="str">&quot;profile &quot;</span>, title, <span class="str">&quot;: &quot;</span>, <a href="#L150"><span class="fn">ms</span></a>(total), <span class="str">&quot; ms, interpreter &quot;</span>, <a href="#L150"><span class="fn">ms</span></a>(vm), <span class="str">&quot; ms (&quot;</span>, share, <span class="str">&quot; %), &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L169"><span class="fn">sum_ops</span></a>(parts, <span class="num">0</span>)), <span class="str">&quot; instructions\n&quot;</span>,
+<a class="ln" id="L253" href="#L253">253</a>    <span class="str">&quot;  phases (inclusive: world namespace phase)\n&quot;</span>,
+<a class="ln" id="L254" href="#L254">254</a>    <a href="#L235"><span class="fn">span_lines</span></a>(<a href="#L164"><span class="fn">values</span></a>(<span class="fn">Ordmap::entries</span>(p.spans))),
+<a class="ln" id="L255" href="#L255">255</a>    <span class="str">&quot;  owners (exclusive)\n&quot;</span>,
+<a class="ln" id="L256" href="#L256">256</a>    <a href="#L195"><span class="fn">owner_blocks</span></a>(parts),
+<a class="ln" id="L257" href="#L257">257</a>    <span class="str">&quot;  entries (instructions, entries, owner, entry)\n&quot;</span>,
+<a class="ln" id="L258" href="#L258">258</a>    <a href="#L228"><span class="fn">entry_lines</span></a>(<a href="#L223"><span class="fn">tops</span></a>(<a href="#L164"><span class="fn">values</span></a>(<span class="fn">Ordmap::entries</span>(p.entries)), <span class="ty">Nil</span>, <a href="#L226"><span class="fn">nat_of</span></a>(top))),
+<a class="ln" id="L259" href="#L259">259</a>  ])
+<a class="ln" id="L260" href="#L260">260</a>}
+</code></pre>
+</html>

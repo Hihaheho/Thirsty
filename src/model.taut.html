@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/model.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/model.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;stores/write.taut&quot;</span> { <span class="ty">Fact</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;stores/rows.taut&quot;</span> { <span class="ty">QueryPlan</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">Point</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::parked { <span class="ty">ParkedSet</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;compiler.taut&quot;</span> { <span class="ty">CompiledAction</span> }
+<a class="ln" id="L8" href="#L8">8</a>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// What the files of the engine share and the engine keeps per generation:</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// the same-world triggers, the material their conditions are judged on, and</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// the operations of the effect sites.</span>
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// ---- same-world triggers (declarations.md 「trigger」) --------------------------</span>
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// A condition over the mutations of an execution, with components as world</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// type numbers.</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Listen</span> {
+<a class="ln" id="L18" href="#L18">18</a>  <span class="ty">OnSpawned</span>, <span class="ty">OnDespawned</span>, <span class="ty">OnAdded</span>(u64), <span class="ty">OnRemoved</span>(u64), <span class="ty">OnUpdated</span>(u64),
+<a class="ln" id="L19" href="#L19">19</a>  <span class="ty">OnAddedTogether</span>(u64, u64), <span class="ty">OnBoth</span>(<a href="#L17"><span class="ty">Listen</span></a>, <a href="#L17"><span class="ty">Listen</span></a>), <span class="ty">OnEither</span>(<a href="#L17"><span class="ty">Listen</span></a>, <a href="#L17"><span class="ty">Listen</span></a>)
+<a class="ln" id="L20" href="#L20">20</a>}
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// How the event value of a trigger is built, with the compiled types it is</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// made of. `entities` is the type of the field `entities` (a List of Entity).</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// - `EventList(event, entities)`: `Spawned`, `Despawned`, `Added(C)`, `Added(A × B)`.</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// - `EventChanged(event, entities, befores, before)`: `Updated(C)` and</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">//   `Removed(C)`; `befores` is the type of the field `before` and `before`</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">//   the `Before(C)` it lists.</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// - `EventAnd(event, left, right)`, `EventOr(event, left type, right type, left, right)`:</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">//   the two types of `Or` are those of its fields, `Option(L)` and `Option(R)`.</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">EventShape</span> {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="ty">EventList</span>(<span class="ty">NTy</span>, <span class="ty">NTy</span>),
+<a class="ln" id="L32" href="#L32">32</a>  <span class="ty">EventChanged</span>(<span class="ty">NTy</span>, <span class="ty">NTy</span>, <span class="ty">NTy</span>, <span class="ty">NTy</span>),
+<a class="ln" id="L33" href="#L33">33</a>  <span class="ty">EventAnd</span>(<span class="ty">NTy</span>, <a href="#L30"><span class="ty">EventShape</span></a>, <a href="#L30"><span class="ty">EventShape</span></a>),
+<a class="ln" id="L34" href="#L34">34</a>  <span class="ty">EventOr</span>(<span class="ty">NTy</span>, <span class="ty">NTy</span>, <span class="ty">NTy</span>, <a href="#L30"><span class="ty">EventShape</span></a>, <a href="#L30"><span class="ty">EventShape</span></a>)
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Listener</span> { name: <span class="ty">Text</span>, id: i64, listen: <a href="#L17"><span class="ty">Listen</span></a>, shape: <a href="#L30"><span class="ty">EventShape</span></a>, independent: <span class="ty">Bool</span> }
+<a class="ln" id="L38" href="#L38">38</a>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// The mutations a listener has seen and not used yet, in execution order.</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Pending</span> { id: i64, facts: <span class="ty">List</span>(<a href="../src/stores/write.taut.html#L58"><span class="ty">Fact</span></a>) }
+<a class="ln" id="L41" href="#L41">41</a>
+<a class="ln" id="L42" href="#L42">42</a><span class="com">// ---- effect sites ---------------------------------------------------------------</span>
+<a class="ln" id="L43" href="#L43">43</a>
+<a class="ln" id="L44" href="#L44">44</a><span class="com">// What an effect site asks, resolved the first time it is reached. Types</span>
+<a class="ln" id="L45" href="#L45">45</a><span class="com">// are world type numbers; `row` is the descriptor number of a query's row.</span>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">SiteOp</span> {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="ty">OpQuery</span>(<span class="ty">Bool</span>, u64, <span class="ty">NTy</span>),
+<a class="ln" id="L48" href="#L48">48</a>  <span class="ty">OpInsert</span>(u64), <span class="ty">OpUpdate</span>(u64), <span class="ty">OpRemove</span>(u64),
+<a class="ln" id="L49" href="#L49">49</a>  <span class="com">// `get(T)`: the descriptor number of the row type `T`.</span>
+<a class="ln" id="L50" href="#L50">50</a>  <span class="ty">OpGet</span>(u64),
+<a class="ln" id="L51" href="#L51">51</a>  <span class="ty">OpSpawn</span>, <span class="ty">OpDespawn</span>,
+<a class="ln" id="L52" href="#L52">52</a>  <span class="com">// (world type number, WorldState?)</span>
+<a class="ln" id="L53" href="#L53">53</a>  <span class="ty">OpStateGet</span>(u64, <span class="ty">Bool</span>), <span class="ty">OpStateSet</span>(u64, <span class="ty">Bool</span>),
+<a class="ln" id="L54" href="#L54">54</a>  <span class="ty">OpPlaceHere</span>, <span class="ty">OpRunContext</span>, <span class="ty">OpNamespaceCount</span>, <span class="ty">OpWait</span>, <span class="ty">OpCommit</span>,
+<a class="ln" id="L55" href="#L55">55</a>  <span class="ty">OpInbox</span>(<span class="ty">NTy</span>),
+<a class="ln" id="L56" href="#L56">56</a>  <span class="com">// `query_in_world(W, T)`: the descriptor number and the type of the row, and</span>
+<a class="ln" id="L57" href="#L57">57</a>  <span class="com">// the compiled name of the world struct `W`.</span>
+<a class="ln" id="L58" href="#L58">58</a>  <span class="ty">OpQueryWorld</span>(u64, <span class="ty">NTy</span>, <span class="ty">Text</span>),
+<a class="ln" id="L59" href="#L59">59</a>  <span class="com">// `sync_world(W)` and `send_to_world(W, T)`, with the compiled name of `W`.</span>
+<a class="ln" id="L60" href="#L60">60</a>  <span class="ty">OpSync</span>(<span class="ty">Text</span>), <span class="ty">OpSend</span>(<span class="ty">Text</span>),
+<a class="ln" id="L61" href="#L61">61</a>  <span class="ty">OpPause</span>, <span class="ty">OpPauseOf</span>, <span class="ty">OpResume</span>, <span class="ty">OpBranch</span>, <span class="ty">OpActive</span>, <span class="ty">OpPrimary</span>,
+<a class="ln" id="L62" href="#L62">62</a>  <span class="com">// `present_frame(T)`: the value is kept for the host (src/render.taut).</span>
+<a class="ln" id="L63" href="#L63">63</a>  <span class="ty">OpPresent</span>,
+<a class="ln" id="L64" href="#L64">64</a>  <span class="com">// An ECS error the content performs itself.</span>
+<a class="ln" id="L65" href="#L65">65</a>  <span class="ty">OpRaise</span>(<span class="ty">Text</span>),
+<a class="ln" id="L66" href="#L66">66</a>  <span class="ty">OpAction</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>),
+<a class="ln" id="L67" href="#L67">67</a>  <span class="com">// `save(path)` and `load(path)` (src/persist.taut).</span>
+<a class="ln" id="L68" href="#L68">68</a>  <span class="ty">OpSave</span>, <span class="ty">OpLoad</span>,
+<a class="ln" id="L69" href="#L69">69</a>  <span class="com">// An operation the engine does not implement yet.</span>
+<a class="ln" id="L70" href="#L70">70</a>  <span class="ty">OpUnsupported</span>(<span class="ty">Text</span>),
+<a class="ln" id="L71" href="#L71">71</a>  <span class="ty">OpUnknown</span>(<span class="ty">Text</span>)
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="com">// Where the words of an `Entity` are, read once per generation.</span>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">EntityAt</span> { ty: <span class="ty">NTy</span>, space: <span class="ty">NTy</span>, words: u64, id: u64, world: u64, slot: u64 }
+<a class="ln" id="L76" href="#L76">76</a>
+<a class="ln" id="L77" href="#L77">77</a><span class="com">// The prepared plan of a query row type, by the descriptor number of the row.</span>
+<a class="ln" id="L78" href="#L78">78</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">RowPlan</span> { row: u64, plan: <a href="../src/stores/rows.taut.html#L21"><span class="ty">QueryPlan</span></a> }
+<a class="ln" id="L79" href="#L79">79</a>
+<a class="ln" id="L80" href="#L80">80</a><span class="com">// ---- worlds and namespaces (worlds.md, namespaces.md) ---------------------------</span>
+<a class="ln" id="L81" href="#L81">81</a>
+<a class="ln" id="L82" href="#L82">82</a><span class="com">// The material of the same-world triggers of one namespace: what they have</span>
+<a class="ln" id="L83" href="#L83">83</a><span class="com">// seen and not used within its tick.</span>
+<a class="ln" id="L84" href="#L84">84</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">NsMaterial</span> { ns: u64, pending: <span class="ty">List</span>(<a href="#L40"><span class="ty">Pending</span></a>) }
+<a class="ln" id="L85" href="#L85">85</a>
+<a class="ln" id="L86" href="#L86">86</a><span class="com">// The committed version of world `world` that a run reads with</span>
+<a class="ln" id="L87" href="#L87">87</a><span class="com">// `query_in_world`: its primary's revision and entity counter, fixed when the</span>
+<a class="ln" id="L88" href="#L88">88</a><span class="com">// run starts (a schedule run) or fires (a `PhaseDone` trigger).</span>
+<a class="ln" id="L89" href="#L89">89</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Version</span> { world: <span class="ty">Text</span>, point: <a href="../src/stores/worlds.taut.html#L196"><span class="ty">Point</span></a> }
+<a class="ln" id="L90" href="#L90">90</a>
+<a class="ln" id="L91" href="#L91">91</a><span class="com">// The versions a parked `PhaseDone` trigger keeps until it ends: those from</span>
+<a class="ln" id="L92" href="#L92">92</a><span class="com">// when it fired. `world` and `ns` are where it is parked.</span>
+<a class="ln" id="L93" href="#L93">93</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">HeldReads</span> { world: <span class="ty">Text</span>, ns: u64, owner: <span class="ty">Text</span>, reads: <span class="ty">List</span>(<a href="#L89"><span class="ty">Version</span></a>) }
+<a class="ln" id="L94" href="#L94">94</a>
+<a class="ln" id="L95" href="#L95">95</a><span class="com">// A value sent to a world: a box of the store the engine owns, of type `ty`.</span>
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Letter</span> { sender: <span class="ty">Text</span>, ty: <span class="ty">NTy</span>, base: u64 }
+<a class="ln" id="L97" href="#L97">97</a>
+<a class="ln" id="L98" href="#L98">98</a><span class="com">// What content of a world asked for during its step, applied at a boundary</span>
+<a class="ln" id="L99" href="#L99">99</a><span class="com">// of that world.</span>
+<a class="ln" id="L100" href="#L100">100</a><span class="com">// - `SyncFrom(source)`: at the end of the requesting world's step.</span>
+<a class="ln" id="L101" href="#L101">101</a><span class="com">// - `SyncAt(source, point, parked)`: requested by a `PhaseDone` trigger of the</span>
+<a class="ln" id="L102" href="#L102">102</a><span class="com">//   source: the source's version that fired it and copies of the source's</span>
+<a class="ln" id="L103" href="#L103">103</a><span class="com">//   parked continuations at the request, taken at the requesting world's</span>
+<a class="ln" id="L104" href="#L104">104</a><span class="com">//   next boundary, before its step.</span>
+<a class="ln" id="L105" href="#L105">105</a><span class="com">// - `BranchFrom(target, source)`, `SetActive(ns, on)`, `MakePrimary(ns)`:</span>
+<a class="ln" id="L106" href="#L106">106</a><span class="com">//   namespaces of the requesting world, at the end of its step.</span>
+<a class="ln" id="L107" href="#L107">107</a><span class="com">// - `Sent(letter)`: keyed by the world it is sent to; `Arrived(letter)` once</span>
+<a class="ln" id="L108" href="#L108">108</a><span class="com">//   that world's step has begun, until its next one begins.</span>
+<a class="ln" id="L109" href="#L109">109</a><span class="com">// - `PauseHere`, `PauseOf(world)`, `ResumeOf(world)`: at the end of the</span>
+<a class="ln" id="L110" href="#L110">110</a><span class="com">//   requesting world's step.</span>
+<a class="ln" id="L111" href="#L111">111</a><span class="com">// - `SaveTo(path, owner)`: `save(path)` by system `owner`; the save is made</span>
+<a class="ln" id="L112" href="#L112">112</a><span class="com">//   when main's step ends. `Written(path, text)`: a save made, for the engine</span>
+<a class="ln" id="L113" href="#L113">113</a><span class="com">//   process to write to `path`. `LoadFrom(path)`: a load for it to read and</span>
+<a class="ln" id="L114" href="#L114">114</a><span class="com">//   apply. Both are carried out between two steps (src/persist.taut `run_io`).</span>
+<a class="ln" id="L115" href="#L115">115</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Request</span> {
+<a class="ln" id="L116" href="#L116">116</a>  <span class="ty">SyncFrom</span>(<span class="ty">Text</span>), <span class="ty">SyncAt</span>(<span class="ty">Text</span>, <a href="../src/stores/worlds.taut.html#L196"><span class="ty">Point</span></a>, <span class="ty">ParkedSet</span>),
+<a class="ln" id="L117" href="#L117">117</a>  <span class="ty">BranchFrom</span>(u64, u64), <span class="ty">SetActive</span>(u64, <span class="ty">Bool</span>), <span class="ty">MakePrimary</span>(u64),
+<a class="ln" id="L118" href="#L118">118</a>  <span class="ty">Sent</span>(<a href="#L96"><span class="ty">Letter</span></a>), <span class="ty">Arrived</span>(<a href="#L96"><span class="ty">Letter</span></a>),
+<a class="ln" id="L119" href="#L119">119</a>  <span class="ty">PauseHere</span>, <span class="ty">PauseOf</span>(<span class="ty">Text</span>), <span class="ty">ResumeOf</span>(<span class="ty">Text</span>),
+<a class="ln" id="L120" href="#L120">120</a>  <span class="ty">SaveTo</span>(<span class="ty">Text</span>, <span class="ty">Text</span>), <span class="ty">Written</span>(<span class="ty">Text</span>, <span class="ty">Text</span>), <span class="ty">LoadFrom</span>(<span class="ty">Text</span>)
+<a class="ln" id="L121" href="#L121">121</a>}
+</code></pre>
+</html>

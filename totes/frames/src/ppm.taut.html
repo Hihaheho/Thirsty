@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/frames/src/ppm.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/frames/src/ppm.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// Binary PPM (P6, maxval 255): the header, then RGB per pixel, top row</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// first. Alpha is dropped (frames are opaque after the clear).</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::base
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::list
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L6" href="#L6">6</a>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">fn</span> <span class="fn">rgb_from</span>(<span class="var">px</span>: &amp;<span class="ty">Vec</span>(u8), <span class="var">i</span>: u64, <span class="var">n</span>: u64, <span class="var">acc</span>: <span class="ty">List</span>(u8)): <span class="ty">List</span>(u8) ! {div, overflow} {
+<a class="ln" id="L8" href="#L8">8</a>  <span class="kw">if</span> i &gt;= n { <span class="fn">List::reverse</span>(acc) } <span class="kw">else</span> {
+<a class="ln" id="L9" href="#L9">9</a>    <span class="kw">let</span> r := <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;px, i) { <span class="ty">Some</span>(b) =&gt; b, <span class="ty">None</span> =&gt; <span class="fn">U8::of_u64</span>(<span class="num">0</span>) }
+<a class="ln" id="L10" href="#L10">10</a>    <span class="kw">let</span> g := <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;px, i + <span class="num">1</span>) { <span class="ty">Some</span>(b) =&gt; b, <span class="ty">None</span> =&gt; <span class="fn">U8::of_u64</span>(<span class="num">0</span>) }
+<a class="ln" id="L11" href="#L11">11</a>    <span class="kw">let</span> b := <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;px, i + <span class="num">2</span>) { <span class="ty">Some</span>(b) =&gt; b, <span class="ty">None</span> =&gt; <span class="fn">U8::of_u64</span>(<span class="num">0</span>) }
+<a class="ln" id="L12" href="#L12">12</a>    <a href="#L7"><span class="fn">rgb_from</span></a>(px, i + <span class="num">4</span>, n, <span class="ty">Cons</span>(b, <span class="ty">Cons</span>(g, <span class="ty">Cons</span>(r, acc))))
+<a class="ln" id="L13" href="#L13">13</a>  }
+<a class="ln" id="L14" href="#L14">14</a>}
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">ppm</span>(<span class="var">width</span>: i64, <span class="var">height</span>: i64, <span class="var">rgba</span>: &amp;<span class="ty">Vec</span>(u8)): <span class="ty">Bytes</span> ! {div, overflow} {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="kw">let</span> header := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;P6\n&quot;</span>, <span class="fn">Text::of_i64</span>(width), <span class="str">&quot; &quot;</span>, <span class="fn">Text::of_i64</span>(height), <span class="str">&quot;\n255\n&quot;</span>])
+<a class="ln" id="L18" href="#L18">18</a>  <span class="fn">Bytes::concat</span>(<span class="fn">Bytes::of_text</span>(header), <span class="fn">Bytes::of_list</span>(<a href="#L7"><span class="fn">rgb_from</span></a>(rgba, <span class="num">0</span>, <span class="fn">Vec::len</span>(&amp;rgba), <span class="ty">Nil</span>)))
+<a class="ln" id="L19" href="#L19">19</a>}
+</code></pre>
+</html>

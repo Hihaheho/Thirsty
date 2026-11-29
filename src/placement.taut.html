@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/placement.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/placement.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NCtor</span>, <span class="ty">NData</span>, <span class="ty">NField</span>, <span class="ty">NTy</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::entity_spec { <span class="ty">ComponentInit</span>, <span class="ty">FieldUpdate</span>, <span class="ty">InitField</span>, <span class="ty">InitScalar</span>, <span class="ty">InitValue</span>, <span class="ty">UpdatePolicy</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span>, mark, rewind }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::pool { <span class="ty">Pool</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> repr::types { <span class="ty">Types</span>, find }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> repr::descriptor { <span class="ty">Descriptor</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> repr::build { <span class="ty">Part</span>, construct }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">Numbering</span>, <span class="ty">StateKeys</span>, <span class="ty">WorldStore</span>, store_primary }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;stores/write.taut&quot;</span> {
+<a class="ln" id="L14" href="#L14">14</a>  <span class="ty">Declared</span>, <span class="ty">Tx</span>, abort_txn, component_count, component_now, despawn_entity, open_txn, publish_placing, put_component, remove_component,
+<a class="ln" id="L15" href="#L15">15</a>  replace_component, spawn_entity,
+<a class="ln" id="L16" href="#L16">16</a>}
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;stored.taut&quot;</span> { data_named, declared_value, kind_fits, same_scalar }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;entities.taut&quot;</span> { <span class="ty">AuthoredEntity</span> }
+<a class="ln" id="L19" href="#L19">19</a>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// Placing the declared entities in the store. A declared component is its named</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// fields; the stored value is built in the run area in the order of its</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// constructor and copied into the store by the transaction.</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">//</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// A new world places every declared entity; a reload applies the edited</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// declarations to the running world by their update policies (`applied` is</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// the definition value last applied, `definition` what it was placed with).</span>
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// A registered component type of a generation: its public ID, its compiled</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// type, the descriptor number in that generation's image and the world's</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// type number.</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">BoundType</span> { id: <span class="ty">Text</span>, type_name: <span class="ty">Text</span>, ty: <span class="ty">NTy</span>, descriptor: u64, world: u64 }
+<a class="ln" id="L32" href="#L32">32</a>
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">BoundComponent</span> { world: u64, applied: <span class="ty">Option</span>(<span class="ty">InitValue</span>), definition: <span class="ty">ComponentInit</span> }
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">EntityBinding</span> { key: <span class="ty">Text</span>, id: u64, components: <span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>), update: <span class="ty">UpdatePolicy</span> }
+<a class="ln" id="L35" href="#L35">35</a>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// `events`: what placing published, newest first, for the triggers of the</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// declared entities; the holder releases it (src/stores/write.taut `release_declared_facts`).</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Placed</span> { bindings: <span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>), events: <a href="../src/stores/write.taut.html#L67"><span class="ty">Declared</span></a> }
+<a class="ln" id="L39" href="#L39">39</a>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">component_type</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="#L31"><span class="ty">BoundType</span></a>) {
+<a class="ln" id="L41" href="#L41">41</a>  <span class="kw">match</span> types { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">if</span> t.id == id { <span class="ty">Some</span>(t) } <span class="kw">else</span> { <a href="#L40"><span class="fn">component_type</span></a>(rest, id) } }
+<a class="ln" id="L42" href="#L42">42</a>}
+<a class="ln" id="L43" href="#L43">43</a>
+<a class="ln" id="L44" href="#L44">44</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">authored_key</span>(<span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>), <span class="var">id</span>: u64): <span class="ty">Option</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">match</span> bindings { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(b, rest) =&gt; <span class="kw">if</span> b.id == id { <span class="ty">Some</span>(b.key) } <span class="kw">else</span> { <a href="#L44"><span class="fn">authored_key</span></a>(rest, id) } }
+<a class="ln" id="L46" href="#L46">46</a>}
+<a class="ln" id="L47" href="#L47">47</a>
+<a class="ln" id="L48" href="#L48">48</a><span class="com">// ---- the stored value of a declaration ----------------------------------------</span>
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">short_name</span>(<span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">let</span> prefix := <span class="fn">concat</span>(owner, <span class="str">&quot;::&quot;</span>)
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">if</span> <span class="fn">Text::starts_with</span>(name, prefix) { <span class="fn">Text::slice_or_empty</span>(name, <span class="fn">Text::len</span>(prefix), <span class="fn">Text::len</span>(name)) } <span class="kw">else</span> { name }
+<a class="ln" id="L53" href="#L53">53</a>}
+<a class="ln" id="L54" href="#L54">54</a>
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">struct</span> <span class="ty">Picked</span> { ctor: <span class="ty">NCtor</span>, tag: <span class="ty">Nat</span> }
+<a class="ln" id="L56" href="#L56">56</a>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">fn</span> <span class="fn">ctor_named</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NCtor</span>), <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">tag</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(<a href="#L55"><span class="ty">Picked</span></a>) ! {div} {
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L59" href="#L59">59</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L60" href="#L60">60</a>    <span class="ty">Cons</span>(c, t) =&gt; <span class="kw">if</span> c.name == name || c.name == <span class="fn">concat</span>(<span class="fn">concat</span>(owner, <span class="str">&quot;::&quot;</span>), name) { <span class="ty">Some</span>(<span class="ty">Picked</span> { ctor: c, tag: tag }) } <span class="kw">else</span> { <a href="#L57"><span class="fn">ctor_named</span></a>(t, owner, name, <span class="ty">Succ</span>(tag)) }
+<a class="ln" id="L61" href="#L61">61</a>  }
+<a class="ln" id="L62" href="#L62">62</a>}
+<a class="ln" id="L63" href="#L63">63</a>
+<a class="ln" id="L64" href="#L64">64</a><span class="com">// The constructor a declaration names: a struct's only one when it names none.</span>
+<a class="ln" id="L65" href="#L65">65</a><span class="kw">fn</span> <span class="fn">picked</span>(<span class="var">d</span>: &amp;<span class="ty">NData</span>, <span class="var">variant</span>: &amp;<span class="ty">Option</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<a href="#L55"><span class="ty">Picked</span></a>) ! {div} {
+<a class="ln" id="L66" href="#L66">66</a>  <span class="kw">match</span> variant {
+<a class="ln" id="L67" href="#L67">67</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> d.ctors {
+<a class="ln" id="L68" href="#L68">68</a>      <span class="ty">Cons</span>(c, <span class="ty">Nil</span>) =&gt; <span class="ty">Some</span>(<span class="ty">Picked</span> { ctor: c, tag: <span class="ty">Zero</span> })
+<a class="ln" id="L69" href="#L69">69</a>      _ =&gt; <a href="#L57"><span class="fn">ctor_named</span></a>(&amp;d.ctors, d.name, <span class="str">&quot;Mk&quot;</span>, <span class="ty">Zero</span>)
+<a class="ln" id="L70" href="#L70">70</a>    }
+<a class="ln" id="L71" href="#L71">71</a>    <span class="ty">Some</span>(name) =&gt; <a href="#L57"><span class="fn">ctor_named</span></a>(&amp;d.ctors, d.name, name, <span class="ty">Zero</span>)
+<a class="ln" id="L72" href="#L72">72</a>  }
+<a class="ln" id="L73" href="#L73">73</a>}
+<a class="ln" id="L74" href="#L74">74</a>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">fn</span> <span class="fn">find_field</span>(<span class="var">fs</span>: &amp;<span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">InitField</span>) {
+<a class="ln" id="L76" href="#L76">76</a>  <span class="kw">match</span> fs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(f, t) =&gt; <span class="kw">if</span> f.name == name { <span class="ty">Some</span>(f) } <span class="kw">else</span> { <a href="#L75"><span class="fn">find_field</span></a>(t, name) } }
+<a class="ln" id="L77" href="#L77">77</a>}
+<a class="ln" id="L78" href="#L78">78</a>
+<a class="ln" id="L79" href="#L79">79</a><span class="com">// A declaration's fields by name, in the constructor's order, each of the</span>
+<a class="ln" id="L80" href="#L80">80</a><span class="com">// kind of its field's type.</span>
+<a class="ln" id="L81" href="#L81">81</a><span class="kw">fn</span> <span class="fn">named_fields</span>(<span class="var">type_name</span>: <span class="ty">Text</span>, <span class="var">shape</span>: &amp;<span class="ty">List</span>(<span class="ty">NField</span>), <span class="var">fs</span>: &amp;<span class="ty">List</span>(<span class="ty">InitField</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">InitScalar</span>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">match</span> shape {
+<a class="ln" id="L83" href="#L83">83</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L84" href="#L84">84</a>    <span class="ty">Cons</span>(s, rest) =&gt; <span class="kw">match</span> s.name {
+<a class="ln" id="L85" href="#L85">85</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;a stored type has a field without a name: &quot;</span>, type_name))
+<a class="ln" id="L86" href="#L86">86</a>      <span class="ty">Some</span>(name) =&gt; <span class="kw">match</span> <a href="#L75"><span class="fn">find_field</span></a>(fs, name) {
+<a class="ln" id="L87" href="#L87">87</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;the value of &quot;</span>, type_name, <span class="str">&quot; lacks field &quot;</span>, name]))
+<a class="ln" id="L88" href="#L88">88</a>        <span class="ty">Some</span>(f) =&gt; <span class="kw">if</span> <a href="../src/stored.taut.html#L27"><span class="fn">kind_fits</span></a>(&amp;s.ty, &amp;f.value) {
+<a class="ln" id="L89" href="#L89">89</a>          <span class="kw">match</span> <a href="#L81"><span class="fn">named_fields</span></a>(type_name, rest, fs) { <span class="ty">Ok</span>(more) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(f.value, more)), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L90" href="#L90">90</a>        } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;field &quot;</span>, name, <span class="str">&quot; of &quot;</span>, type_name, <span class="str">&quot; has a value of another kind&quot;</span>])) }
+<a class="ln" id="L91" href="#L91">91</a>      }
+<a class="ln" id="L92" href="#L92">92</a>    }
+<a class="ln" id="L93" href="#L93">93</a>  }
+<a class="ln" id="L94" href="#L94">94</a>}
+<a class="ln" id="L95" href="#L95">95</a>
+<a class="ln" id="L96" href="#L96">96</a><span class="com">// The declared values of the fields of a constructor as what repr::build</span>
+<a class="ln" id="L97" href="#L97">97</a><span class="com">// takes: each is written in place.</span>
+<a class="ln" id="L98" href="#L98">98</a><span class="kw">fn</span> <span class="fn">parts_of</span>(<span class="var">cs</span>: <span class="ty">List</span>(<span class="ty">InitScalar</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Part</span>), <span class="ty">Text</span>) {
+<a class="ln" id="L99" href="#L99">99</a>  <span class="kw">match</span> cs {
+<a class="ln" id="L100" href="#L100">100</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L101" href="#L101">101</a>    <span class="ty">Cons</span>(c, rest) =&gt; <span class="kw">match</span> <a href="#L98"><span class="fn">parts_of</span></a>(rest) {
+<a class="ln" id="L102" href="#L102">102</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L103" href="#L103">103</a>      <span class="ty">Ok</span>(more) =&gt; <span class="kw">match</span> c {
+<a class="ln" id="L104" href="#L104">104</a>        <span class="ty">InitInt</span>(n) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(<span class="ty">PInt</span>(n), more))
+<a class="ln" id="L105" href="#L105">105</a>        <span class="ty">InitBool</span>(b) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(<span class="ty">PBool</span>(b), more))
+<a class="ln" id="L106" href="#L106">106</a>        <span class="ty">InitFloat</span>(x) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(<span class="ty">PFloat</span>(x), more))
+<a class="ln" id="L107" href="#L107">107</a>        <span class="ty">InitText</span>(t) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(<span class="ty">PText</span>(t), more))
+<a class="ln" id="L108" href="#L108">108</a>        <span class="ty">InitUnstored</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L109" href="#L109">109</a>      }
+<a class="ln" id="L110" href="#L110">110</a>    }
+<a class="ln" id="L111" href="#L111">111</a>  }
+<a class="ln" id="L112" href="#L112">112</a>}
+<a class="ln" id="L113" href="#L113">113</a>
+<a class="ln" id="L114" href="#L114">114</a><span class="com">// The value of `type_name` with the constructor and fields of `v`, built in</span>
+<a class="ln" id="L115" href="#L115">115</a><span class="com">// the run area. `ty` is the compiled type the generation describes.</span>
+<a class="ln" id="L116" href="#L116">116</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">stored_value</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">type_name</span>: <span class="ty">Text</span>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">v</span>: &amp;<span class="ty">InitValue</span>): <span class="ty">Result</span>(<span class="ty">Handle</span>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">match</span> <a href="../src/stored.taut.html#L21"><span class="fn">data_named</span></a>(datas, type_name) {
+<a class="ln" id="L118" href="#L118">118</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown compiled data type: &quot;</span>, type_name))
+<a class="ln" id="L119" href="#L119">119</a>    <span class="ty">Some</span>(d) =&gt; <span class="kw">match</span> <a href="#L65"><span class="fn">picked</span></a>(&amp;d, &amp;v.variant) {
+<a class="ln" id="L120" href="#L120">120</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown constructor of &quot;</span>, type_name))
+<a class="ln" id="L121" href="#L121">121</a>      <span class="ty">Some</span>(p) =&gt; <span class="kw">match</span> <a href="#L81"><span class="fn">named_fields</span></a>(type_name, &amp;p.ctor.fields, &amp;v.fields) {
+<a class="ln" id="L122" href="#L122">122</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L123" href="#L123">123</a>        <span class="ty">Ok</span>(cells) =&gt; <span class="kw">match</span> <span class="fn">find</span>(&amp;ts, ty) {
+<a class="ln" id="L124" href="#L124">124</a>          <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;the generation does not describe &quot;</span>, type_name))
+<a class="ln" id="L125" href="#L125">125</a>          <span class="ty">Some</span>(desc) =&gt; <span class="kw">match</span> <span class="fn">List::nth</span>(&amp;desc.variants, p.tag) {
+<a class="ln" id="L126" href="#L126">126</a>            <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown constructor of &quot;</span>, type_name))
+<a class="ln" id="L127" href="#L127">127</a>            <span class="ty">Some</span>(variant) =&gt; <span class="kw">match</span> <a href="#L98"><span class="fn">parts_of</span></a>(cells) {
+<a class="ln" id="L128" href="#L128">128</a>              <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [type_name, <span class="str">&quot;: &quot;</span>, e]))
+<a class="ln" id="L129" href="#L129">129</a>              <span class="ty">Ok</span>(parts) =&gt; <span class="fn">construct</span>(&amp;<span class="kw">mut</span> h, &amp;ts, ty, variant.name, parts)
+<a class="ln" id="L130" href="#L130">130</a>            }
+<a class="ln" id="L131" href="#L131">131</a>          }
+<a class="ln" id="L132" href="#L132">132</a>        }
+<a class="ln" id="L133" href="#L133">133</a>      }
+<a class="ln" id="L134" href="#L134">134</a>    }
+<a class="ln" id="L135" href="#L135">135</a>  }
+<a class="ln" id="L136" href="#L136">136</a>}
+<a class="ln" id="L137" href="#L137">137</a>
+<a class="ln" id="L138" href="#L138">138</a><span class="com">// ---- validation ---------------------------------------------------------------</span>
+<a class="ln" id="L139" href="#L139">139</a>
+<a class="ln" id="L140" href="#L140">140</a><span class="kw">fn</span> <span class="fn">find_update</span>(<span class="var">updates</span>: <span class="ty">List</span>(<span class="ty">FieldUpdate</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">UpdatePolicy</span>) {
+<a class="ln" id="L141" href="#L141">141</a>  <span class="kw">match</span> updates { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">if</span> head.name == name { <span class="ty">Some</span>(head.update) } <span class="kw">else</span> { <a href="#L140"><span class="fn">find_update</span></a>(tail, name) } }
+<a class="ln" id="L142" href="#L142">142</a>}
+<a class="ln" id="L143" href="#L143">143</a>
+<a class="ln" id="L144" href="#L144">144</a><span class="kw">fn</span> <span class="fn">field_names_unique</span>(<span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">InitField</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L145" href="#L145">145</a>  <span class="kw">match</span> fields {
+<a class="ln" id="L146" href="#L146">146</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L147" href="#L147">147</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">match</span> <a href="#L75"><span class="fn">find_field</span></a>(&amp;tail, head.name) { <span class="ty">Some</span>(_) =&gt; <span class="kw">false</span>, <span class="ty">None</span> =&gt; <a href="#L144"><span class="fn">field_names_unique</span></a>(tail) }
+<a class="ln" id="L148" href="#L148">148</a>  }
+<a class="ln" id="L149" href="#L149">149</a>}
+<a class="ln" id="L150" href="#L150">150</a>
+<a class="ln" id="L151" href="#L151">151</a><span class="kw">fn</span> <span class="fn">valid_field_updates</span>(<span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">updates</span>: <span class="ty">List</span>(<span class="ty">FieldUpdate</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L152" href="#L152">152</a>  <span class="kw">match</span> updates {
+<a class="ln" id="L153" href="#L153">153</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L154" href="#L154">154</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">match</span> #(<a href="#L75"><span class="fn">find_field</span></a>(&amp;fields, head.name), <a href="#L140"><span class="fn">find_update</span></a>(tail, head.name)) {
+<a class="ln" id="L155" href="#L155">155</a>      #(<span class="ty">Some</span>(_), <span class="ty">None</span>) =&gt; <a href="#L151"><span class="fn">valid_field_updates</span></a>(fields, tail)
+<a class="ln" id="L156" href="#L156">156</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L157" href="#L157">157</a>    }
+<a class="ln" id="L158" href="#L158">158</a>  }
+<a class="ln" id="L159" href="#L159">159</a>}
+<a class="ln" id="L160" href="#L160">160</a>
+<a class="ln" id="L161" href="#L161">161</a><span class="kw">fn</span> <span class="fn">bound_type</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">definition</span>: &amp;<span class="ty">ComponentInit</span>): <span class="ty">Result</span>(<a href="#L31"><span class="ty">BoundType</span></a>, <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L162" href="#L162">162</a>  <span class="kw">match</span> <a href="#L40"><span class="fn">component_type</span></a>(types, definition.id) {
+<a class="ln" id="L163" href="#L163">163</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;unknown component &quot;</span>, definition.id]))
+<a class="ln" id="L164" href="#L164">164</a>    <span class="ty">Some</span>(ty) =&gt; <span class="kw">if</span> ty.type_name == definition.type_name { <span class="ty">Ok</span>(ty) } <span class="kw">else</span> {
+<a class="ln" id="L165" href="#L165">165</a>      <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;initializer has the wrong type for &quot;</span>, definition.id]))
+<a class="ln" id="L166" href="#L166">166</a>    }
+<a class="ln" id="L167" href="#L167">167</a>  }
+<a class="ln" id="L168" href="#L168">168</a>}
+<a class="ln" id="L169" href="#L169">169</a>
+<a class="ln" id="L170" href="#L170">170</a><span class="kw">fn</span> <span class="fn">validate_initializers</span>(<span class="var">values</span>: <span class="ty">List</span>(<span class="ty">ComponentInit</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>)): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L171" href="#L171">171</a>  <span class="kw">match</span> values {
+<a class="ln" id="L172" href="#L172">172</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(())
+<a class="ln" id="L173" href="#L173">173</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">if</span> <a href="#L144"><span class="fn">field_names_unique</span></a>(head.value.fields) &amp;&amp; <a href="#L151"><span class="fn">valid_field_updates</span></a>(head.value.fields, head.field_updates) {
+<a class="ln" id="L174" href="#L174">174</a>      <span class="kw">match</span> <a href="#L161"><span class="fn">bound_type</span></a>(types, &amp;head) { <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">Ok</span>(_) =&gt; <a href="#L170"><span class="fn">validate_initializers</span></a>(tail, types) }
+<a class="ln" id="L175" href="#L175">175</a>    } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;invalid field definitions or update policies for &quot;</span>, head.id])) }
+<a class="ln" id="L176" href="#L176">176</a>  }
+<a class="ln" id="L177" href="#L177">177</a>}
+<a class="ln" id="L178" href="#L178">178</a>
+<a class="ln" id="L179" href="#L179">179</a><span class="kw">fn</span> <span class="fn">validate_values</span>(<span class="var">values</span>: <span class="ty">List</span>(<a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>)): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L180" href="#L180">180</a>  <span class="kw">match</span> values {
+<a class="ln" id="L181" href="#L181">181</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(())
+<a class="ln" id="L182" href="#L182">182</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">match</span> <a href="#L170"><span class="fn">validate_initializers</span></a>(head.components, types) { <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">Ok</span>(_) =&gt; <a href="#L179"><span class="fn">validate_values</span></a>(tail, types) }
+<a class="ln" id="L183" href="#L183">183</a>  }
+<a class="ln" id="L184" href="#L184">184</a>}
+<a class="ln" id="L185" href="#L185">185</a>
+<a class="ln" id="L186" href="#L186">186</a><span class="com">// ---- the update policies (persistence.md 「hot reload」) -------------------------</span>
+<a class="ln" id="L187" href="#L187">187</a><span class="com">// What a reload does with a declared entity that is already placed: each</span>
+<a class="ln" id="L188" href="#L188">188</a><span class="com">// component and field follows its policy (`force`, `never`, `keep_dirty`),</span>
+<a class="ln" id="L189" href="#L189">189</a><span class="com">// where dirty means changed since the definition value last applied.</span>
+<a class="ln" id="L190" href="#L190">190</a>
+<a class="ln" id="L191" href="#L191">191</a><span class="kw">fn</span> <span class="fn">same_field</span>(<span class="var">a</span>: <span class="ty">Option</span>(<span class="ty">InitField</span>), <span class="var">b</span>: <span class="ty">Option</span>(<span class="ty">InitField</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L192" href="#L192">192</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L193" href="#L193">193</a>    #(<span class="ty">None</span>, <span class="ty">None</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L194" href="#L194">194</a>    #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <a href="../src/stored.taut.html#L41"><span class="fn">same_scalar</span></a>(&amp;x.value, &amp;y.value)
+<a class="ln" id="L195" href="#L195">195</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L196" href="#L196">196</a>  }
+<a class="ln" id="L197" href="#L197">197</a>}
+<a class="ln" id="L198" href="#L198">198</a><span class="kw">fn</span> <span class="fn">same_variant</span>(<span class="var">a</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">b</span>: <span class="ty">Option</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L199" href="#L199">199</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L200" href="#L200">200</a>    #(<span class="ty">None</span>, <span class="ty">None</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L201" href="#L201">201</a>    #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; x == y
+<a class="ln" id="L202" href="#L202">202</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L203" href="#L203">203</a>  }
+<a class="ln" id="L204" href="#L204">204</a>}
+<a class="ln" id="L205" href="#L205">205</a><span class="kw">fn</span> <span class="fn">fields_equal</span>(<span class="var">a</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">b</span>: &amp;<span class="ty">List</span>(<span class="ty">InitField</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L206" href="#L206">206</a>  <span class="kw">match</span> a {
+<a class="ln" id="L207" href="#L207">207</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L208" href="#L208">208</a>    <span class="ty">Cons</span>(head, tail) =&gt; <a href="#L191"><span class="fn">same_field</span></a>(<span class="ty">Some</span>(head), <a href="#L75"><span class="fn">find_field</span></a>(b, head.name)) &amp;&amp; <a href="#L205"><span class="fn">fields_equal</span></a>(tail, b)
+<a class="ln" id="L209" href="#L209">209</a>  }
+<a class="ln" id="L210" href="#L210">210</a>}
+<a class="ln" id="L211" href="#L211">211</a><span class="kw">fn</span> <span class="fn">same_value</span>(<span class="var">a</span>: &amp;<span class="ty">Option</span>(<span class="ty">InitValue</span>), <span class="var">b</span>: &amp;<span class="ty">Option</span>(<span class="ty">InitValue</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L212" href="#L212">212</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L213" href="#L213">213</a>    #(<span class="ty">None</span>, <span class="ty">None</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L214" href="#L214">214</a>    #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <a href="#L198"><span class="fn">same_variant</span></a>(x.variant, y.variant) &amp;&amp; <span class="fn">List::length</span>(x.fields) == <span class="fn">List::length</span>(y.fields) &amp;&amp; <a href="#L205"><span class="fn">fields_equal</span></a>(x.fields, &amp;y.fields)
+<a class="ln" id="L215" href="#L215">215</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L216" href="#L216">216</a>  }
+<a class="ln" id="L217" href="#L217">217</a>}
+<a class="ln" id="L218" href="#L218">218</a>
+<a class="ln" id="L219" href="#L219">219</a><span class="kw">fn</span> <span class="fn">should_apply</span>(<span class="var">policy</span>: <span class="ty">UpdatePolicy</span>, <span class="var">clean</span>: <span class="ty">Bool</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L220" href="#L220">220</a>  <span class="kw">match</span> policy { <span class="ty">Force</span> =&gt; <span class="kw">true</span>, <span class="ty">NeverUpdate</span> =&gt; <span class="kw">false</span>, <span class="ty">KeepDirty</span> =&gt; clean }
+<a class="ln" id="L221" href="#L221">221</a>}
+<a class="ln" id="L222" href="#L222">222</a><span class="kw">fn</span> <span class="fn">effective</span>(<span class="var">entity</span>: <span class="ty">UpdatePolicy</span>, <span class="var">detail</span>: <span class="ty">UpdatePolicy</span>): <span class="ty">UpdatePolicy</span> {
+<a class="ln" id="L223" href="#L223">223</a>  <span class="kw">match</span> entity { <span class="ty">KeepDirty</span> =&gt; detail, _ =&gt; entity }
+<a class="ln" id="L224" href="#L224">224</a>}
+<a class="ln" id="L225" href="#L225">225</a><span class="kw">fn</span> <span class="fn">field_policy</span>(<span class="var">definition</span>: &amp;<span class="ty">ComponentInit</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">UpdatePolicy</span> {
+<a class="ln" id="L226" href="#L226">226</a>  <span class="kw">match</span> <a href="#L140"><span class="fn">find_update</span></a>(definition.field_updates, name) { <span class="ty">None</span> =&gt; definition.update, <span class="ty">Some</span>(policy) =&gt; policy }
+<a class="ln" id="L227" href="#L227">227</a>}
+<a class="ln" id="L228" href="#L228">228</a>
+<a class="ln" id="L229" href="#L229">229</a><span class="kw">struct</span> <span class="ty">MergedFields</span> { value: <span class="ty">List</span>(<span class="ty">InitField</span>), baseline: <span class="ty">List</span>(<span class="ty">InitField</span>) }
+<a class="ln" id="L230" href="#L230">230</a>
+<a class="ln" id="L231" href="#L231">231</a><span class="kw">fn</span> <span class="fn">prepend_field</span>(<span class="var">field</span>: <span class="ty">Option</span>(<span class="ty">InitField</span>), <span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">InitField</span>)): <span class="ty">List</span>(<span class="ty">InitField</span>) {
+<a class="ln" id="L232" href="#L232">232</a>  <span class="kw">match</span> field { <span class="ty">None</span> =&gt; fields, <span class="ty">Some</span>(value) =&gt; <span class="ty">Cons</span>(value, fields) }
+<a class="ln" id="L233" href="#L233">233</a>}
+<a class="ln" id="L234" href="#L234">234</a>
+<a class="ln" id="L235" href="#L235">235</a><span class="com">// Keep runtime-only fields. A definition that loses a field stops managing it,</span>
+<a class="ln" id="L236" href="#L236">236</a><span class="com">// even if its previous policy preserves the value in this application.</span>
+<a class="ln" id="L237" href="#L237">237</a><span class="kw">fn</span> <span class="fn">remaining_fields</span>(
+<a class="ln" id="L238" href="#L238">238</a>  <span class="var">current</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">previous</span>: &amp;<span class="ty">InitValue</span>, <span class="var">old</span>: &amp;<span class="ty">ComponentInit</span>, <span class="var">desired</span>: &amp;<span class="ty">ComponentInit</span>, <span class="var">entity</span>: <span class="ty">UpdatePolicy</span>
+<a class="ln" id="L239" href="#L239">239</a>): <span class="ty">List</span>(<span class="ty">InitField</span>) {
+<a class="ln" id="L240" href="#L240">240</a>  <span class="kw">match</span> current {
+<a class="ln" id="L241" href="#L241">241</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L242" href="#L242">242</a>    <span class="ty">Cons</span>(head, tail) =&gt; {
+<a class="ln" id="L243" href="#L243">243</a>      <span class="kw">let</span> rest := <a href="#L237"><span class="fn">remaining_fields</span></a>(tail, previous, old, desired, entity)
+<a class="ln" id="L244" href="#L244">244</a>      <span class="kw">match</span> <a href="#L75"><span class="fn">find_field</span></a>(&amp;desired.value.fields, head.name) {
+<a class="ln" id="L245" href="#L245">245</a>        <span class="ty">Some</span>(_) =&gt; rest
+<a class="ln" id="L246" href="#L246">246</a>        <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L75"><span class="fn">find_field</span></a>(&amp;old.value.fields, head.name) {
+<a class="ln" id="L247" href="#L247">247</a>          <span class="ty">None</span> =&gt; <span class="ty">Cons</span>(head, rest)
+<a class="ln" id="L248" href="#L248">248</a>          <span class="ty">Some</span>(_) =&gt; {
+<a class="ln" id="L249" href="#L249">249</a>            <span class="kw">let</span> policy := <a href="#L222"><span class="fn">effective</span></a>(entity, <a href="#L225"><span class="fn">field_policy</span></a>(old, head.name))
+<a class="ln" id="L250" href="#L250">250</a>            <span class="kw">if</span> <a href="#L219"><span class="fn">should_apply</span></a>(policy, <a href="#L191"><span class="fn">same_field</span></a>(<span class="ty">Some</span>(head), <a href="#L75"><span class="fn">find_field</span></a>(&amp;previous.fields, head.name))) { rest } <span class="kw">else</span> { <span class="ty">Cons</span>(head, rest) }
+<a class="ln" id="L251" href="#L251">251</a>          }
+<a class="ln" id="L252" href="#L252">252</a>        }
+<a class="ln" id="L253" href="#L253">253</a>      }
+<a class="ln" id="L254" href="#L254">254</a>    }
+<a class="ln" id="L255" href="#L255">255</a>  }
+<a class="ln" id="L256" href="#L256">256</a>}
+<a class="ln" id="L257" href="#L257">257</a>
+<a class="ln" id="L258" href="#L258">258</a><span class="kw">fn</span> <span class="fn">merge_fields</span>(
+<a class="ln" id="L259" href="#L259">259</a>  <span class="var">authored</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">current</span>: &amp;<span class="ty">InitValue</span>, <span class="var">previous</span>: &amp;<span class="ty">InitValue</span>, <span class="var">old</span>: &amp;<span class="ty">ComponentInit</span>, <span class="var">desired</span>: &amp;<span class="ty">ComponentInit</span>, <span class="var">entity</span>: <span class="ty">UpdatePolicy</span>
+<a class="ln" id="L260" href="#L260">260</a>): <a href="#L229"><span class="ty">MergedFields</span></a> {
+<a class="ln" id="L261" href="#L261">261</a>  <span class="kw">match</span> authored {
+<a class="ln" id="L262" href="#L262">262</a>    <span class="ty">Nil</span> =&gt; <span class="ty">MergedFields</span> { value: <a href="#L237"><span class="fn">remaining_fields</span></a>(current.fields, previous, old, desired, entity), baseline: <span class="ty">Nil</span> }
+<a class="ln" id="L263" href="#L263">263</a>    <span class="ty">Cons</span>(head, tail) =&gt; {
+<a class="ln" id="L264" href="#L264">264</a>      <span class="kw">let</span> rest := <a href="#L258"><span class="fn">merge_fields</span></a>(tail, current, previous, old, desired, entity)
+<a class="ln" id="L265" href="#L265">265</a>      <span class="kw">let</span> was := <a href="#L75"><span class="fn">find_field</span></a>(&amp;previous.fields, head.name)
+<a class="ln" id="L266" href="#L266">266</a>      <span class="kw">let</span> now := <a href="#L75"><span class="fn">find_field</span></a>(&amp;current.fields, head.name)
+<a class="ln" id="L267" href="#L267">267</a>      <span class="kw">let</span> policy := <a href="#L222"><span class="fn">effective</span></a>(entity, <a href="#L225"><span class="fn">field_policy</span></a>(desired, head.name))
+<a class="ln" id="L268" href="#L268">268</a>      <span class="kw">if</span> <a href="#L219"><span class="fn">should_apply</span></a>(policy, <a href="#L191"><span class="fn">same_field</span></a>(was, now)) {
+<a class="ln" id="L269" href="#L269">269</a>        <span class="ty">MergedFields</span> { value: <span class="ty">Cons</span>(head, rest.value), baseline: <span class="ty">Cons</span>(head, rest.baseline) }
+<a class="ln" id="L270" href="#L270">270</a>      } <span class="kw">else</span> {
+<a class="ln" id="L271" href="#L271">271</a>        <span class="ty">MergedFields</span> { value: <a href="#L231"><span class="fn">prepend_field</span></a>(now, rest.value), baseline: <a href="#L231"><span class="fn">prepend_field</span></a>(was, rest.baseline) }
+<a class="ln" id="L272" href="#L272">272</a>      }
+<a class="ln" id="L273" href="#L273">273</a>    }
+<a class="ln" id="L274" href="#L274">274</a>  }
+<a class="ln" id="L275" href="#L275">275</a>}
+<a class="ln" id="L276" href="#L276">276</a>
+<a class="ln" id="L277" href="#L277">277</a><span class="kw">struct</span> <span class="ty">ComponentChange</span> { value: <span class="ty">Option</span>(<span class="ty">InitValue</span>), baseline: <span class="ty">Option</span>(<span class="ty">InitValue</span>) }
+<a class="ln" id="L278" href="#L278">278</a>
+<a class="ln" id="L279" href="#L279">279</a><span class="kw">fn</span> <span class="fn">full_change</span>(<span class="var">policy</span>: <span class="ty">UpdatePolicy</span>, <span class="var">now</span>: <span class="ty">Option</span>(<span class="ty">InitValue</span>), <span class="var">before</span>: <span class="ty">Option</span>(<span class="ty">InitValue</span>), <span class="var">desired</span>: <span class="ty">InitValue</span>): <a href="#L277"><span class="ty">ComponentChange</span></a> {
+<a class="ln" id="L280" href="#L280">280</a>  <span class="kw">if</span> <a href="#L219"><span class="fn">should_apply</span></a>(policy, <a href="#L211"><span class="fn">same_value</span></a>(&amp;now, &amp;before)) {
+<a class="ln" id="L281" href="#L281">281</a>    <span class="ty">ComponentChange</span> { value: <span class="ty">Some</span>(desired), baseline: <span class="ty">Some</span>(desired) }
+<a class="ln" id="L282" href="#L282">282</a>  } <span class="kw">else</span> { <span class="ty">ComponentChange</span> { value: now, baseline: before } }
+<a class="ln" id="L283" href="#L283">283</a>}
+<a class="ln" id="L284" href="#L284">284</a>
+<a class="ln" id="L285" href="#L285">285</a><span class="kw">fn</span> <span class="fn">component_change</span>(<span class="var">entity</span>: <span class="ty">UpdatePolicy</span>, <span class="var">current</span>: <span class="ty">Option</span>(<span class="ty">InitValue</span>), <span class="var">old</span>: <span class="ty">Option</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>), <span class="var">desired</span>: &amp;<span class="ty">ComponentInit</span>): <a href="#L277"><span class="ty">ComponentChange</span></a> {
+<a class="ln" id="L286" href="#L286">286</a>  <span class="kw">let</span> policy := <a href="#L222"><span class="fn">effective</span></a>(entity, desired.update)
+<a class="ln" id="L287" href="#L287">287</a>  <span class="kw">match</span> old {
+<a class="ln" id="L288" href="#L288">288</a>    <span class="ty">None</span> =&gt; <a href="#L279"><span class="fn">full_change</span></a>(policy, current, <span class="ty">None</span>, desired.value)
+<a class="ln" id="L289" href="#L289">289</a>    <span class="ty">Some</span>(known) =&gt; <span class="kw">match</span> #(current, known.applied) {
+<a class="ln" id="L290" href="#L290">290</a>      #(<span class="ty">Some</span>(value), <span class="ty">Some</span>(previous)) =&gt; {
+<a class="ln" id="L291" href="#L291">291</a>        <span class="kw">if</span> <a href="#L198"><span class="fn">same_variant</span></a>(value.variant, previous.variant) &amp;&amp; <a href="#L198"><span class="fn">same_variant</span></a>(value.variant, desired.value.variant) {
+<a class="ln" id="L292" href="#L292">292</a>          <span class="kw">let</span> fields := <a href="#L258"><span class="fn">merge_fields</span></a>(desired.value.fields, &amp;value, &amp;previous, &amp;known.definition, desired, entity)
+<a class="ln" id="L293" href="#L293">293</a>          <span class="ty">ComponentChange</span> {
+<a class="ln" id="L294" href="#L294">294</a>            value: <span class="ty">Some</span>(<span class="ty">InitValue</span> { variant: value.variant, fields: fields.value }),
+<a class="ln" id="L295" href="#L295">295</a>            baseline: <span class="ty">Some</span>(<span class="ty">InitValue</span> { variant: value.variant, fields: fields.baseline }),
+<a class="ln" id="L296" href="#L296">296</a>          }
+<a class="ln" id="L297" href="#L297">297</a>        } <span class="kw">else</span> { <a href="#L279"><span class="fn">full_change</span></a>(policy, current, known.applied, desired.value) }
+<a class="ln" id="L298" href="#L298">298</a>      }
+<a class="ln" id="L299" href="#L299">299</a>      _ =&gt; <a href="#L279"><span class="fn">full_change</span></a>(policy, current, known.applied, desired.value)
+<a class="ln" id="L300" href="#L300">300</a>    }
+<a class="ln" id="L301" href="#L301">301</a>  }
+<a class="ln" id="L302" href="#L302">302</a>}
+<a class="ln" id="L303" href="#L303">303</a>
+<a class="ln" id="L304" href="#L304">304</a><span class="kw">fn</span> <span class="fn">bound_component</span>(<span class="var">bound</span>: &amp;<span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>), <span class="var">world</span>: u64): <span class="ty">Option</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>) {
+<a class="ln" id="L305" href="#L305">305</a>  <span class="kw">match</span> bound { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">if</span> head.world == world { <span class="ty">Some</span>(head) } <span class="kw">else</span> { <a href="#L304"><span class="fn">bound_component</span></a>(tail, world) } }
+<a class="ln" id="L306" href="#L306">306</a>}
+<a class="ln" id="L307" href="#L307">307</a><span class="kw">fn</span> <span class="fn">has_definition</span>(<span class="var">components</span>: &amp;<span class="ty">List</span>(<span class="ty">ComponentInit</span>), <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L308" href="#L308">308</a>  <span class="kw">match</span> components { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(head, tail) =&gt; head.id == id || <a href="#L307"><span class="fn">has_definition</span></a>(tail, id) }
+<a class="ln" id="L309" href="#L309">309</a>}
+<a class="ln" id="L310" href="#L310">310</a><span class="kw">fn</span> <span class="fn">baseline_size</span>(<span class="var">bound</span>: &amp;<span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>)): <span class="ty">Nat</span> {
+<a class="ln" id="L311" href="#L311">311</a>  <span class="kw">match</span> bound {
+<a class="ln" id="L312" href="#L312">312</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Zero</span>
+<a class="ln" id="L313" href="#L313">313</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">match</span> head.applied { <span class="ty">None</span> =&gt; <a href="#L310"><span class="fn">baseline_size</span></a>(tail), <span class="ty">Some</span>(_) =&gt; <span class="ty">Succ</span>(<a href="#L310"><span class="fn">baseline_size</span></a>(tail)) }
+<a class="ln" id="L314" href="#L314">314</a>  }
+<a class="ln" id="L315" href="#L315">315</a>}
+<a class="ln" id="L316" href="#L316">316</a><span class="kw">fn</span> <span class="fn">binding_named</span>(<span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>), <span class="var">key</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>) {
+<a class="ln" id="L317" href="#L317">317</a>  <span class="kw">match</span> bindings { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">if</span> head.key == key { <span class="ty">Some</span>(head) } <span class="kw">else</span> { <a href="#L316"><span class="fn">binding_named</span></a>(tail, key) } }
+<a class="ln" id="L318" href="#L318">318</a>}
+<a class="ln" id="L319" href="#L319">319</a><span class="kw">fn</span> <span class="fn">has_entity</span>(<span class="var">entities</span>: &amp;<span class="ty">List</span>(<a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>), <span class="var">key</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L320" href="#L320">320</a>  <span class="kw">match</span> entities { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(head, tail) =&gt; head.id == key || <a href="#L319"><span class="fn">has_entity</span></a>(tail, key) }
+<a class="ln" id="L321" href="#L321">321</a>}
+<a class="ln" id="L322" href="#L322">322</a>
+<a class="ln" id="L323" href="#L323">323</a><span class="com">// ---- placing --------------------------------------------------------------------</span>
+<a class="ln" id="L324" href="#L324">324</a>
+<a class="ln" id="L325" href="#L325">325</a><span class="kw">effect</span> <span class="fn">placing_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L326" href="#L326">326</a>
+<a class="ln" id="L327" href="#L327">327</a><span class="kw">fn</span> <span class="fn">sure</span>&lt;<span class="ty">A</span>&gt;(<span class="var">r</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {placing_failed} {
+<a class="ln" id="L328" href="#L328">328</a>  <span class="kw">match</span> r { <span class="ty">Ok</span>(x) =&gt; x, <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">placing_failed</span>(m) }
+<a class="ln" id="L329" href="#L329">329</a>}
+<a class="ln" id="L330" href="#L330">330</a><span class="kw">fn</span> <span class="fn">staged</span>(<span class="var">r</span>: <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>)): <span class="ty">Unit</span> ! {placing_failed, div} {
+<a class="ln" id="L331" href="#L331">331</a>  <span class="kw">match</span> r { <span class="ty">Ok</span>(_) =&gt; {}, <span class="ty">Err</span>(e) =&gt; <span class="kw">perform</span> <span class="fn">placing_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;world rejected a staged entity change: &quot;</span>, e)) }
+<a class="ln" id="L332" href="#L332">332</a>}
+<a class="ln" id="L333" href="#L333">333</a>
+<a class="ln" id="L334" href="#L334">334</a><span class="com">// The components of entity `id` as the transaction sees it; nothing when it</span>
+<a class="ln" id="L335" href="#L335">335</a><span class="com">// does not exist.</span>
+<a class="ln" id="L336" href="#L336">336</a><span class="kw">fn</span> <span class="fn">record</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>, <span class="var">id</span>: u64): <span class="ty">Option</span>(u64) ! {placing_failed, div, overflow} {
+<a class="ln" id="L337" href="#L337">337</a>  <a href="#L327"><span class="fn">sure</span></a>(<a href="../src/stores/write.taut.html#L217"><span class="fn">component_count</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, id))
+<a class="ln" id="L338" href="#L338">338</a>}
+<a class="ln" id="L339" href="#L339">339</a>
+<a class="ln" id="L340" href="#L340">340</a><span class="com">// The value of component `world` of entity `id` as a declaration writes it.</span>
+<a class="ln" id="L341" href="#L341">341</a><span class="kw">fn</span> <span class="fn">current_value</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>, <span class="var">id</span>: u64, <span class="var">world</span>: u64): <span class="ty">Option</span>(<span class="ty">InitValue</span>) ! {placing_failed, div, overflow} {
+<a class="ln" id="L342" href="#L342">342</a>  <span class="kw">let</span> read := (<span class="var">hh</span>: &amp;<span class="ty">Heap</span>, <span class="var">tt</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>) =&gt; <span class="kw">match</span> <a href="../src/stored.taut.html#L78"><span class="fn">declared_value</span></a>(&amp;hh, &amp;tt, x) {
+<a class="ln" id="L343" href="#L343">343</a>    <span class="ty">Ok</span>(v) =&gt; <span class="ty">Ok</span>(v)
+<a class="ln" id="L344" href="#L344">344</a>    <span class="ty">Err</span>(_) =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored component could not be read&quot;</span>)
+<a class="ln" id="L345" href="#L345">345</a>  }
+<a class="ln" id="L346" href="#L346">346</a>  <a href="#L327"><span class="fn">sure</span></a>(<a href="../src/stores/write.taut.html#L227"><span class="fn">component_now</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, id, world, read))
+<a class="ln" id="L347" href="#L347">347</a>}
+<a class="ln" id="L348" href="#L348">348</a>
+<a class="ln" id="L349" href="#L349">349</a><span class="com">// Brings component `ty` of entity `id` from `current` to `desired`.</span>
+<a class="ln" id="L350" href="#L350">350</a><span class="kw">fn</span> <span class="fn">write_value</span>(
+<a class="ln" id="L351" href="#L351">351</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L352" href="#L352">352</a>  <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">id</span>: u64, <span class="var">ty</span>: <a href="#L31"><span class="ty">BoundType</span></a>, <span class="var">current</span>: <span class="ty">Option</span>(<span class="ty">InitValue</span>), <span class="var">desired</span>: <span class="ty">Option</span>(<span class="ty">InitValue</span>)
+<a class="ln" id="L353" href="#L353">353</a>): <span class="ty">Unit</span> ! {placing_failed, div, overflow, divzero} {
+<a class="ln" id="L354" href="#L354">354</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L211"><span class="fn">same_value</span></a>(&amp;current, &amp;desired)) {
+<a class="ln" id="L355" href="#L355">355</a>    <span class="kw">match</span> #(current, desired) {
+<a class="ln" id="L356" href="#L356">356</a>      #(<span class="ty">None</span>, <span class="ty">Some</span>(value)) =&gt; {
+<a class="ln" id="L357" href="#L357">357</a>        <span class="kw">let</span> x := <a href="#L327"><span class="fn">sure</span></a>(<a href="#L116"><span class="fn">stored_value</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, datas, ty.type_name, ty.ty, &amp;value))
+<a class="ln" id="L358" href="#L358">358</a>        <a href="#L330"><span class="fn">staged</span></a>(<a href="../src/stores/write.taut.html#L171"><span class="fn">put_component</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, id, ty.world, x))
+<a class="ln" id="L359" href="#L359">359</a>      }
+<a class="ln" id="L360" href="#L360">360</a>      #(<span class="ty">Some</span>(_), <span class="ty">Some</span>(value)) =&gt; {
+<a class="ln" id="L361" href="#L361">361</a>        <span class="kw">let</span> x := <a href="#L327"><span class="fn">sure</span></a>(<a href="#L116"><span class="fn">stored_value</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, datas, ty.type_name, ty.ty, &amp;value))
+<a class="ln" id="L362" href="#L362">362</a>        <a href="#L330"><span class="fn">staged</span></a>(<span class="fn">replace_component</span>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, id, ty.world, x))
+<a class="ln" id="L363" href="#L363">363</a>      }
+<a class="ln" id="L364" href="#L364">364</a>      #(<span class="ty">Some</span>(_), <span class="ty">None</span>) =&gt; <a href="#L330"><span class="fn">staged</span></a>(<a href="../src/stores/write.taut.html#L179"><span class="fn">remove_component</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, id, ty.world))
+<a class="ln" id="L365" href="#L365">365</a>      #(<span class="ty">None</span>, <span class="ty">None</span>) =&gt; {}
+<a class="ln" id="L366" href="#L366">366</a>    }
+<a class="ln" id="L367" href="#L367">367</a>  }
+<a class="ln" id="L368" href="#L368">368</a>}
+<a class="ln" id="L369" href="#L369">369</a>
+<a class="ln" id="L370" href="#L370">370</a><span class="com">// A component the entity's definition no longer has goes by the policy it</span>
+<a class="ln" id="L371" href="#L371">371</a><span class="com">// was placed with.</span>
+<a class="ln" id="L372" href="#L372">372</a><span class="kw">fn</span> <span class="fn">remove_undefined</span>(
+<a class="ln" id="L373" href="#L373">373</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L374" href="#L374">374</a>  <span class="var">id</span>: u64, <span class="var">entity</span>: <span class="ty">UpdatePolicy</span>, <span class="var">bound</span>: <span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>), <span class="var">authored</span>: &amp;<span class="ty">List</span>(<span class="ty">ComponentInit</span>)
+<a class="ln" id="L375" href="#L375">375</a>): <span class="ty">Unit</span> ! {placing_failed, div, overflow} {
+<a class="ln" id="L376" href="#L376">376</a>  <span class="kw">match</span> bound {
+<a class="ln" id="L377" href="#L377">377</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L378" href="#L378">378</a>    <span class="ty">Cons</span>(head, tail) =&gt; {
+<a class="ln" id="L379" href="#L379">379</a>      <span class="kw">if</span> <span class="fn">not</span>(<a href="#L307"><span class="fn">has_definition</span></a>(authored, head.definition.id)) {
+<a class="ln" id="L380" href="#L380">380</a>        <span class="kw">let</span> value := <a href="#L341"><span class="fn">current_value</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, id, head.world)
+<a class="ln" id="L381" href="#L381">381</a>        <span class="kw">let</span> policy := <a href="#L222"><span class="fn">effective</span></a>(entity, head.definition.update)
+<a class="ln" id="L382" href="#L382">382</a>        <span class="kw">if</span> <a href="#L219"><span class="fn">should_apply</span></a>(policy, <a href="#L211"><span class="fn">same_value</span></a>(&amp;value, &amp;head.applied)) {
+<a class="ln" id="L383" href="#L383">383</a>          <span class="kw">match</span> value {
+<a class="ln" id="L384" href="#L384">384</a>            <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L385" href="#L385">385</a>            <span class="ty">Some</span>(_) =&gt; <a href="#L330"><span class="fn">staged</span></a>(<a href="../src/stores/write.taut.html#L179"><span class="fn">remove_component</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, id, head.world))
+<a class="ln" id="L386" href="#L386">386</a>          }
+<a class="ln" id="L387" href="#L387">387</a>        }
+<a class="ln" id="L388" href="#L388">388</a>      }
+<a class="ln" id="L389" href="#L389">389</a>      <a href="#L372"><span class="fn">remove_undefined</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, id, entity, tail, authored)
+<a class="ln" id="L390" href="#L390">390</a>    }
+<a class="ln" id="L391" href="#L391">391</a>  }
+<a class="ln" id="L392" href="#L392">392</a>}
+<a class="ln" id="L393" href="#L393">393</a>
+<a class="ln" id="L394" href="#L394">394</a><span class="com">// The components of a definition, in its order: those of a new entity are</span>
+<a class="ln" id="L395" href="#L395">395</a><span class="com">// inserted; those of a placed one follow the policies.</span>
+<a class="ln" id="L396" href="#L396">396</a><span class="kw">fn</span> <span class="fn">install_components</span>(
+<a class="ln" id="L397" href="#L397">397</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L398" href="#L398">398</a>  <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">id</span>: u64, <span class="var">entity</span>: <span class="ty">UpdatePolicy</span>, <span class="var">previous</span>: &amp;<span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>),
+<a class="ln" id="L399" href="#L399">399</a>  <span class="var">authored</span>: <span class="ty">List</span>(<span class="ty">ComponentInit</span>), <span class="var">fresh</span>: <span class="ty">Bool</span>
+<a class="ln" id="L400" href="#L400">400</a>): <span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>) ! {placing_failed, div, overflow, divzero} {
+<a class="ln" id="L401" href="#L401">401</a>  <span class="kw">match</span> authored {
+<a class="ln" id="L402" href="#L402">402</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L403" href="#L403">403</a>    <span class="ty">Cons</span>(head, tail) =&gt; {
+<a class="ln" id="L404" href="#L404">404</a>      <span class="kw">let</span> ty := <a href="#L327"><span class="fn">sure</span></a>(<a href="#L161"><span class="fn">bound_type</span></a>(types, &amp;head))
+<a class="ln" id="L405" href="#L405">405</a>      <span class="kw">let</span> value := <a href="#L341"><span class="fn">current_value</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, id, ty.world)
+<a class="ln" id="L406" href="#L406">406</a>      <span class="kw">let</span> change := <span class="kw">if</span> fresh { <span class="ty">ComponentChange</span> { value: <span class="ty">Some</span>(head.value), baseline: <span class="ty">Some</span>(head.value) } } <span class="kw">else</span> {
+<a class="ln" id="L407" href="#L407">407</a>        <a href="#L285"><span class="fn">component_change</span></a>(entity, value, <a href="#L304"><span class="fn">bound_component</span></a>(previous, ty.world), &amp;head)
+<a class="ln" id="L408" href="#L408">408</a>      }
+<a class="ln" id="L409" href="#L409">409</a>      <a href="#L350"><span class="fn">write_value</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, datas, id, ty, value, change.value)
+<a class="ln" id="L410" href="#L410">410</a>      <span class="kw">let</span> rest := <a href="#L396"><span class="fn">install_components</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, datas, types, id, entity, previous, tail, fresh)
+<a class="ln" id="L411" href="#L411">411</a>      <span class="ty">Cons</span>(<span class="ty">BoundComponent</span> { world: ty.world, applied: change.baseline, definition: head }, rest)
+<a class="ln" id="L412" href="#L412">412</a>    }
+<a class="ln" id="L413" href="#L413">413</a>  }
+<a class="ln" id="L414" href="#L414">414</a>}
+<a class="ln" id="L415" href="#L415">415</a>
+<a class="ln" id="L416" href="#L416">416</a><span class="kw">fn</span> <span class="fn">clean_components</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>, <span class="var">id</span>: u64, <span class="var">bound</span>: &amp;<span class="ty">List</span>(<a href="#L33"><span class="ty">BoundComponent</span></a>)): <span class="ty">Bool</span> ! {placing_failed, div, overflow} {
+<a class="ln" id="L417" href="#L417">417</a>  <span class="kw">match</span> bound {
+<a class="ln" id="L418" href="#L418">418</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L419" href="#L419">419</a>    <span class="ty">Cons</span>(head, tail) =&gt; <a href="#L211"><span class="fn">same_value</span></a>(&amp;<a href="#L341"><span class="fn">current_value</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, id, head.world), &amp;head.applied) &amp;&amp; <a href="#L416"><span class="fn">clean_components</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, id, tail)
+<a class="ln" id="L420" href="#L420">420</a>  }
+<a class="ln" id="L421" href="#L421">421</a>}
+<a class="ln" id="L422" href="#L422">422</a>
+<a class="ln" id="L423" href="#L423">423</a><span class="com">// An entity whose definition is gone is despawned by the policy it was</span>
+<a class="ln" id="L424" href="#L424">424</a><span class="com">// placed with; one with components of its own, or changed ones, is dirty.</span>
+<a class="ln" id="L425" href="#L425">425</a><span class="kw">fn</span> <span class="fn">remove_unlisted</span>(
+<a class="ln" id="L426" href="#L426">426</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L427" href="#L427">427</a>  <span class="var">previous</span>: <span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>), <span class="var">authored</span>: &amp;<span class="ty">List</span>(<a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>)
+<a class="ln" id="L428" href="#L428">428</a>): <span class="ty">Unit</span> ! {placing_failed, div, overflow} {
+<a class="ln" id="L429" href="#L429">429</a>  <span class="kw">match</span> previous {
+<a class="ln" id="L430" href="#L430">430</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L431" href="#L431">431</a>    <span class="ty">Cons</span>(old, tail) =&gt; {
+<a class="ln" id="L432" href="#L432">432</a>      <span class="kw">if</span> <span class="fn">not</span>(<a href="#L319"><span class="fn">has_entity</span></a>(authored, old.key)) {
+<a class="ln" id="L433" href="#L433">433</a>        <span class="kw">match</span> <a href="#L336"><span class="fn">record</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, old.id) {
+<a class="ln" id="L434" href="#L434">434</a>          <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L435" href="#L435">435</a>          <span class="ty">Some</span>(count) =&gt; {
+<a class="ln" id="L436" href="#L436">436</a>            <span class="kw">let</span> clean := <span class="fn">Nat::of_u64</span>(count) == <a href="#L310"><span class="fn">baseline_size</span></a>(&amp;old.components) &amp;&amp; <a href="#L416"><span class="fn">clean_components</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, old.id, &amp;old.components)
+<a class="ln" id="L437" href="#L437">437</a>            <span class="kw">if</span> <a href="#L219"><span class="fn">should_apply</span></a>(old.update, clean) {
+<a class="ln" id="L438" href="#L438">438</a>              <a href="#L330"><span class="fn">staged</span></a>(<a href="../src/stores/write.taut.html#L183"><span class="fn">despawn_entity</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, old.id))
+<a class="ln" id="L439" href="#L439">439</a>            }
+<a class="ln" id="L440" href="#L440">440</a>          }
+<a class="ln" id="L441" href="#L441">441</a>        }
+<a class="ln" id="L442" href="#L442">442</a>      }
+<a class="ln" id="L443" href="#L443">443</a>      <a href="#L425"><span class="fn">remove_unlisted</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, tail, authored)
+<a class="ln" id="L444" href="#L444">444</a>    }
+<a class="ln" id="L445" href="#L445">445</a>  }
+<a class="ln" id="L446" href="#L446">446</a>}
+<a class="ln" id="L447" href="#L447">447</a>
+<a class="ln" id="L448" href="#L448">448</a><span class="kw">fn</span> <span class="fn">spawn</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>): u64 ! {placing_failed, div, overflow} {
+<a class="ln" id="L449" href="#L449">449</a>  <span class="kw">match</span> <a href="../src/stores/write.taut.html#L187"><span class="fn">spawn_entity</span></a>(&amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx) { <span class="ty">Ok</span>(id) =&gt; id, <span class="ty">Err</span>(e) =&gt; <span class="kw">perform</span> <span class="fn">placing_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;world rejected a staged entity change: &quot;</span>, e)) }
+<a class="ln" id="L450" href="#L450">450</a>}
+<a class="ln" id="L451" href="#L451">451</a>
+<a class="ln" id="L452" href="#L452">452</a><span class="com">// A new entity takes the next ID of the namespace and its components are</span>
+<a class="ln" id="L453" href="#L453">453</a><span class="com">// inserted in the order of its definition.</span>
+<a class="ln" id="L454" href="#L454">454</a><span class="kw">fn</span> <span class="fn">insert_entity</span>(
+<a class="ln" id="L455" href="#L455">455</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L456" href="#L456">456</a>  <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">entity</span>: <a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>
+<a class="ln" id="L457" href="#L457">457</a>): <a href="#L34"><span class="ty">EntityBinding</span></a> ! {placing_failed, div, overflow, divzero} {
+<a class="ln" id="L458" href="#L458">458</a>  <span class="kw">let</span> id := <a href="#L448"><span class="fn">spawn</span></a>(&amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx)
+<a class="ln" id="L459" href="#L459">459</a>  <span class="kw">let</span> components := <a href="#L396"><span class="fn">install_components</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, datas, types, id, entity.update, &amp;<span class="ty">Nil</span>, entity.components, <span class="kw">true</span>)
+<a class="ln" id="L460" href="#L460">460</a>  <span class="ty">EntityBinding</span> { key: entity.id, id: id, components: components, update: entity.update }
+<a class="ln" id="L461" href="#L461">461</a>}
+<a class="ln" id="L462" href="#L462">462</a>
+<a class="ln" id="L463" href="#L463">463</a><span class="com">// A declared entity is placed once, by its registration ID: later the</span>
+<a class="ln" id="L464" href="#L464">464</a><span class="com">// placed one follows its definition by the update policies. One that is gone</span>
+<a class="ln" id="L465" href="#L465">465</a><span class="com">// from the world comes back only when its policy is `force`.</span>
+<a class="ln" id="L466" href="#L466">466</a><span class="kw">fn</span> <span class="fn">place_entity</span>(
+<a class="ln" id="L467" href="#L467">467</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L468" href="#L468">468</a>  <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">entity</span>: <a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>, <span class="var">previous</span>: &amp;<span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>)
+<a class="ln" id="L469" href="#L469">469</a>): <a href="#L34"><span class="ty">EntityBinding</span></a> ! {placing_failed, div, overflow, divzero} {
+<a class="ln" id="L470" href="#L470">470</a>  <span class="kw">match</span> <a href="#L316"><span class="fn">binding_named</span></a>(previous, entity.id) {
+<a class="ln" id="L471" href="#L471">471</a>    <span class="ty">None</span> =&gt; <a href="#L454"><span class="fn">insert_entity</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx, datas, types, entity)
+<a class="ln" id="L472" href="#L472">472</a>    <span class="ty">Some</span>(old) =&gt; <span class="kw">match</span> <a href="#L336"><span class="fn">record</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, &amp;tx, old.id) {
+<a class="ln" id="L473" href="#L473">473</a>      <span class="ty">None</span> =&gt; <span class="kw">match</span> entity.update {
+<a class="ln" id="L474" href="#L474">474</a>        <span class="ty">Force</span> =&gt; <a href="#L454"><span class="fn">insert_entity</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx, datas, types, entity)
+<a class="ln" id="L475" href="#L475">475</a>        _ =&gt; <span class="ty">EntityBinding</span> { key: old.key, id: old.id, components: old.components, update: entity.update }
+<a class="ln" id="L476" href="#L476">476</a>      }
+<a class="ln" id="L477" href="#L477">477</a>      <span class="ty">Some</span>(_) =&gt; {
+<a class="ln" id="L478" href="#L478">478</a>        <a href="#L372"><span class="fn">remove_undefined</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, old.id, old.update, old.components, &amp;entity.components)
+<a class="ln" id="L479" href="#L479">479</a>        <span class="kw">let</span> components := <a href="#L396"><span class="fn">install_components</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, datas, types, old.id, entity.update, &amp;old.components, entity.components, <span class="kw">false</span>)
+<a class="ln" id="L480" href="#L480">480</a>        <span class="ty">EntityBinding</span> { key: old.key, id: old.id, components: components, update: entity.update }
+<a class="ln" id="L481" href="#L481">481</a>      }
+<a class="ln" id="L482" href="#L482">482</a>    }
+<a class="ln" id="L483" href="#L483">483</a>  }
+<a class="ln" id="L484" href="#L484">484</a>}
+<a class="ln" id="L485" href="#L485">485</a>
+<a class="ln" id="L486" href="#L486">486</a><span class="kw">fn</span> <span class="fn">place_entities</span>(
+<a class="ln" id="L487" href="#L487">487</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L488" href="#L488">488</a>  <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">entities</span>: <span class="ty">List</span>(<a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>), <span class="var">previous</span>: &amp;<span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>)
+<a class="ln" id="L489" href="#L489">489</a>): <span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>) ! {placing_failed, div, overflow, divzero} {
+<a class="ln" id="L490" href="#L490">490</a>  <span class="kw">match</span> entities {
+<a class="ln" id="L491" href="#L491">491</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L492" href="#L492">492</a>    <span class="ty">Cons</span>(head, tail) =&gt; {
+<a class="ln" id="L493" href="#L493">493</a>      <span class="kw">let</span> placed := <a href="#L466"><span class="fn">place_entity</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx, datas, types, head, previous)
+<a class="ln" id="L494" href="#L494">494</a>      <span class="ty">Cons</span>(placed, <a href="#L486"><span class="fn">place_entities</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx, datas, types, tail, previous))
+<a class="ln" id="L495" href="#L495">495</a>    }
+<a class="ln" id="L496" href="#L496">496</a>  }
+<a class="ln" id="L497" href="#L497">497</a>}
+<a class="ln" id="L498" href="#L498">498</a>
+<a class="ln" id="L499" href="#L499">499</a><span class="com">// Nothing is published when nothing was staged.</span>
+<a class="ln" id="L500" href="#L500">500</a><span class="kw">fn</span> <span class="fn">publish</span>(
+<a class="ln" id="L501" href="#L501">501</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">keys</span>: &amp;<a href="../src/stores/worlds.taut.html#L53"><span class="ty">StateKeys</span></a>, <span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">tx</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/write.taut.html#L31"><span class="ty">Tx</span></a>,
+<a class="ln" id="L502" href="#L502">502</a>  <span class="var">bindings</span>: <span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>)
+<a class="ln" id="L503" href="#L503">503</a>): <span class="ty">Result</span>(<a href="#L38"><span class="ty">Placed</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L504" href="#L504">504</a>  <span class="kw">match</span> <a href="../src/stores/write.taut.html#L247"><span class="fn">publish_placing</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;keys, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx) {
+<a class="ln" id="L505" href="#L505">505</a>    <span class="ty">Ok</span>(declared) =&gt; <span class="ty">Ok</span>(<span class="ty">Placed</span> { bindings: bindings, events: declared })
+<a class="ln" id="L506" href="#L506">506</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L507" href="#L507">507</a>  }
+<a class="ln" id="L508" href="#L508">508</a>}
+<a class="ln" id="L509" href="#L509">509</a>
+<a class="ln" id="L510" href="#L510">510</a><span class="com">// Places the declared entities in the primary namespace of `w`, in one</span>
+<a class="ln" id="L511" href="#L511">511</a><span class="com">// transaction, and publishes it. `previous`: what the generation before</span>
+<a class="ln" id="L512" href="#L512">512</a><span class="com">// placed (nothing for a new world): its entities follow their definitions by</span>
+<a class="ln" id="L513" href="#L513">513</a><span class="com">// the update policies, and those no longer declared go by theirs. The run</span>
+<a class="ln" id="L514" href="#L514">514</a><span class="com">// area is as it was on return.</span>
+<a class="ln" id="L515" href="#L515">515</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">apply_content</span>(
+<a class="ln" id="L516" href="#L516">516</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">keys</span>: &amp;<a href="../src/stores/worlds.taut.html#L53"><span class="ty">StateKeys</span></a>, <span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>,
+<a class="ln" id="L517" href="#L517">517</a>  <span class="var">datas</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="#L31"><span class="ty">BoundType</span></a>), <span class="var">entities</span>: <span class="ty">List</span>(<a href="../src/entities.taut.html#L18"><span class="ty">AuthoredEntity</span></a>), <span class="var">previous</span>: <span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>)
+<a class="ln" id="L518" href="#L518">518</a>): <span class="ty">Result</span>(<a href="#L38"><span class="ty">Placed</span></a>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L519" href="#L519">519</a>  <span class="kw">match</span> <a href="#L179"><span class="fn">validate_values</span></a>(entities, types) {
+<a class="ln" id="L520" href="#L520">520</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L521" href="#L521">521</a>    <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <a href="../src/stores/write.taut.html#L120"><span class="fn">open_txn</span></a>(&amp;w, <a href="../src/stores/worlds.taut.html#L82"><span class="fn">store_primary</span></a>(&amp;w)) {
+<a class="ln" id="L522" href="#L522">522</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;primary namespace is unavailable&quot;</span>)
+<a class="ln" id="L523" href="#L523">523</a>      <span class="ty">Some</span>(t) =&gt; {
+<a class="ln" id="L524" href="#L524">524</a>        <span class="kw">var</span> tx := t
+<a class="ln" id="L525" href="#L525">525</a>        <span class="kw">let</span> start := <span class="fn">mark</span>(&amp;h)
+<a class="ln" id="L526" href="#L526">526</a>        <span class="kw">let</span> placed: <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L34"><span class="ty">EntityBinding</span></a>), <span class="ty">Text</span>) := <span class="kw">handle</span> {
+<a class="ln" id="L527" href="#L527">527</a>          <a href="#L425"><span class="fn">remove_unlisted</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;w, &amp;<span class="kw">mut</span> tx, previous, &amp;entities)
+<a class="ln" id="L528" href="#L528">528</a>          <span class="ty">Ok</span>(<a href="#L486"><span class="fn">place_entities</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx, datas, types, entities, &amp;previous))
+<a class="ln" id="L529" href="#L529">529</a>        } <span class="kw">with</span> { <span class="fn">placing_failed</span>(m) =&gt; <span class="ty">Err</span>(m) }
+<a class="ln" id="L530" href="#L530">530</a>        <span class="kw">let</span> out := <span class="kw">match</span> placed {
+<a class="ln" id="L531" href="#L531">531</a>          <span class="ty">Err</span>(e) =&gt; { <span class="kw">let</span> freed := <a href="../src/stores/write.taut.html#L132"><span class="fn">abort_txn</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;<span class="kw">mut</span> tx); <span class="ty">Err</span>(e) }
+<a class="ln" id="L532" href="#L532">532</a>          <span class="ty">Ok</span>(bindings) =&gt; <a href="#L500"><span class="fn">publish</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;im, &amp;keys, &amp;<span class="kw">mut</span> w, &amp;<span class="kw">mut</span> tx, bindings)
+<a class="ln" id="L533" href="#L533">533</a>        }
+<a class="ln" id="L534" href="#L534">534</a>        <span class="fn">rewind</span>(&amp;<span class="kw">mut</span> h, start)
+<a class="ln" id="L535" href="#L535">535</a>        out
+<a class="ln" id="L536" href="#L536">536</a>      }
+<a class="ln" id="L537" href="#L537">537</a>    }
+<a class="ln" id="L538" href="#L538">538</a>  }
+<a class="ln" id="L539" href="#L539">539</a>}
+</code></pre>
+</html>

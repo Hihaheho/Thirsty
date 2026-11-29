@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/builtins.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/builtins.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;pages.taut&quot;</span> { <span class="ty">Heap</span>, allocate }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;memory.taut&quot;</span> { read_word, write_word }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;text.taut&quot;</span> { get_text, text_words, write_text }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;word.taut&quot;</span> { word_int, word_float, int_word, float_word }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;isa.taut&quot;</span> { <span class="ty">Argument</span> }
+<a class="ln" id="L6" href="#L6">6</a>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">fn</span> <span class="fn">text_result</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">t</span>: <span class="ty">Text</span>): u64 ! {div, divzero, overflow} {
+<a class="ln" id="L8" href="#L8">8</a>  <span class="kw">let</span> p := <a href="../../../totes/repr/src/pages.taut.html#L75"><span class="fn">allocate</span></a>(&amp;<span class="kw">mut</span> h, <a href="../../../totes/repr/src/text.taut.html#L5"><span class="fn">text_words</span></a>(&amp;t))
+<a class="ln" id="L9" href="#L9">9</a>  <a href="../../../totes/repr/src/text.taut.html#L6"><span class="fn">write_text</span></a>(&amp;<span class="kw">mut</span> h.mem, p, <span class="num">18446744073709551615</span>, &amp;t)
+<a class="ln" id="L10" href="#L10">10</a>}
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">fn</span> <span class="fn">unary</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">w</span>: u64, <span class="var">dst</span>: u64): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L12" href="#L12">12</a>  <span class="kw">let</span> x := <a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(w)
+<a class="ln" id="L13" href="#L13">13</a>  <span class="kw">if</span> name == <span class="str">&quot;I64::of_float&quot;</span> {
+<a class="ln" id="L14" href="#L14">14</a>    <span class="kw">if</span> <span class="fn">Float::is_nan</span>(x) || x &gt;= <span class="num">9223372036854775808.0</span> || x &lt; -<span class="num">9223372036854775808.0</span> {
+<a class="ln" id="L15" href="#L15">15</a>      <span class="ty">Err</span>(<span class="str">&quot;Float outside i64&quot;</span>)
+<a class="ln" id="L16" href="#L16">16</a>    } <span class="kw">else</span> { <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L3"><span class="fn">int_word</span></a>(<span class="fn">I64::of_float</span>(x))) }
+<a class="ln" id="L17" href="#L17">17</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::of_i64&quot;</span> {
+<a class="ln" id="L18" href="#L18">18</a>    <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L13"><span class="fn">float_word</span></a>(<span class="fn">Float::of_i64</span>(<a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(w))))
+<a class="ln" id="L19" href="#L19">19</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Text::of_i64&quot;</span> {
+<a class="ln" id="L20" href="#L20">20</a>    <span class="ty">Ok</span>(<a href="#L7"><span class="fn">text_result</span></a>(&amp;<span class="kw">mut</span> h, <span class="fn">Text::of_i64</span>(<a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(w))))
+<a class="ln" id="L21" href="#L21">21</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Text::of_u64&quot;</span> || name == <span class="str">&quot;Text::of_nat&quot;</span> {
+<a class="ln" id="L22" href="#L22">22</a>    <span class="ty">Ok</span>(<a href="#L7"><span class="fn">text_result</span></a>(&amp;<span class="kw">mut</span> h, <span class="fn">Text::of_u64</span>(w)))
+<a class="ln" id="L23" href="#L23">23</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;U64::of_i64&quot;</span> {
+<a class="ln" id="L24" href="#L24">24</a>    <span class="kw">if</span> <a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(w) &lt; <span class="num">0</span> { <span class="ty">Err</span>(<span class="str">&quot;overflow&quot;</span>) } <span class="kw">else</span> { <span class="ty">Ok</span>(w) }
+<a class="ln" id="L25" href="#L25">25</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;I32::of_i64&quot;</span> {
+<a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> n := <a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(w)
+<a class="ln" id="L27" href="#L27">27</a>    <span class="kw">if</span> n &lt; -<span class="num">2147483648</span> || n &gt; <span class="num">2147483647</span> { <span class="ty">Err</span>(<span class="str">&quot;overflow&quot;</span>) } <span class="kw">else</span> { <span class="ty">Ok</span>(w) }
+<a class="ln" id="L28" href="#L28">28</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Text::len&quot;</span> {
+<a class="ln" id="L29" href="#L29">29</a>    <span class="kw">match</span> <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;h.mem, w + <span class="num">1</span>) { <span class="ty">Some</span>(n) =&gt; <span class="ty">Ok</span>(n), <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;text&quot;</span>) }
+<a class="ln" id="L30" href="#L30">30</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::of_text&quot;</span> {
+<a class="ln" id="L31" href="#L31">31</a>    <span class="kw">match</span> <a href="../../../totes/repr/src/text.taut.html#L26"><span class="fn">get_text</span></a>(&amp;h.mem, w) {
+<a class="ln" id="L32" href="#L32">32</a>      <span class="ty">Some</span>(t) =&gt; <span class="kw">match</span> <span class="fn">Float::of_text</span>(t) {
+<a class="ln" id="L33" href="#L33">33</a>        <span class="ty">Some</span>(value) =&gt; { <span class="kw">let</span> wrote := <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> h.mem, dst + <span class="num">1</span>, <a href="../../../totes/repr/src/word.taut.html#L13"><span class="fn">float_word</span></a>(value)); <span class="ty">Ok</span>(<span class="num">1</span>) }
+<a class="ln" id="L34" href="#L34">34</a>        <span class="ty">None</span> =&gt; { <span class="kw">let</span> cleared := <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> h.mem, dst + <span class="num">1</span>, <span class="num">0</span>); <span class="ty">Ok</span>(<span class="num">0</span>) }
+<a class="ln" id="L35" href="#L35">35</a>      }
+<a class="ln" id="L36" href="#L36">36</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;text&quot;</span>)
+<a class="ln" id="L37" href="#L37">37</a>    }
+<a class="ln" id="L38" href="#L38">38</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::is_nan&quot;</span> {
+<a class="ln" id="L39" href="#L39">39</a>    <span class="ty">Ok</span>(<span class="kw">if</span> <span class="fn">Float::is_nan</span>(x) { <span class="num">1</span> } <span class="kw">else</span> { <span class="num">0</span> })
+<a class="ln" id="L40" href="#L40">40</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Text::of_float&quot;</span> {
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Ok</span>(<a href="#L7"><span class="fn">text_result</span></a>(&amp;<span class="kw">mut</span> h, <span class="fn">Text::of_float</span>(x)))
+<a class="ln" id="L42" href="#L42">42</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;I64::of_i32&quot;</span> || name == <span class="str">&quot;U64::of_u32&quot;</span> || name == <span class="str">&quot;U64::of_u8&quot;</span> || name == <span class="str">&quot;U64::of_uhost&quot;</span> || name == <span class="str">&quot;U64::of_nat&quot;</span> || name == <span class="str">&quot;Nat::of_u64&quot;</span> {
+<a class="ln" id="L43" href="#L43">43</a>    <span class="ty">Ok</span>(w)
+<a class="ln" id="L44" href="#L44">44</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;I64::of_u64&quot;</span> {
+<a class="ln" id="L45" href="#L45">45</a>    <span class="kw">if</span> w &lt;= <span class="num">9223372036854775807</span> { <span class="ty">Ok</span>(w) } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="str">&quot;overflow&quot;</span>) }
+<a class="ln" id="L46" href="#L46">46</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;U32::of_u64&quot;</span> {
+<a class="ln" id="L47" href="#L47">47</a>    <span class="kw">if</span> w &lt;= <span class="num">4294967295</span> { <span class="ty">Ok</span>(w) } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="str">&quot;overflow&quot;</span>) }
+<a class="ln" id="L48" href="#L48">48</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;U8::of_u64&quot;</span> { <span class="kw">if</span> w &lt;= <span class="num">255</span> { <span class="ty">Ok</span>(w) } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="str">&quot;overflow&quot;</span>) } } <span class="kw">else</span> {
+<a class="ln" id="L49" href="#L49">49</a>    <span class="kw">match</span> <a href="#L97"><span class="fn">float1</span></a>(
+<a class="ln" id="L50" href="#L50">50</a>      name,
+<a class="ln" id="L51" href="#L51">51</a>      x
+<a class="ln" id="L52" href="#L52">52</a>    ) { <span class="ty">Some</span>(y) =&gt; <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L13"><span class="fn">float_word</span></a>(y)), <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unsupported builtin: &quot;</span>, name)) }
+<a class="ln" id="L53" href="#L53">53</a>  }
+<a class="ln" id="L54" href="#L54">54</a>}
+<a class="ln" id="L55" href="#L55">55</a>
+<a class="ln" id="L56" href="#L56">56</a><span class="kw">fn</span> <span class="fn">binary</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">a</span>: u64, <span class="var">b</span>: u64): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">if</span> name == <span class="str">&quot;Float::pow&quot;</span> {
+<a class="ln" id="L58" href="#L58">58</a>    <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L13"><span class="fn">float_word</span></a>(<span class="fn">Float::pow</span>(<a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(a), <a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(b))))
+<a class="ln" id="L59" href="#L59">59</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::atan2&quot;</span> {
+<a class="ln" id="L60" href="#L60">60</a>    <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L13"><span class="fn">float_word</span></a>(<span class="fn">Float::atan2</span>(<a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(a), <a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(b))))
+<a class="ln" id="L61" href="#L61">61</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;div&quot;</span> { <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L3"><span class="fn">int_word</span></a>(<span class="fn">div</span>(<a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(a), <a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(b)))) } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;mod&quot;</span> {
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L3"><span class="fn">int_word</span></a>(<span class="fn">mod</span>(<a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(a), <a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(b))))
+<a class="ln" id="L63" href="#L63">63</a>  } <span class="kw">else</span> {
+<a class="ln" id="L64" href="#L64">64</a>    <span class="kw">match</span> #(<a href="../../../totes/repr/src/text.taut.html#L26"><span class="fn">get_text</span></a>(&amp;h.mem, a), <a href="../../../totes/repr/src/text.taut.html#L26"><span class="fn">get_text</span></a>(&amp;h.mem, b)) {
+<a class="ln" id="L65" href="#L65">65</a>      #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <span class="kw">if</span> name == <span class="str">&quot;concat&quot;</span> {
+<a class="ln" id="L66" href="#L66">66</a>        <span class="ty">Ok</span>(<a href="#L7"><span class="fn">text_result</span></a>(&amp;<span class="kw">mut</span> h, <span class="fn">concat</span>(x, y)))
+<a class="ln" id="L67" href="#L67">67</a>      } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Text::compare&quot;</span> {
+<a class="ln" id="L68" href="#L68">68</a>        <span class="ty">Ok</span>(<a href="../../../totes/repr/src/word.taut.html#L3"><span class="fn">int_word</span></a>(<span class="fn">Text::compare</span>(&amp;x, &amp;y)))
+<a class="ln" id="L69" href="#L69">69</a>      } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unsupported builtin: &quot;</span>, name)) }
+<a class="ln" id="L70" href="#L70">70</a>      _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;text&quot;</span>)
+<a class="ln" id="L71" href="#L71">71</a>    }
+<a class="ln" id="L72" href="#L72">72</a>  }
+<a class="ln" id="L73" href="#L73">73</a>}
+<a class="ln" id="L74" href="#L74">74</a>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">apply_builtin</span>(
+<a class="ln" id="L76" href="#L76">76</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L77" href="#L77">77</a>  <span class="var">base</span>: u64,
+<a class="ln" id="L78" href="#L78">78</a>  <span class="var">dst</span>: u64,
+<a class="ln" id="L79" href="#L79">79</a>  <span class="var">name</span>: <span class="ty">Text</span>,
+<a class="ln" id="L80" href="#L80">80</a>  <span class="var">args</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L36"><span class="ty">Argument</span></a>)
+<a class="ln" id="L81" href="#L81">81</a>): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, divzero, overflow} {
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">match</span> args {
+<a class="ln" id="L83" href="#L83">83</a>    <span class="ty">Cons</span>(a, tail) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;h.mem, base + a.src) {
+<a class="ln" id="L84" href="#L84">84</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;argument&quot;</span>)
+<a class="ln" id="L85" href="#L85">85</a>      <span class="ty">Some</span>(x) =&gt; <span class="kw">match</span> tail {
+<a class="ln" id="L86" href="#L86">86</a>        <span class="ty">Nil</span> =&gt; <a href="#L11"><span class="fn">unary</span></a>(&amp;<span class="kw">mut</span> h, name, x, dst)
+<a class="ln" id="L87" href="#L87">87</a>        <span class="ty">Cons</span>(b, <span class="ty">Nil</span>) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(
+<a class="ln" id="L88" href="#L88">88</a>          &amp;h.mem,
+<a class="ln" id="L89" href="#L89">89</a>          base + b.src
+<a class="ln" id="L90" href="#L90">90</a>        ) { <span class="ty">Some</span>(y) =&gt; <a href="#L56"><span class="fn">binary</span></a>(&amp;<span class="kw">mut</span> h, name, x, y), <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;argument&quot;</span>) }
+<a class="ln" id="L91" href="#L91">91</a>        _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;arity&quot;</span>)
+<a class="ln" id="L92" href="#L92">92</a>      }
+<a class="ln" id="L93" href="#L93">93</a>    }
+<a class="ln" id="L94" href="#L94">94</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;arity&quot;</span>)
+<a class="ln" id="L95" href="#L95">95</a>  }
+<a class="ln" id="L96" href="#L96">96</a>}
+<a class="ln" id="L97" href="#L97">97</a><span class="kw">fn</span> <span class="fn">float1</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">x</span>: <span class="ty">Float</span>): <span class="ty">Option</span>(<span class="ty">Float</span>) {
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">if</span> name == <span class="str">&quot;Float::abs&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::abs</span>(x))
+<a class="ln" id="L99" href="#L99">99</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::floor&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::floor</span>(x))
+<a class="ln" id="L100" href="#L100">100</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::ceil&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::ceil</span>(x))
+<a class="ln" id="L101" href="#L101">101</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::trunc&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::trunc</span>(x))
+<a class="ln" id="L102" href="#L102">102</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::round&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::round</span>(x))
+<a class="ln" id="L103" href="#L103">103</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::sqrt&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::sqrt</span>(x))
+<a class="ln" id="L104" href="#L104">104</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::cbrt&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::cbrt</span>(x))
+<a class="ln" id="L105" href="#L105">105</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::exp&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::exp</span>(x))
+<a class="ln" id="L106" href="#L106">106</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::ln&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::ln</span>(x))
+<a class="ln" id="L107" href="#L107">107</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::log2&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::log2</span>(x))
+<a class="ln" id="L108" href="#L108">108</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::log10&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::log10</span>(x))
+<a class="ln" id="L109" href="#L109">109</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::sin&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::sin</span>(x))
+<a class="ln" id="L110" href="#L110">110</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::cos&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::cos</span>(x))
+<a class="ln" id="L111" href="#L111">111</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::tan&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::tan</span>(x))
+<a class="ln" id="L112" href="#L112">112</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::asin&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::asin</span>(x))
+<a class="ln" id="L113" href="#L113">113</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::acos&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::acos</span>(x))
+<a class="ln" id="L114" href="#L114">114</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::atan&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::atan</span>(x))
+<a class="ln" id="L115" href="#L115">115</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::sinh&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::sinh</span>(x))
+<a class="ln" id="L116" href="#L116">116</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::cosh&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::cosh</span>(x))
+<a class="ln" id="L117" href="#L117">117</a>  } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Float::tanh&quot;</span> { <span class="ty">Some</span>(<span class="fn">Float::tanh</span>(x))
+<a class="ln" id="L118" href="#L118">118</a>  } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L119" href="#L119">119</a>}
+</code></pre>
+</html>

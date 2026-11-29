@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/clone.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/clone.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span>, <span class="ty">NIndirect</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;descriptor.taut&quot;</span> { <span class="ty">Field</span>, <span class="ty">Descriptor</span>, <span class="ty">Variant</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;types.taut&quot;</span> { <span class="ty">Types</span>, find_ref, number_at, row_ref, type_needs_clone }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;pages.taut&quot;</span> { <span class="ty">Heap</span>, allocate }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;memory.taut&quot;</span> { read_word, write_word, copy_words }
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">fn</span> <span class="fn">word</span>(<span class="var">h</span>: &amp;<a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: u64): u64 { <span class="kw">match</span> <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;h.mem, p) { <span class="ty">Some</span>(w) =&gt; w, <span class="ty">None</span> =&gt; <span class="num">0</span> } }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">fn</span> <span class="fn">put</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: u64, <span class="var">w</span>: u64): <span class="ty">Unit</span> { <span class="kw">let</span> ok := <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> h.mem, p, w) }
+<a class="ln" id="L10" href="#L10">10</a>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// Whether a value of `ty` has to be cloned to be owned twice (types.taut).</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">needs_clone</span>(<span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> ! {div, overflow} { <a href="../../../totes/repr/src/types.taut.html#L400"><span class="fn">type_needs_clone</span></a>(&amp;ts, ty) }
+<a class="ln" id="L13" href="#L13">13</a>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// The fields of variant `i`, lent; `None` for a tag that is not a variant.</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">fn</span> <span class="fn">variant_fields</span>(<span class="var">vs</span>: &amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L14"><span class="ty">Variant</span></a>), <span class="var">i</span>: u64): <span class="ty">Option</span>(&amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>)) ! {overflow} {
+<a class="ln" id="L16" href="#L16">16</a>  <span class="kw">match</span> vs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(v, rest) =&gt; <span class="kw">if</span> i == <span class="num">0</span> { <span class="ty">Some</span>(&amp;v.fields) } <span class="kw">else</span> { <a href="#L15"><span class="fn">variant_fields</span></a>(rest, i - <span class="num">1</span>) } }
+<a class="ln" id="L17" href="#L17">17</a>}
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">mutual</span> {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">clone_row</span>(
+<a class="ln" id="L21" href="#L21">21</a>    <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L22" href="#L22">22</a>    <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L23" href="#L23">23</a>    <span class="var">d</span>: &amp;<a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>,
+<a class="ln" id="L24" href="#L24">24</a>    <span class="var">src</span>: u64,
+<a class="ln" id="L25" href="#L25">25</a>    <span class="var">dst</span>: u64
+<a class="ln" id="L26" href="#L26">26</a>  ): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L27" href="#L27">27</a>    <span class="kw">let</span> copied := <a href="../../../totes/repr/src/memory.taut.html#L29"><span class="fn">copy_words</span></a>(&amp;<span class="kw">mut</span> h.mem, dst, src, d.words)
+<a class="ln" id="L28" href="#L28">28</a>    copied &amp;&amp; <span class="kw">match</span> d.ty {
+<a class="ln" id="L29" href="#L29">29</a>      <span class="ty">NVec</span>(t) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L213"><span class="fn">find_ref</span></a>(&amp;ts, t) {
+<a class="ln" id="L30" href="#L30">30</a>        <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L31" href="#L31">31</a>        <span class="ty">Some</span>(elem) =&gt; {
+<a class="ln" id="L32" href="#L32">32</a>          <span class="kw">let</span> original := <a href="#L8"><span class="fn">word</span></a>(&amp;h, src)
+<a class="ln" id="L33" href="#L33">33</a>          <span class="kw">let</span> data := <a href="#L8"><span class="fn">word</span></a>(&amp;h, original)
+<a class="ln" id="L34" href="#L34">34</a>          <span class="kw">let</span> n := <a href="#L8"><span class="fn">word</span></a>(&amp;h, original + <span class="num">1</span>)
+<a class="ln" id="L35" href="#L35">35</a>          <span class="kw">let</span> vec := <a href="../../../totes/repr/src/pages.taut.html#L75"><span class="fn">allocate</span></a>(&amp;<span class="kw">mut</span> h, <span class="num">3</span>)
+<a class="ln" id="L36" href="#L36">36</a>          <span class="kw">let</span> buf := <a href="../../../totes/repr/src/pages.taut.html#L75"><span class="fn">allocate</span></a>(&amp;<span class="kw">mut</span> h, n * elem.words)
+<a class="ln" id="L37" href="#L37">37</a>          <a href="#L9"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, vec, buf)
+<a class="ln" id="L38" href="#L38">38</a>          <a href="#L9"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, vec + <span class="num">1</span>, n)
+<a class="ln" id="L39" href="#L39">39</a>          <a href="#L9"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, vec + <span class="num">2</span>, n)
+<a class="ln" id="L40" href="#L40">40</a>          <a href="#L9"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, dst, vec)
+<a class="ln" id="L41" href="#L41">41</a>          <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L42" href="#L42">42</a>          <span class="kw">var</span> ok := <span class="kw">true</span>
+<a class="ln" id="L43" href="#L43">43</a>          <span class="kw">while</span> i &lt; n &amp;&amp; ok {
+<a class="ln" id="L44" href="#L44">44</a>            <span class="kw">let</span> offset := i * elem.words
+<a class="ln" id="L45" href="#L45">45</a>            ok := <a href="#L20"><span class="fn">clone_row</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, elem, data + offset, buf + offset)
+<a class="ln" id="L46" href="#L46">46</a>            i := i + <span class="num">1</span>
+<a class="ln" id="L47" href="#L47">47</a>          }
+<a class="ln" id="L48" href="#L48">48</a>          ok
+<a class="ln" id="L49" href="#L49">49</a>        }
+<a class="ln" id="L50" href="#L50">50</a>      }
+<a class="ln" id="L51" href="#L51">51</a>      _ =&gt; <span class="kw">match</span> d.variants {
+<a class="ln" id="L52" href="#L52">52</a>        <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L53" href="#L53">53</a>        _ =&gt; {
+<a class="ln" id="L54" href="#L54">54</a>          <span class="kw">let</span> tag := <span class="kw">match</span> d.ty { <span class="ty">NPair</span>(_, _) =&gt; <span class="num">0</span>, _ =&gt; <a href="#L8"><span class="fn">word</span></a>(&amp;h, src) }
+<a class="ln" id="L55" href="#L55">55</a>          <span class="kw">match</span> <a href="#L15"><span class="fn">variant_fields</span></a>(&amp;d.variants, tag) {
+<a class="ln" id="L56" href="#L56">56</a>            <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L57" href="#L57">57</a>            <span class="ty">Some</span>(fs) =&gt; <a href="#L64"><span class="fn">clone_fields</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, fs, src, dst)
+<a class="ln" id="L58" href="#L58">58</a>          }
+<a class="ln" id="L59" href="#L59">59</a>        }
+<a class="ln" id="L60" href="#L60">60</a>      }
+<a class="ln" id="L61" href="#L61">61</a>    }
+<a class="ln" id="L62" href="#L62">62</a>  }
+<a class="ln" id="L63" href="#L63">63</a>
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">fn</span> <span class="fn">clone_fields</span>(
+<a class="ln" id="L65" href="#L65">65</a>    <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L66" href="#L66">66</a>    <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L67" href="#L67">67</a>    <span class="var">fs</span>: &amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>),
+<a class="ln" id="L68" href="#L68">68</a>    <span class="var">src</span>: u64,
+<a class="ln" id="L69" href="#L69">69</a>    <span class="var">dst</span>: u64
+<a class="ln" id="L70" href="#L70">70</a>  ): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L71" href="#L71">71</a>    <span class="kw">match</span> fs {
+<a class="ln" id="L72" href="#L72">72</a>      <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L73" href="#L73">73</a>      <span class="ty">Cons</span>(f, rest) =&gt; {
+<a class="ln" id="L74" href="#L74">74</a>        <span class="kw">let</span> a := src + f.offset
+<a class="ln" id="L75" href="#L75">75</a>        <span class="kw">let</span> b := dst + f.offset
+<a class="ln" id="L76" href="#L76">76</a>        <span class="kw">let</span> ok := <span class="kw">match</span> f.storage {
+<a class="ln" id="L77" href="#L77">77</a>          <span class="ty">NShared</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L78" href="#L78">78</a>          storage =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L212"><span class="fn">row_ref</span></a>(&amp;ts, <a href="../../../totes/repr/src/types.taut.html#L202"><span class="fn">number_at</span></a>(&amp;ts, f.row, &amp;f.ty)) {
+<a class="ln" id="L79" href="#L79">79</a>            <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L80" href="#L80">80</a>            <span class="ty">Some</span>(d) =&gt; <span class="kw">match</span> storage {
+<a class="ln" id="L81" href="#L81">81</a>              <span class="ty">NUnique</span> =&gt; {
+<a class="ln" id="L82" href="#L82">82</a>                <span class="kw">let</span> old := <a href="#L8"><span class="fn">word</span></a>(&amp;h, a)
+<a class="ln" id="L83" href="#L83">83</a>                <span class="kw">let</span> p := <a href="../../../totes/repr/src/pages.taut.html#L75"><span class="fn">allocate</span></a>(&amp;<span class="kw">mut</span> h, <span class="num">1</span> + d.words)
+<a class="ln" id="L84" href="#L84">84</a>                <a href="#L9"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, p, <span class="num">18446744073709551615</span>)
+<a class="ln" id="L85" href="#L85">85</a>                <a href="#L9"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, b, p)
+<a class="ln" id="L86" href="#L86">86</a>                <a href="#L20"><span class="fn">clone_row</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, d, old + <span class="num">1</span>, p + <span class="num">1</span>)
+<a class="ln" id="L87" href="#L87">87</a>              }
+<a class="ln" id="L88" href="#L88">88</a>              _ =&gt; <a href="#L20"><span class="fn">clone_row</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, d, a, b)
+<a class="ln" id="L89" href="#L89">89</a>            }
+<a class="ln" id="L90" href="#L90">90</a>          }
+<a class="ln" id="L91" href="#L91">91</a>        }
+<a class="ln" id="L92" href="#L92">92</a>        ok &amp;&amp; <a href="#L64"><span class="fn">clone_fields</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, rest, src, dst)
+<a class="ln" id="L93" href="#L93">93</a>      }
+<a class="ln" id="L94" href="#L94">94</a>    }
+<a class="ln" id="L95" href="#L95">95</a>  }
+<a class="ln" id="L96" href="#L96">96</a>}
+</code></pre>
+</html>

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/reset.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/reset.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// The reset of a run (src/run.taut `take_keys`, F5 on a window): the engine</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// the run loop puts in place of the running one when the host reports the</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// reset key, from the content installed last. After the reset the worlds go</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// the way a fresh start goes, tick by tick; the reset key does not reach</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// content while the other keys of the same reply reach the new engine; a</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// continuation parked before the reset does not resume after it; and the</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// heap passes its check. Run from thirsty/, with read access to the games</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// and fixtures and permission to invoke the compiler.</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, proc_run, stop }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { parse_project, render_settings, with_packages }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;../src/run.taut&quot;</span> { <span class="ty">Content</span>, reset_key, take_keys }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { dump_of, heap_check, parked_in, planned_ahead, started, step }
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L22" href="#L22">22</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L23" href="#L23">23</a>}
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// The content of the game at `root`, with its render MODs when `view`, as the</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// run loop keeps it.</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">fn</span> <span class="fn">content</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">view</span>: <span class="ty">Bool</span>): <span class="ty">Content</span> ! {
+<a class="ln" id="L28" href="#L28">28</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L29" href="#L29">29</a>} {
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">handle</span> {
+<a class="ln" id="L31" href="#L31">31</a>    <span class="kw">let</span> source := <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/Thirsty.eure&quot;</span>))
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">let</span> authored := <a href="#L21"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(source))
+<a class="ln" id="L33" href="#L33">33</a>    <span class="kw">let</span> project := <span class="kw">if</span> view { <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(authored, <span class="fn">List::append</span>(authored.packages, <a href="#L21"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L87"><span class="fn">render_settings</span></a>(source)).mods)) } <span class="kw">else</span> { authored }
+<a class="ln" id="L34" href="#L34">34</a>    <span class="ty">Content</span> { project: project, compiled: <a href="#L21"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages)) }
+<a class="ln" id="L35" href="#L35">35</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="com">// A new engine as the start makes it.</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">fn</span> <span class="fn">fresh</span>(<span class="var">c</span>: &amp;<span class="ty">Content</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">var</span> e := <a href="#L21"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(c.project, c.compiled))
+<a class="ln" id="L41" href="#L41">41</a>  <a href="../cases/harness.taut.html#L39"><span class="fn">planned_ahead</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L42" href="#L42">42</a>  e
+<a class="ln" id="L43" href="#L43">43</a>}
+<a class="ln" id="L44" href="#L44">44</a>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">fn</span> <span class="fn">ticked</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">at</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">match</span> <a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> e) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [at, <span class="str">&quot;: the step failed: &quot;</span>, m])) }
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;e) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [at, <span class="str">&quot;: &quot;</span>, m])) }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="com">// The dumps before the first tick and after each of `n` ticks.</span>
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">fn</span> <span class="fn">dumps</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div, overflow, scenario_failed} {
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">let</span> now := <a href="#L21"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;e))
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">if</span> n &lt;= <span class="num">0</span> { [now] } <span class="kw">else</span> { <a href="#L45"><span class="fn">ticked</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;the fresh run&quot;</span>); <span class="ty">Cons</span>(now, <a href="#L51"><span class="fn">dumps</span></a>(&amp;<span class="kw">mut</span> e, n - <span class="num">1</span>)) }
+<a class="ln" id="L54" href="#L54">54</a>}
+<a class="ln" id="L55" href="#L55">55</a>
+<a class="ln" id="L56" href="#L56">56</a><span class="com">// The host's reply after a tick, the clock of the profile read as 0.</span>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">fn</span> <span class="fn">keyed</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">c</span>: &amp;<span class="ty">Content</span>, <span class="var">keys</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Bool</span>)): <span class="ty">Bool</span> ! {div, divzero, overflow, scenario_failed} {
+<a class="ln" id="L58" href="#L58">58</a>  <a href="#L21"><span class="fn">result</span></a>(<span class="kw">handle</span> { <a href="../src/run.taut.html#L298"><span class="fn">take_keys</span></a>(&amp;<span class="kw">mut</span> e, &amp;c, keys) } <span class="kw">with</span> { <span class="fn">monotonic_clock</span>(), k =&gt; <span class="fn">k</span>(<span class="num">0</span>) })
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="com">// After the reset: the dump after each tick against the fresh run's.</span>
+<a class="ln" id="L62" href="#L62">62</a><span class="kw">fn</span> <span class="fn">same_as</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">wanted</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">k</span>: i64): <span class="ty">Unit</span> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L63" href="#L63">63</a>  <span class="kw">match</span> wanted {
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L65" href="#L65">65</a>    <span class="ty">Cons</span>(w, rest) =&gt; {
+<a class="ln" id="L66" href="#L66">66</a>      <span class="kw">let</span> at := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;tick &quot;</span>, <span class="fn">Text::of_i64</span>(k), <span class="str">&quot; after the reset&quot;</span>])
+<a class="ln" id="L67" href="#L67">67</a>      <span class="kw">if</span> <a href="#L21"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;e)) != w { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(at, <span class="str">&quot;: the dump differs from the fresh run's&quot;</span>)) }
+<a class="ln" id="L68" href="#L68">68</a>      <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(_, _) =&gt; { <a href="#L45"><span class="fn">ticked</span></a>(&amp;<span class="kw">mut</span> e, at); <a href="#L62"><span class="fn">same_as</span></a>(&amp;<span class="kw">mut</span> e, rest, k + <span class="num">1</span>) } }
+<a class="ln" id="L69" href="#L69">69</a>    }
+<a class="ln" id="L70" href="#L70">70</a>  }
+<a class="ln" id="L71" href="#L71">71</a>}
+<a class="ln" id="L72" href="#L72">72</a>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">fn</span> <span class="fn">reset_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;reset.taut::after a reset the run goes as a fresh start, without the reset key&quot;</span>, () =&gt; {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">handle</span> {
+<a class="ln" id="L76" href="#L76">76</a>    <span class="kw">let</span> c := <a href="#L27"><span class="fn">content</span></a>(<span class="str">&quot;cells&quot;</span>, <span class="kw">true</span>)
+<a class="ln" id="L77" href="#L77">77</a>    <span class="kw">var</span> control := <a href="#L39"><span class="fn">fresh</span></a>(&amp;c)
+<a class="ln" id="L78" href="#L78">78</a>    <span class="kw">let</span> wanted := <a href="#L51"><span class="fn">dumps</span></a>(&amp;<span class="kw">mut</span> control, <span class="num">5</span>)
+<a class="ln" id="L79" href="#L79">79</a>    <span class="kw">var</span> e := <a href="#L39"><span class="fn">fresh</span></a>(&amp;c)
+<a class="ln" id="L80" href="#L80">80</a>    <span class="kw">var</span> i := <span class="num">0</span>
+<a class="ln" id="L81" href="#L81">81</a>    <span class="kw">while</span> i &lt; <span class="num">5</span> { <a href="#L45"><span class="fn">ticked</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;before the reset&quot;</span>); i := i + <span class="num">1</span> }
+<a class="ln" id="L82" href="#L82">82</a>    <span class="com">// Other keys alone go to the render world; the reset key is not one of them.</span>
+<a class="ln" id="L83" href="#L83">83</a>    <span class="fn">expect</span>(<span class="fn">not</span>(<a href="#L57"><span class="fn">keyed</span></a>(&amp;<span class="kw">mut</span> e, &amp;c, [#(<span class="str">&quot;Code(KeyQ)&quot;</span>, <span class="kw">true</span>)])), <span class="str">&quot;a key that is not the reset key does not reset&quot;</span>)
+<a class="ln" id="L84" href="#L84">84</a>    <span class="fn">expect</span>(<span class="fn">List::length</span>(e.requests) == <span class="ty">Succ</span>(<span class="ty">Zero</span>), <span class="str">&quot;the key went to the render world's inbox&quot;</span>)
+<a class="ln" id="L85" href="#L85">85</a>    <a href="#L45"><span class="fn">ticked</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;the tick that reads the key&quot;</span>)
+<a class="ln" id="L86" href="#L86">86</a>    <span class="fn">expect</span>(<a href="#L57"><span class="fn">keyed</span></a>(&amp;<span class="kw">mut</span> e, &amp;c, [#(<a href="../src/run.taut.html#L261"><span class="fn">reset_key</span></a>(), <span class="kw">true</span>), #(<a href="../src/run.taut.html#L261"><span class="fn">reset_key</span></a>(), <span class="kw">false</span>)]), <span class="str">&quot;the reset key resets&quot;</span>)
+<a class="ln" id="L87" href="#L87">87</a>    <span class="fn">expect</span>(<span class="kw">match</span> e.requests { <span class="ty">Nil</span> =&gt; <span class="kw">true</span>, _ =&gt; <span class="kw">false</span> }, <span class="str">&quot;the reset key did not reach content&quot;</span>)
+<a class="ln" id="L88" href="#L88">88</a>    <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;e) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;after the reset: &quot;</span>, m)) }
+<a class="ln" id="L89" href="#L89">89</a>    <a href="#L62"><span class="fn">same_as</span></a>(&amp;<span class="kw">mut</span> e, wanted, <span class="num">0</span>)
+<a class="ln" id="L90" href="#L90">90</a>    <span class="fn">expect</span>(<span class="fn">not</span>(<a href="#L57"><span class="fn">keyed</span></a>(&amp;<span class="kw">mut</span> e, &amp;c, [#(<a href="../src/run.taut.html#L261"><span class="fn">reset_key</span></a>(), <span class="kw">false</span>)])), <span class="str">&quot;a release of the reset key alone does not reset&quot;</span>)
+<a class="ln" id="L91" href="#L91">91</a>    <span class="com">// The other keys of the reply that resets reach the new engine.</span>
+<a class="ln" id="L92" href="#L92">92</a>    <span class="fn">expect</span>(<a href="#L57"><span class="fn">keyed</span></a>(&amp;<span class="kw">mut</span> e, &amp;c, [#(<a href="../src/run.taut.html#L261"><span class="fn">reset_key</span></a>(), <span class="kw">true</span>), #(<span class="str">&quot;Code(KeyQ)&quot;</span>, <span class="kw">true</span>)]), <span class="str">&quot;the reset key resets among others&quot;</span>)
+<a class="ln" id="L93" href="#L93">93</a>    <span class="fn">expect</span>(<span class="fn">List::length</span>(e.requests) == <span class="ty">Succ</span>(<span class="ty">Zero</span>), <span class="str">&quot;the other key reached the new engine&quot;</span>)
+<a class="ln" id="L94" href="#L94">94</a>    <span class="fn">expect</span>(e.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, e.diagnostics))
+<a class="ln" id="L95" href="#L95">95</a>  } <span class="kw">with</span> {
+<a class="ln" id="L96" href="#L96">96</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L97" href="#L97">97</a>  }
+<a class="ln" id="L98" href="#L98">98</a>})
+<a class="ln" id="L99" href="#L99">99</a>}
+<a class="ln" id="L100" href="#L100">100</a>
+<a class="ln" id="L101" href="#L101">101</a><span class="kw">fn</span> <span class="fn">reset_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;reset.taut::a continuation parked before a reset does not resume after it&quot;</span>, () =&gt; {
+<a class="ln" id="L103" href="#L103">103</a>  <span class="kw">handle</span> {
+<a class="ln" id="L104" href="#L104">104</a>    <span class="com">// fixtures/reloading: `sit` starts `rest` at tick 1, which writes 1 and parks in wait(2).</span>
+<a class="ln" id="L105" href="#L105">105</a>    <span class="kw">let</span> c := <a href="#L27"><span class="fn">content</span></a>(<span class="str">&quot;fixtures/reloading&quot;</span>, <span class="kw">false</span>)
+<a class="ln" id="L106" href="#L106">106</a>    <span class="kw">var</span> control := <a href="#L39"><span class="fn">fresh</span></a>(&amp;c)
+<a class="ln" id="L107" href="#L107">107</a>    <span class="kw">let</span> wanted := <a href="#L51"><span class="fn">dumps</span></a>(&amp;<span class="kw">mut</span> control, <span class="num">5</span>)
+<a class="ln" id="L108" href="#L108">108</a>    <span class="kw">var</span> e := <a href="#L39"><span class="fn">fresh</span></a>(&amp;c)
+<a class="ln" id="L109" href="#L109">109</a>    <a href="#L45"><span class="fn">ticked</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;before the reset&quot;</span>)
+<a class="ln" id="L110" href="#L110">110</a>    <span class="fn">expect</span>(<span class="fn">Nat::eq</span>(<a href="../cases/harness.taut.html#L165"><span class="fn">parked_in</span></a>(&amp;e, <span class="str">&quot;main&quot;</span>), <span class="ty">Succ</span>(<span class="ty">Zero</span>)), <span class="str">&quot;a call is parked before the reset&quot;</span>)
+<a class="ln" id="L111" href="#L111">111</a>    <span class="fn">expect</span>(<a href="#L57"><span class="fn">keyed</span></a>(&amp;<span class="kw">mut</span> e, &amp;c, [#(<a href="../src/run.taut.html#L261"><span class="fn">reset_key</span></a>(), <span class="kw">true</span>)]), <span class="str">&quot;the reset key resets&quot;</span>)
+<a class="ln" id="L112" href="#L112">112</a>    <span class="fn">expect</span>(<span class="fn">Nat::eq</span>(<a href="../cases/harness.taut.html#L165"><span class="fn">parked_in</span></a>(&amp;e, <span class="str">&quot;main&quot;</span>), <span class="ty">Zero</span>), <span class="str">&quot;nothing is parked after the reset&quot;</span>)
+<a class="ln" id="L113" href="#L113">113</a>    <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;e) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;after the reset: &quot;</span>, m)) }
+<a class="ln" id="L114" href="#L114">114</a>    <a href="#L62"><span class="fn">same_as</span></a>(&amp;<span class="kw">mut</span> e, wanted, <span class="num">0</span>)
+<a class="ln" id="L115" href="#L115">115</a>    <span class="fn">expect</span>(e.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, e.diagnostics))
+<a class="ln" id="L116" href="#L116">116</a>  } <span class="kw">with</span> {
+<a class="ln" id="L117" href="#L117">117</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L118" href="#L118">118</a>  }
+<a class="ln" id="L119" href="#L119">119</a>})
+<a class="ln" id="L120" href="#L120">120</a>}
+<a class="ln" id="L121" href="#L121">121</a>
+<a class="ln" id="L122" href="#L122">122</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L123" href="#L123">123</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">reset_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L124" href="#L124">124</a>  <a href="#L73"><span class="fn">reset_test_1</span></a>()
+<a class="ln" id="L125" href="#L125">125</a>  <a href="#L101"><span class="fn">reset_test_2</span></a>()
+<a class="ln" id="L126" href="#L126">126</a>}
+</code></pre>
+</html>

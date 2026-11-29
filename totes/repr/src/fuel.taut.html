@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/fuel.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/fuel.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;memory.taut&quot;</span> { <span class="ty">Memory</span>, read_word, write_word }
+<a class="ln" id="L2" href="#L2">2</a>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// The heap reserves words 0 and 1 for the active invocation. A pure</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// callee's frame saves these two words until the invocation returns.</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Entry</span> { <span class="ty">Entered</span>, <span class="ty">Exceeded</span>, <span class="ty">StepLimit</span>, <span class="ty">MissingFuel</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Fuel</span> { steps: u64, back: u64 }
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">initial</span>(<span class="var">back</span>: i64): <a href="#L6"><span class="ty">Fuel</span></a> {
+<a class="ln" id="L9" href="#L9">9</a>  <span class="ty">Fuel</span> { steps: <span class="num">10000000000</span>, back: <span class="kw">if</span> back &gt; <span class="num">0</span> { <span class="fn">U64::of_i64</span>(back) } <span class="kw">else</span> { <span class="num">0</span> } }
+<a class="ln" id="L10" href="#L10">10</a>}
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">current</span>(<span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>): <span class="ty">Option</span>(<a href="#L6"><span class="ty">Fuel</span></a>) {
+<a class="ln" id="L13" href="#L13">13</a>  <span class="kw">match</span> #(<a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, <span class="num">0</span>), <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, <span class="num">1</span>)) {
+<a class="ln" id="L14" href="#L14">14</a>    #(<span class="ty">Some</span>(s), <span class="ty">Some</span>(b)) =&gt; <span class="ty">Some</span>(<span class="ty">Fuel</span> { steps: s, back: b })
+<a class="ln" id="L15" href="#L15">15</a>    _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L16" href="#L16">16</a>  }
+<a class="ln" id="L17" href="#L17">17</a>}
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">install</span>(<span class="var">m</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, <span class="var">f</span>: <a href="#L6"><span class="ty">Fuel</span></a>): <span class="ty">Bool</span> {
+<a class="ln" id="L20" href="#L20">20</a>  <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, <span class="num">1</span>, f.back) &amp;&amp; <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, <span class="num">0</span>, f.steps)
+<a class="ln" id="L21" href="#L21">21</a>}
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">enter</span>(<span class="var">m</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, <span class="var">same_owner_back_edge</span>: <span class="ty">Bool</span>): <a href="#L5"><span class="ty">Entry</span></a> ! {overflow} {
+<a class="ln" id="L24" href="#L24">24</a>  <span class="kw">match</span> <a href="#L12"><span class="fn">current</span></a>(&amp;m) {
+<a class="ln" id="L25" href="#L25">25</a>    <span class="ty">None</span> =&gt; <a href="#L5"><span class="ty">MissingFuel</span></a>
+<a class="ln" id="L26" href="#L26">26</a>    <span class="ty">Some</span>(f) =&gt; <span class="kw">if</span> same_owner_back_edge &amp;&amp; f.back == <span class="num">0</span> { <a href="#L5"><span class="ty">Exceeded</span></a> } <span class="kw">else</span> <span class="kw">if</span> f.steps == <span class="num">0</span> { <a href="#L5"><span class="ty">StepLimit</span></a> } <span class="kw">else</span> {
+<a class="ln" id="L27" href="#L27">27</a>      <span class="kw">let</span> next := <span class="ty">Fuel</span> {
+<a class="ln" id="L28" href="#L28">28</a>        steps: f.steps - <span class="num">1</span>,
+<a class="ln" id="L29" href="#L29">29</a>        back: <span class="kw">if</span> same_owner_back_edge { f.back - <span class="num">1</span> } <span class="kw">else</span> { f.back }
+<a class="ln" id="L30" href="#L30">30</a>      }
+<a class="ln" id="L31" href="#L31">31</a>      <span class="kw">if</span> <a href="#L19"><span class="fn">install</span></a>(&amp;<span class="kw">mut</span> m, next) { <a href="#L5"><span class="ty">Entered</span></a> } <span class="kw">else</span> { <a href="#L5"><span class="ty">MissingFuel</span></a> }
+<a class="ln" id="L32" href="#L32">32</a>    }
+<a class="ln" id="L33" href="#L33">33</a>  }
+<a class="ln" id="L34" href="#L34">34</a>}
+<a class="ln" id="L35" href="#L35">35</a>
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">enter_pure</span>(<span class="var">m</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>): <span class="ty">Option</span>(<a href="#L6"><span class="ty">Fuel</span></a>) ! {overflow} {
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">match</span> <a href="#L12"><span class="fn">current</span></a>(&amp;m) {
+<a class="ln" id="L38" href="#L38">38</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L39" href="#L39">39</a>    <span class="ty">Some</span>(parent) =&gt; {
+<a class="ln" id="L40" href="#L40">40</a>      <span class="kw">let</span> ok := <a href="#L19"><span class="fn">install</span></a>(&amp;<span class="kw">mut</span> m, <span class="ty">Fuel</span> { steps: <span class="num">10000000000</span>, back: parent.back })
+<a class="ln" id="L41" href="#L41">41</a>      <span class="kw">match</span> <a href="#L23"><span class="fn">enter</span></a>(&amp;<span class="kw">mut</span> m, <span class="kw">false</span>) { <span class="ty">Entered</span> =&gt; <span class="ty">Some</span>(parent), _ =&gt; <span class="ty">None</span> }
+<a class="ln" id="L42" href="#L42">42</a>    }
+<a class="ln" id="L43" href="#L43">43</a>  }
+<a class="ln" id="L44" href="#L44">44</a>}
+</code></pre>
+</html>

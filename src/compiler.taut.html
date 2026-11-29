@@ -1,0 +1,1114 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/compiler.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/compiler.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> api::text { glue, replace, split_text }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;io.taut&quot;</span> { die, list_dir, make_dir, read, remove, run_program, temp_dir, write }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> std::data { <span class="ty">Option</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> eure::eure { parse }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> eure::value { <span class="ty">Key</span>, <span class="ty">Node</span>, as_entries, as_items, as_text, at }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> nir::blocks { b_children }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> nir::model { <span class="ty">NArg</span>, <span class="ty">NExport</span>, <span class="ty">NExpr</span>, <span class="ty">NKind</span>, <span class="ty">NOp</span>, <span class="ty">NOpArm</span>, <span class="ty">NPackage</span>, <span class="ty">NQuant</span>, <span class="ty">NStmt</span>, <span class="ty">NTy</span>, n_ty_eq }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> nir::read { nir_read }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> nir::syntax { nir, <span class="ty">nir::Closed</span> }
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">SourceFile</span> { path: <span class="ty">Text</span>, contents: <span class="ty">Text</span> }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">EntryKind</span> {
+<a class="ln" id="L18" href="#L18">18</a>  <span class="com">// The function a `SystemRegistration` (`@system!`) names as `run`: a system.</span>
+<a class="ln" id="L19" href="#L19">19</a>  <span class="ty">SystemEntry</span>
+<a class="ln" id="L20" href="#L20">20</a>  <span class="com">// A `ScheduleDeclaration`.</span>
+<a class="ln" id="L21" href="#L21">21</a>  <span class="ty">ScheduleEntry</span>
+<a class="ln" id="L22" href="#L22">22</a>  <span class="com">// A `Declaration` (`@entity!`), or a `List(Declaration)` a member computes.</span>
+<a class="ln" id="L23" href="#L23">23</a>  <span class="ty">EntitiesEntry</span>
+<a class="ln" id="L24" href="#L24">24</a>  <span class="com">// A `ComponentType`: `Component(T)::registered()` of the instance `@component!` writes.</span>
+<a class="ln" id="L25" href="#L25">25</a>  <span class="ty">ComponentsEntry</span>
+<a class="ln" id="L26" href="#L26">26</a>  <span class="com">// A `WorldDeclaration` or `NamespaceDeclaration` (`@world!`, `@namespace!`).</span>
+<a class="ln" id="L27" href="#L27">27</a>  <span class="ty">WorldsEntry</span>
+<a class="ln" id="L28" href="#L28">28</a>  <span class="com">// The `placement` of a system's or trigger's registration, or</span>
+<a class="ln" id="L29" href="#L29">29</a>  <span class="com">// `thirsty_placement_&lt;name&gt;()` of an action: where it runs.</span>
+<a class="ln" id="L30" href="#L30">30</a>  <span class="ty">PlacementEntry</span>
+<a class="ln" id="L31" href="#L31">31</a>  <span class="com">// `thirsty_action_&lt;name&gt;(arg)` (`@effect!`): the handler that names a game action.</span>
+<a class="ln" id="L32" href="#L32">32</a>  <span class="ty">ActionEntry</span>
+<a class="ln" id="L33" href="#L33">33</a>  <span class="com">// The function a `TriggerRegistration` (`@trigger!`) names as `run`: a</span>
+<a class="ln" id="L34" href="#L34">34</a>  <span class="com">// trigger, called with its event.</span>
+<a class="ln" id="L35" href="#L35">35</a>  <span class="ty">TriggerEntry</span>
+<a class="ln" id="L36" href="#L36">36</a>  <span class="com">// That trigger starts independently (`after_commit`, declarations.md 「trigger」).</span>
+<a class="ln" id="L37" href="#L37">37</a>  <span class="ty">StartEntry</span>
+<a class="ln" id="L38" href="#L38">38</a>  <span class="com">// The `subscription` of that trigger: a `PhaseSubscription`, if any.</span>
+<a class="ln" id="L39" href="#L39">39</a>  <span class="ty">SubscriptionEntry</span>
+<a class="ln" id="L40" href="#L40">40</a>  <span class="com">// The `runs` of a system: what decides where it starts (src/program.taut `RunRule`).</span>
+<a class="ln" id="L41" href="#L41">41</a>  <span class="ty">RunsEntry</span>
+<a class="ln" id="L42" href="#L42">42</a>  <span class="com">// The `reads` of a system or trigger: its `WorldRead`s.</span>
+<a class="ln" id="L43" href="#L43">43</a>  <span class="ty">ReadsEntry</span>
+<a class="ln" id="L44" href="#L44">44</a>}
+<a class="ln" id="L45" href="#L45">45</a>
+<a class="ln" id="L46" href="#L46">46</a><span class="com">// `item`: how the entry gives its values. &quot;&quot; is a list (`List(Declaration)`);</span>
+<a class="ln" id="L47" href="#L47">47</a><span class="com">// &quot;one&quot; is one value; &quot;RegisteredWorld&quot; / &quot;RegisteredNamespace&quot; is a</span>
+<a class="ln" id="L48" href="#L48">48</a><span class="com">// declaration given as that `WorldRegistration` (src/compiler.taut</span>
+<a class="ln" id="L49" href="#L49">49</a><span class="com">// `typed_entry`). `part`: the field of the value that is the entry (&quot;&quot; for</span>
+<a class="ln" id="L50" href="#L50">50</a><span class="com">// the whole value): the parts of a system's or trigger's registration.</span>
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">CompiledEntry</span> { kind: <a href="#L17"><span class="ty">EntryKind</span></a>, name: <span class="ty">Text</span>, id: <span class="ty">Nat</span>, item: <span class="ty">Text</span>, part: <span class="ty">Text</span> }
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">CompiledAction</span> {
+<a class="ln" id="L53" href="#L53">53</a>  registration: <span class="ty">Text</span>,
+<a class="ln" id="L54" href="#L54">54</a>  operation: <span class="ty">Text</span>,
+<a class="ln" id="L55" href="#L55">55</a>  owner: <span class="ty">Text</span>,
+<a class="ln" id="L56" href="#L56">56</a>}
+<a class="ln" id="L57" href="#L57">57</a>
+<a class="ln" id="L58" href="#L58">58</a><span class="com">// `events`: the first parameter type of each trigger entry, by registration name;</span>
+<a class="ln" id="L59" href="#L59">59</a><span class="com">// the engine reads the event a trigger subscribes to from it.</span>
+<a class="ln" id="L60" href="#L60">60</a><span class="com">// `packages`: the directories of the MOD members, in their order.</span>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Compiled</span> { nir: <span class="ty">Text</span>, entries: <span class="ty">List</span>(<a href="#L51"><span class="ty">CompiledEntry</span></a>), actions: <span class="ty">List</span>(<a href="#L52"><span class="ty">CompiledAction</span></a>), events: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>), packages: <span class="ty">List</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="com">// `.tauto-syntax` holds the parser tables of a tote's syntaxes, which the</span>
+<a class="ln" id="L64" href="#L64">64</a><span class="com">// compiler reads: they are read too, so that the content cache sees them.</span>
+<a class="ln" id="L65" href="#L65">65</a><span class="kw">fn</span> <span class="fn">excluded</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L66" href="#L66">66</a>  (<span class="fn">Text::starts_with</span>(name, <span class="str">&quot;.&quot;</span>) &amp;&amp; name != <span class="str">&quot;.tauto-syntax&quot;</span>) || name == <span class="str">&quot;target&quot;</span> || name == <span class="str">&quot;node_modules&quot;</span>
+<a class="ln" id="L67" href="#L67">67</a>}
+<a class="ln" id="L68" href="#L68">68</a>
+<a class="ln" id="L69" href="#L69">69</a><span class="kw">fn</span> <span class="fn">scan</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+<a class="ln" id="L70" href="#L70">70</a>  <a href="#L73"><span class="fn">scan_names</span></a>(dir, <a href="../src/io.taut.html#L17"><span class="fn">list_dir</span></a>(dir))
+<a class="ln" id="L71" href="#L71">71</a>}
+<a class="ln" id="L72" href="#L72">72</a>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">fn</span> <span class="fn">scan_names</span>(<span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">match</span> names {
+<a class="ln" id="L75" href="#L75">75</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L76" href="#L76">76</a>    <span class="ty">Cons</span>(name, tail) =&gt; <span class="kw">if</span> <a href="#L65"><span class="fn">excluded</span></a>(name) {
+<a class="ln" id="L77" href="#L77">77</a>      <a href="#L73"><span class="fn">scan_names</span></a>(dir, tail)
+<a class="ln" id="L78" href="#L78">78</a>    } <span class="kw">else</span> {
+<a class="ln" id="L79" href="#L79">79</a>      <span class="kw">let</span> path := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, name])
+<a class="ln" id="L80" href="#L80">80</a>      <span class="kw">let</span> files := <a href="#L86"><span class="fn">scan_path</span></a>(path, name)
+<a class="ln" id="L81" href="#L81">81</a>      <span class="fn">List::append</span>(files, <a href="#L73"><span class="fn">scan_names</span></a>(dir, tail))
+<a class="ln" id="L82" href="#L82">82</a>    }
+<a class="ln" id="L83" href="#L83">83</a>  }
+<a class="ln" id="L84" href="#L84">84</a>}
+<a class="ln" id="L85" href="#L85">85</a>
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">scan_path</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+<a class="ln" id="L87" href="#L87">87</a>  <span class="com">// A symlinked directory can escape the project or point to its ancestor.</span>
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_read_link</span>(path) {
+<a class="ln" id="L89" href="#L89">89</a>    <span class="ty">Err</span>(e) =&gt; <a href="../src/io.taut.html#L6"><span class="fn">die</span></a>(path, e)
+<a class="ln" id="L90" href="#L90">90</a>    <span class="ty">Ok</span>(<span class="ty">Some</span>(_)) =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L91" href="#L91">91</a>    <span class="ty">Ok</span>(<span class="ty">None</span>) =&gt; <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_stat</span>(path) {
+<a class="ln" id="L92" href="#L92">92</a>      <span class="ty">Err</span>(e) =&gt; <a href="../src/io.taut.html#L6"><span class="fn">die</span></a>(path, e)
+<a class="ln" id="L93" href="#L93">93</a>      <span class="ty">Ok</span>(<span class="ty">None</span>) =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L94" href="#L94">94</a>      <span class="ty">Ok</span>(<span class="ty">Some</span>(stat)) =&gt; <span class="kw">match</span> stat.kind {
+<a class="ln" id="L95" href="#L95">95</a>        <span class="ty">IsDir</span> =&gt; <a href="#L69"><span class="fn">scan</span></a>(path)
+<a class="ln" id="L96" href="#L96">96</a>        <span class="ty">IsFile</span> =&gt; <span class="kw">if</span> <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.taut&quot;</span>) || <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.eure&quot;</span>) || <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.tables&quot;</span>) || name == <span class="str">&quot;Tauto.lock&quot;</span> {
+<a class="ln" id="L97" href="#L97">97</a>          <span class="ty">Cons</span>(<span class="ty">SourceFile</span> { path: path, contents: <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(path) }, <span class="ty">Nil</span>)
+<a class="ln" id="L98" href="#L98">98</a>        } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L99" href="#L99">99</a>        <span class="ty">IsOther</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L100" href="#L100">100</a>      }
+<a class="ln" id="L101" href="#L101">101</a>    }
+<a class="ln" id="L102" href="#L102">102</a>  }
+<a class="ln" id="L103" href="#L103">103</a>}
+<a class="ln" id="L104" href="#L104">104</a>
+<a class="ln" id="L105" href="#L105">105</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">source_snapshot</span>(<span class="var">root</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>), <span class="ty">Text</span>) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, div, overflow} {
+<a class="ln" id="L106" href="#L106">106</a>  <span class="kw">handle</span> { <span class="ty">Ok</span>(<a href="#L69"><span class="fn">scan</span></a>(root)) } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L107" href="#L107">107</a>}
+<a class="ln" id="L108" href="#L108">108</a>
+<a class="ln" id="L109" href="#L109">109</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">same_source_snapshot</span>(<span class="var">a</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>), <span class="var">b</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L110" href="#L110">110</a>  <span class="kw">match</span> a {
+<a class="ln" id="L111" href="#L111">111</a>    <span class="ty">Nil</span> =&gt; <span class="kw">match</span> b {
+<a class="ln" id="L112" href="#L112">112</a>      <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L113" href="#L113">113</a>      <span class="ty">Cons</span>(_, _) =&gt; <span class="kw">false</span>
+<a class="ln" id="L114" href="#L114">114</a>    }
+<a class="ln" id="L115" href="#L115">115</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">match</span> b {
+<a class="ln" id="L116" href="#L116">116</a>      <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L117" href="#L117">117</a>      <span class="ty">Cons</span>(g, tail) =&gt; f.path == g.path &amp;&amp; f.contents == g.contents &amp;&amp; <a href="#L109"><span class="fn">same_source_snapshot</span></a>(rest, tail)
+<a class="ln" id="L118" href="#L118">118</a>    }
+<a class="ln" id="L119" href="#L119">119</a>  }
+<a class="ln" id="L120" href="#L120">120</a>}
+<a class="ln" id="L121" href="#L121">121</a>
+<a class="ln" id="L122" href="#L122">122</a><span class="kw">mutual</span> {
+<a class="ln" id="L123" href="#L123">123</a>  <span class="kw">fn</span> <span class="fn">action_arms</span>(<span class="var">e</span>: <span class="ty">NExpr</span>): <span class="ty">List</span>(<span class="ty">Nat</span>) ! {div} {
+<a class="ln" id="L124" href="#L124">124</a>    <span class="kw">let</span> children := <a href="#L131"><span class="fn">arms_in_children</span></a>(<span class="fn">b_children</span>(e, <span class="kw">false</span>))
+<a class="ln" id="L125" href="#L125">125</a>    <span class="kw">match</span> e.kind {
+<a class="ln" id="L126" href="#L126">126</a>      <span class="ty">NHandleOf</span>(h) =&gt; <span class="fn">List::append</span>(<span class="fn">List::map</span>((<span class="var">arm</span>: <span class="ty">NOpArm</span>) =&gt; arm.op, h.arms), children)
+<a class="ln" id="L127" href="#L127">127</a>      _ =&gt; children
+<a class="ln" id="L128" href="#L128">128</a>    }
+<a class="ln" id="L129" href="#L129">129</a>  }
+<a class="ln" id="L130" href="#L130">130</a>
+<a class="ln" id="L131" href="#L131">131</a>  <span class="kw">fn</span> <span class="fn">arms_in_children</span>(<span class="var">values</span>: <span class="ty">List</span>(<span class="ty">NExpr</span>)): <span class="ty">List</span>(<span class="ty">Nat</span>) ! {div} {
+<a class="ln" id="L132" href="#L132">132</a>    <span class="kw">match</span> values {
+<a class="ln" id="L133" href="#L133">133</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L134" href="#L134">134</a>      <span class="ty">Cons</span>(e, rest) =&gt; <span class="fn">List::append</span>(<a href="#L123"><span class="fn">action_arms</span></a>(e), <a href="#L131"><span class="fn">arms_in_children</span></a>(rest))
+<a class="ln" id="L135" href="#L135">135</a>    }
+<a class="ln" id="L136" href="#L136">136</a>  }
+<a class="ln" id="L137" href="#L137">137</a>}
+<a class="ln" id="L138" href="#L138">138</a>
+<a class="ln" id="L139" href="#L139">139</a><span class="kw">fn</span> <span class="fn">action_fn</span>(<span class="var">fns</span>: <span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">id</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(<span class="ty">NFn</span>) {
+<a class="ln" id="L140" href="#L140">140</a>  <span class="kw">match</span> fns {
+<a class="ln" id="L141" href="#L141">141</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L142" href="#L142">142</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> <span class="fn">Nat::eq</span>(f.id,id) { <span class="ty">Some</span>(f) } <span class="kw">else</span> { <a href="#L139"><span class="fn">action_fn</span></a>(rest,id) }
+<a class="ln" id="L143" href="#L143">143</a>  }
+<a class="ln" id="L144" href="#L144">144</a>}
+<a class="ln" id="L145" href="#L145">145</a>
+<a class="ln" id="L146" href="#L146">146</a><span class="kw">fn</span> <span class="fn">action_type</span>(<span class="var">datas</span>: <span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">NData</span>) {
+<a class="ln" id="L147" href="#L147">147</a>  <span class="kw">match</span> datas {
+<a class="ln" id="L148" href="#L148">148</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L149" href="#L149">149</a>    <span class="ty">Cons</span>(d, rest) =&gt; <span class="kw">if</span> d.name == name { <span class="ty">Some</span>(d) } <span class="kw">else</span> { <a href="#L146"><span class="fn">action_type</span></a>(rest,name) }
+<a class="ln" id="L150" href="#L150">150</a>  }
+<a class="ln" id="L151" href="#L151">151</a>}
+<a class="ln" id="L152" href="#L152">152</a>
+<a class="ln" id="L153" href="#L153">153</a><span class="kw">fn</span> <span class="fn">matching_ops</span>(<span class="var">ops</span>: <span class="ty">List</span>(<span class="ty">NOp</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">NOp</span>) {
+<a class="ln" id="L154" href="#L154">154</a>  <span class="kw">match</span> ops {
+<a class="ln" id="L155" href="#L155">155</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L156" href="#L156">156</a>    <span class="ty">Cons</span>(op, rest) =&gt; {
+<a class="ln" id="L157" href="#L157">157</a>      <span class="kw">let</span> remaining := <a href="#L153"><span class="fn">matching_ops</span></a>(rest,name)
+<a class="ln" id="L158" href="#L158">158</a>      <span class="kw">if</span> op.name == name { <span class="ty">Cons</span>(op,remaining) } <span class="kw">else</span> { remaining }
+<a class="ln" id="L159" href="#L159">159</a>    }
+<a class="ln" id="L160" href="#L160">160</a>  }
+<a class="ln" id="L161" href="#L161">161</a>}
+<a class="ln" id="L162" href="#L162">162</a>
+<a class="ln" id="L163" href="#L163">163</a><span class="kw">fn</span> <span class="fn">branch_named</span>(<span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">compiled</span>: <span class="ty">Text</span>, <span class="var">leaf</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L164" href="#L164">164</a>  compiled == leaf || compiled == <span class="fn">concat</span>(<span class="fn">concat</span>(owner,<span class="str">&quot;::&quot;</span>),leaf)
+<a class="ln" id="L165" href="#L165">165</a>}
+<a class="ln" id="L166" href="#L166">166</a>
+<a class="ln" id="L167" href="#L167">167</a><span class="kw">fn</span> <span class="fn">valid_action_shape</span>(<span class="var">pkg</span>: <span class="ty">NPackage</span>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">result</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L168" href="#L168">168</a>  <span class="kw">match</span> <a href="#L146"><span class="fn">action_type</span></a>(pkg.datas,owner) {
+<a class="ln" id="L169" href="#L169">169</a>    <span class="ty">Some</span>(data) =&gt; <span class="kw">match</span> data.ctors {
+<a class="ln" id="L170" href="#L170">170</a>      <span class="ty">Cons</span>(exec, <span class="ty">Cons</span>(ret, <span class="ty">Nil</span>)) =&gt; <span class="kw">match</span> #(exec.fields,ret.fields) {
+<a class="ln" id="L171" href="#L171">171</a>        #(<span class="ty">Cons</span>(input,<span class="ty">Nil</span>), <span class="ty">Cons</span>(output,<span class="ty">Nil</span>)) =&gt;
+<a class="ln" id="L172" href="#L172">172</a>          <span class="fn">not</span>(data.is_struct) &amp;&amp; <a href="#L163"><span class="fn">branch_named</span></a>(owner,exec.name,<span class="str">&quot;Execute&quot;</span>) &amp;&amp;
+<a class="ln" id="L173" href="#L173">173</a>          <a href="#L163"><span class="fn">branch_named</span></a>(owner,ret.name,<span class="str">&quot;Ret&quot;</span>) &amp;&amp; <span class="fn">n_ty_eq</span>(input.ty,ty) &amp;&amp; <span class="fn">n_ty_eq</span>(output.ty,result)
+<a class="ln" id="L174" href="#L174">174</a>        _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L175" href="#L175">175</a>      }
+<a class="ln" id="L176" href="#L176">176</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L177" href="#L177">177</a>    }
+<a class="ln" id="L178" href="#L178">178</a>    <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L179" href="#L179">179</a>  }
+<a class="ln" id="L180" href="#L180">180</a>}
+<a class="ln" id="L181" href="#L181">181</a>
+<a class="ln" id="L182" href="#L182">182</a><span class="kw">fn</span> <span class="fn">supported_action_quant</span>(<span class="var">quant</span>: <span class="ty">NQuant</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L183" href="#L183">183</a>  <span class="kw">match</span> quant {
+<a class="ln" id="L184" href="#L184">184</a>    <span class="ty">NQDirect</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L185" href="#L185">185</a>    <span class="ty">NQAtMostOne</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L186" href="#L186">186</a>    <span class="ty">NQMany</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L187" href="#L187">187</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L188" href="#L188">188</a>  }
+<a class="ln" id="L189" href="#L189">189</a>}
+<a class="ln" id="L190" href="#L190">190</a>
+<a class="ln" id="L191" href="#L191">191</a><span class="kw">fn</span> <span class="fn">resolve_action</span>(<span class="var">pkg</span>: <span class="ty">NPackage</span>, <span class="var">entry</span>: <a href="#L51"><span class="ty">CompiledEntry</span></a>): <span class="ty">Result</span>(<a href="#L52"><span class="ty">CompiledAction</span></a>, <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L192" href="#L192">192</a>  <span class="kw">let</span> invalid := <span class="fn">concat</span>(<span class="str">&quot;invalid compiled action registration: &quot;</span>, entry.name)
+<a class="ln" id="L193" href="#L193">193</a>  <span class="kw">match</span> <a href="#L139"><span class="fn">action_fn</span></a>(pkg.fns,entry.id) {
+<a class="ln" id="L194" href="#L194">194</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(invalid)
+<a class="ln" id="L195" href="#L195">195</a>    <span class="ty">Some</span>(f) =&gt; <span class="kw">match</span> #(f.params,<a href="#L123"><span class="fn">action_arms</span></a>(f.body)) {
+<a class="ln" id="L196" href="#L196">196</a>      #(<span class="ty">Cons</span>(input,<span class="ty">Nil</span>),<span class="ty">Cons</span>(which,<span class="ty">Nil</span>)) =&gt; <span class="kw">match</span> <span class="fn">List::nth</span>(pkg.ops,which) {
+<a class="ln" id="L197" href="#L197">197</a>        <span class="ty">Some</span>(op) =&gt; <span class="kw">match</span> #(<a href="#L153"><span class="fn">matching_ops</span></a>(pkg.ops,op.name),op.params,op.result) {
+<a class="ln" id="L198" href="#L198">198</a>          #(<span class="ty">Cons</span>(_,<span class="ty">Nil</span>),<span class="ty">Cons</span>(ty,<span class="ty">Nil</span>),<span class="ty">NData</span>(owner,<span class="ty">Nil</span>)) =&gt;
+<a class="ln" id="L199" href="#L199">199</a>            <span class="kw">if</span> <a href="#L182"><span class="fn">supported_action_quant</span></a>(op.quant) &amp;&amp; <span class="fn">n_ty_eq</span>(ty,input.ty) &amp;&amp; <a href="#L167"><span class="fn">valid_action_shape</span></a>(pkg,owner,ty,f.ret) {
+<a class="ln" id="L200" href="#L200">200</a>              <span class="ty">Ok</span>(<span class="ty">CompiledAction</span> { registration: entry.name, operation: op.name, owner: owner })
+<a class="ln" id="L201" href="#L201">201</a>            } <span class="kw">else</span> { <span class="ty">Err</span>(invalid) }
+<a class="ln" id="L202" href="#L202">202</a>          _ =&gt; <span class="ty">Err</span>(invalid)
+<a class="ln" id="L203" href="#L203">203</a>        }
+<a class="ln" id="L204" href="#L204">204</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(invalid)
+<a class="ln" id="L205" href="#L205">205</a>      }
+<a class="ln" id="L206" href="#L206">206</a>      _ =&gt; <span class="ty">Err</span>(invalid)
+<a class="ln" id="L207" href="#L207">207</a>    }
+<a class="ln" id="L208" href="#L208">208</a>  }
+<a class="ln" id="L209" href="#L209">209</a>}
+<a class="ln" id="L210" href="#L210">210</a>
+<a class="ln" id="L211" href="#L211">211</a><span class="kw">fn</span> <span class="fn">duplicate_action</span>(<span class="var">actions</span>: <span class="ty">List</span>(<a href="#L52"><span class="ty">CompiledAction</span></a>), <span class="var">action</span>: <a href="#L52"><span class="ty">CompiledAction</span></a>): <span class="ty">Bool</span> {
+<a class="ln" id="L212" href="#L212">212</a>  <span class="kw">match</span> actions {
+<a class="ln" id="L213" href="#L213">213</a>    <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L214" href="#L214">214</a>    <span class="ty">Cons</span>(a,rest) =&gt; a.registration == action.registration || a.operation == action.operation ||
+<a class="ln" id="L215" href="#L215">215</a>      <a href="#L211"><span class="fn">duplicate_action</span></a>(rest,action)
+<a class="ln" id="L216" href="#L216">216</a>  }
+<a class="ln" id="L217" href="#L217">217</a>}
+<a class="ln" id="L218" href="#L218">218</a>
+<a class="ln" id="L219" href="#L219">219</a><span class="kw">fn</span> <span class="fn">find_actions</span>(
+<a class="ln" id="L220" href="#L220">220</a>  <span class="var">pkg</span>: <span class="ty">NPackage</span>, <span class="var">entries</span>: <span class="ty">List</span>(<a href="#L51"><span class="ty">CompiledEntry</span></a>), <span class="var">found</span>: <span class="ty">List</span>(<a href="#L52"><span class="ty">CompiledAction</span></a>)
+<a class="ln" id="L221" href="#L221">221</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L52"><span class="ty">CompiledAction</span></a>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L222" href="#L222">222</a>  <span class="kw">match</span> entries {
+<a class="ln" id="L223" href="#L223">223</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(found))
+<a class="ln" id="L224" href="#L224">224</a>    <span class="ty">Cons</span>(entry,rest) =&gt; <span class="kw">match</span> entry.kind {
+<a class="ln" id="L225" href="#L225">225</a>      <span class="ty">ActionEntry</span> =&gt; <span class="kw">match</span> <a href="#L191"><span class="fn">resolve_action</span></a>(pkg,entry) {
+<a class="ln" id="L226" href="#L226">226</a>        <span class="ty">Err</span>(message) =&gt; <span class="ty">Err</span>(message)
+<a class="ln" id="L227" href="#L227">227</a>        <span class="ty">Ok</span>(action) =&gt; <span class="kw">if</span> <a href="#L211"><span class="fn">duplicate_action</span></a>(found,action) {
+<a class="ln" id="L228" href="#L228">228</a>          <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;duplicate action registration: &quot;</span>,action.registration))
+<a class="ln" id="L229" href="#L229">229</a>        } <span class="kw">else</span> { <a href="#L219"><span class="fn">find_actions</span></a>(pkg,rest,<span class="ty">Cons</span>(action,found)) }
+<a class="ln" id="L230" href="#L230">230</a>      }
+<a class="ln" id="L231" href="#L231">231</a>      _ =&gt; <a href="#L219"><span class="fn">find_actions</span></a>(pkg,rest,found)
+<a class="ln" id="L232" href="#L232">232</a>    }
+<a class="ln" id="L233" href="#L233">233</a>  }
+<a class="ln" id="L234" href="#L234">234</a>}
+<a class="ln" id="L235" href="#L235">235</a>
+<a class="ln" id="L236" href="#L236">236</a><span class="kw">fn</span> <span class="fn">trigger_events</span>(<span class="var">fns</span>: <span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">entries</span>: <span class="ty">List</span>(<a href="#L51"><span class="ty">CompiledEntry</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>) {
+<a class="ln" id="L237" href="#L237">237</a>  <span class="kw">match</span> entries {
+<a class="ln" id="L238" href="#L238">238</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L239" href="#L239">239</a>    <span class="ty">Cons</span>(e, rest) =&gt; <span class="kw">match</span> e.kind {
+<a class="ln" id="L240" href="#L240">240</a>      <span class="ty">TriggerEntry</span> =&gt; <span class="kw">match</span> <a href="#L139"><span class="fn">action_fn</span></a>(fns, e.id) {
+<a class="ln" id="L241" href="#L241">241</a>        <span class="ty">Some</span>(f) =&gt; <span class="kw">match</span> f.params {
+<a class="ln" id="L242" href="#L242">242</a>          <span class="ty">Cons</span>(p, _) =&gt; <span class="ty">Cons</span>(#(e.name, p.ty), <a href="#L236"><span class="fn">trigger_events</span></a>(fns, rest))
+<a class="ln" id="L243" href="#L243">243</a>          <span class="ty">Nil</span> =&gt; <a href="#L236"><span class="fn">trigger_events</span></a>(fns, rest)
+<a class="ln" id="L244" href="#L244">244</a>        }
+<a class="ln" id="L245" href="#L245">245</a>        <span class="ty">None</span> =&gt; <a href="#L236"><span class="fn">trigger_events</span></a>(fns, rest)
+<a class="ln" id="L246" href="#L246">246</a>      }
+<a class="ln" id="L247" href="#L247">247</a>      _ =&gt; <a href="#L236"><span class="fn">trigger_events</span></a>(fns, rest)
+<a class="ln" id="L248" href="#L248">248</a>    }
+<a class="ln" id="L249" href="#L249">249</a>  }
+<a class="ln" id="L250" href="#L250">250</a>}
+<a class="ln" id="L251" href="#L251">251</a>
+<a class="ln" id="L252" href="#L252">252</a><span class="kw">fn</span> <span class="fn">compile_to</span>(<span class="var">program</span>: <span class="ty">Text</span>, <span class="var">entry</span>: <span class="ty">Text</span>, <span class="var">output</span>: <span class="ty">Text</span>, <span class="var">exports</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {proc_run, fs_read, div} {
+<a class="ln" id="L253" href="#L253">253</a>  <span class="kw">handle</span> {
+<a class="ln" id="L254" href="#L254">254</a>    <span class="kw">let</span> result := <a href="../src/io.taut.html#L32"><span class="fn">run_program</span></a>(program,<span class="fn">List::append</span>([<span class="str">&quot;build&quot;</span>, <span class="str">&quot;--backend&quot;</span>, <span class="str">&quot;llvm&quot;</span>, <span class="str">&quot;--emit&quot;</span>, <span class="str">&quot;nir&quot;</span>], <span class="fn">List::append</span>(exports, [<span class="str">&quot;-o&quot;</span>, output, entry])))
+<a class="ln" id="L255" href="#L255">255</a>    <span class="kw">match</span> result.status {
+<a class="ln" id="L256" href="#L256">256</a>      <span class="ty">Some</span>(<span class="num">0</span>) =&gt; <span class="ty">Ok</span>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(output))
+<a class="ln" id="L257" href="#L257">257</a>      <span class="ty">Some</span>(code) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [entry, <span class="str">&quot;: compiler exited with &quot;</span>, <span class="fn">Text::of_u64</span>(code), <span class="str">&quot;\n&quot;</span>, result.stderr]))
+<a class="ln" id="L258" href="#L258">258</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [entry, <span class="str">&quot;: compiler interrupted\n&quot;</span>, result.stderr]))
+<a class="ln" id="L259" href="#L259">259</a>    }
+<a class="ln" id="L260" href="#L260">260</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L261" href="#L261">261</a>}
+<a class="ln" id="L262" href="#L262">262</a>
+<a class="ln" id="L263" href="#L263">263</a><span class="kw">fn</span> <span class="fn">manifest_dependencies</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Key</span> × <span class="ty">Node</span>), <span class="ty">Text</span>) ! {fs_read, stop, div} {
+<a class="ln" id="L264" href="#L264">264</a>  <span class="kw">match</span> <span class="fn">parse</span>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(path)) {
+<a class="ln" id="L265" href="#L265">265</a>    <span class="ty">Err</span>(#(_, reason)) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;: &quot;</span>, reason]))
+<a class="ln" id="L266" href="#L266">266</a>    <span class="ty">Ok</span>(doc) =&gt; <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;dependencies&quot;</span>]) {
+<a class="ln" id="L267" href="#L267">267</a>      <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L268" href="#L268">268</a>      <span class="ty">Some</span>(block) =&gt; <span class="kw">match</span> <span class="fn">as_entries</span>(block) {
+<a class="ln" id="L269" href="#L269">269</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;: dependencies must be a map&quot;</span>]))
+<a class="ln" id="L270" href="#L270">270</a>        <span class="ty">Some</span>(entries) =&gt; <span class="ty">Ok</span>(entries)
+<a class="ln" id="L271" href="#L271">271</a>      }
+<a class="ln" id="L272" href="#L272">272</a>    }
+<a class="ln" id="L273" href="#L273">273</a>  }
+<a class="ln" id="L274" href="#L274">274</a>}
+<a class="ln" id="L275" href="#L275">275</a>
+<a class="ln" id="L276" href="#L276">276</a><span class="kw">fn</span> <span class="fn">take_package</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">packages</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<span class="ty">List</span>(<span class="ty">Text</span>)) {
+<a class="ln" id="L277" href="#L277">277</a>  <span class="kw">match</span> packages {
+<a class="ln" id="L278" href="#L278">278</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L279" href="#L279">279</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">if</span> head == path { <span class="ty">Some</span>(tail) } <span class="kw">else</span> {
+<a class="ln" id="L280" href="#L280">280</a>      <span class="kw">match</span> <a href="#L276"><span class="fn">take_package</span></a>(path, tail) {
+<a class="ln" id="L281" href="#L281">281</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L282" href="#L282">282</a>        <span class="ty">Some</span>(rest) =&gt; <span class="ty">Some</span>(<span class="ty">Cons</span>(head, rest))
+<a class="ln" id="L283" href="#L283">283</a>      }
+<a class="ln" id="L284" href="#L284">284</a>    }
+<a class="ln" id="L285" href="#L285">285</a>  }
+<a class="ln" id="L286" href="#L286">286</a>}
+<a class="ln" id="L287" href="#L287">287</a>
+<a class="ln" id="L288" href="#L288">288</a><span class="com">// Resolve project-relative dependency paths using a reversed stack of parts.</span>
+<a class="ln" id="L289" href="#L289">289</a><span class="com">// A path that leaves the project belongs to the dependent tote's infrastructure.</span>
+<a class="ln" id="L290" href="#L290">290</a><span class="kw">fn</span> <span class="fn">local_path</span>(<span class="var">stack</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L291" href="#L291">291</a>  <span class="kw">match</span> parts {
+<a class="ln" id="L292" href="#L292">292</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;/&quot;</span>, <span class="fn">List::reverse</span>(stack)))
+<a class="ln" id="L293" href="#L293">293</a>    <span class="ty">Cons</span>(part, tail) =&gt; <span class="kw">if</span> part == <span class="str">&quot;&quot;</span> || part == <span class="str">&quot;.&quot;</span> {
+<a class="ln" id="L294" href="#L294">294</a>      <a href="#L290"><span class="fn">local_path</span></a>(stack, tail)
+<a class="ln" id="L295" href="#L295">295</a>    } <span class="kw">else</span> <span class="kw">if</span> part == <span class="str">&quot;..&quot;</span> {
+<a class="ln" id="L296" href="#L296">296</a>      <span class="kw">match</span> stack {
+<a class="ln" id="L297" href="#L297">297</a>        <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L298" href="#L298">298</a>        <span class="ty">Cons</span>(_, rest) =&gt; <a href="#L290"><span class="fn">local_path</span></a>(rest, tail)
+<a class="ln" id="L299" href="#L299">299</a>      }
+<a class="ln" id="L300" href="#L300">300</a>    } <span class="kw">else</span> { <a href="#L290"><span class="fn">local_path</span></a>(<span class="ty">Cons</span>(part, stack), tail) }
+<a class="ln" id="L301" href="#L301">301</a>  }
+<a class="ln" id="L302" href="#L302">302</a>}
+<a class="ln" id="L303" href="#L303">303</a>
+<a class="ln" id="L304" href="#L304">304</a><span class="kw">fn</span> <span class="fn">check_local_dependencies</span>(<span class="var">package</span>: <span class="ty">Text</span>, <span class="var">stack</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">dependencies</span>: <span class="ty">List</span>(<span class="ty">Key</span> × <span class="ty">Node</span>), <span class="var">packages</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L305" href="#L305">305</a>  <span class="kw">match</span> dependencies {
+<a class="ln" id="L306" href="#L306">306</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(#())
+<a class="ln" id="L307" href="#L307">307</a>    <span class="ty">Cons</span>(#(_, dependency), tail) =&gt; <span class="kw">match</span> <span class="fn">Option::bind</span>(<span class="fn">at</span>(dependency, [<span class="str">&quot;path&quot;</span>]), as_text) {
+<a class="ln" id="L308" href="#L308">308</a>      <span class="ty">None</span> =&gt; <a href="#L304"><span class="fn">check_local_dependencies</span></a>(package, stack, tail, packages)
+<a class="ln" id="L309" href="#L309">309</a>      <span class="ty">Some</span>(path) =&gt; <span class="kw">if</span> <span class="fn">Text::starts_with</span>(path, <span class="str">&quot;/&quot;</span>) {
+<a class="ln" id="L310" href="#L310">310</a>        <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;content package &quot;</span>, package, <span class="str">&quot; uses an absolute dependency: &quot;</span>, path]))
+<a class="ln" id="L311" href="#L311">311</a>      } <span class="kw">else</span> {
+<a class="ln" id="L312" href="#L312">312</a>        <span class="kw">match</span> <a href="#L290"><span class="fn">local_path</span></a>(stack, <span class="fn">Text::split_on</span>(path, <span class="num">47</span>)) {
+<a class="ln" id="L313" href="#L313">313</a>          <span class="ty">None</span> =&gt; <a href="#L304"><span class="fn">check_local_dependencies</span></a>(package, stack, tail, packages)
+<a class="ln" id="L314" href="#L314">314</a>          <span class="ty">Some</span>(relative) =&gt; <span class="kw">match</span> <a href="#L276"><span class="fn">take_package</span></a>(relative, packages) {
+<a class="ln" id="L315" href="#L315">315</a>            <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;content package &quot;</span>, package, <span class="str">&quot; requires an unlisted package: &quot;</span>, relative]))
+<a class="ln" id="L316" href="#L316">316</a>            <span class="ty">Some</span>(_) =&gt; <a href="#L304"><span class="fn">check_local_dependencies</span></a>(package, stack, tail, packages)
+<a class="ln" id="L317" href="#L317">317</a>          }
+<a class="ln" id="L318" href="#L318">318</a>        }
+<a class="ln" id="L319" href="#L319">319</a>      }
+<a class="ln" id="L320" href="#L320">320</a>    }
+<a class="ln" id="L321" href="#L321">321</a>  }
+<a class="ln" id="L322" href="#L322">322</a>}
+<a class="ln" id="L323" href="#L323">323</a>
+<a class="ln" id="L324" href="#L324">324</a><span class="kw">fn</span> <span class="fn">check_packages</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">remaining</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">packages</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {fs_read, stop, div, overflow} {
+<a class="ln" id="L325" href="#L325">325</a>  <span class="kw">match</span> remaining {
+<a class="ln" id="L326" href="#L326">326</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(#())
+<a class="ln" id="L327" href="#L327">327</a>    <span class="ty">Cons</span>(package, tail) =&gt; <span class="kw">match</span> <a href="#L263"><span class="fn">manifest_dependencies</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/&quot;</span>, package, <span class="str">&quot;/Tauto.eure&quot;</span>])) {
+<a class="ln" id="L328" href="#L328">328</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L329" href="#L329">329</a>      <span class="ty">Ok</span>(dependencies) =&gt; <span class="kw">match</span> <a href="#L304"><span class="fn">check_local_dependencies</span></a>(package, <span class="fn">List::reverse</span>(<span class="fn">Text::split_on</span>(package, <span class="num">47</span>)), dependencies, packages) {
+<a class="ln" id="L330" href="#L330">330</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L331" href="#L331">331</a>        <span class="ty">Ok</span>(_) =&gt; <a href="#L324"><span class="fn">check_packages</span></a>(root, tail, packages)
+<a class="ln" id="L332" href="#L332">332</a>      }
+<a class="ln" id="L333" href="#L333">333</a>    }
+<a class="ln" id="L334" href="#L334">334</a>  }
+<a class="ln" id="L335" href="#L335">335</a>}
+<a class="ln" id="L336" href="#L336">336</a>
+<a class="ln" id="L337" href="#L337">337</a><span class="com">// ---- MODs (eure.md 「content」) ----</span>
+<a class="ln" id="L338" href="#L338">338</a><span class="com">//</span>
+<a class="ln" id="L339" href="#L339">339</a><span class="com">// `content.mods` lists MODs: directories whose `Tauto.eure` is a workspace</span>
+<a class="ln" id="L340" href="#L340">340</a><span class="com">// without a package. The engine writes, under `&lt;root&gt;/target/thirsty/`, a root</span>
+<a class="ln" id="L341" href="#L341">341</a><span class="com">// tote that depends on every member by path and whose `src/main.taut` is</span>
+<a class="ln" id="L342" href="#L342">342</a><span class="com">// `#()`, compiles it with `--export '&lt;tote&gt;::*'` per member, and reads the</span>
+<a class="ln" id="L343" href="#L343">343</a><span class="com">// entries from the exports. A member's package ID is its directory under the</span>
+<a class="ln" id="L344" href="#L344">344</a><span class="com">// game root with `/` written `.` (`trio/systems` is `trio.systems`).</span>
+<a class="ln" id="L345" href="#L345">345</a><span class="com">//</span>
+<a class="ln" id="L346" href="#L346">346</a><span class="com">// Order: the members in the order of `mods`, then of each MOD's `members`;</span>
+<a class="ln" id="L347" href="#L347">347</a><span class="com">// inside a member, the order of its exports (by file path, then by position in the file).</span>
+<a class="ln" id="L348" href="#L348">348</a><span class="com">// Entities spawn in this order.</span>
+<a class="ln" id="L349" href="#L349">349</a>
+<a class="ln" id="L350" href="#L350">350</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Member</span> { dir: <span class="ty">Text</span>, tote: <span class="ty">Text</span> }
+<a class="ln" id="L351" href="#L351">351</a>
+<a class="ln" id="L352" href="#L352">352</a><span class="kw">fn</span> <span class="fn">manifest_of</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">Node</span>, <span class="ty">Text</span>) ! {fs_read, stop, div} {
+<a class="ln" id="L353" href="#L353">353</a>  <span class="kw">match</span> <span class="fn">parse</span>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(path)) {
+<a class="ln" id="L354" href="#L354">354</a>    <span class="ty">Err</span>(#(_, reason)) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;: &quot;</span>, reason]))
+<a class="ln" id="L355" href="#L355">355</a>    <span class="ty">Ok</span>(doc) =&gt; <span class="ty">Ok</span>(doc)
+<a class="ln" id="L356" href="#L356">356</a>  }
+<a class="ln" id="L357" href="#L357">357</a>}
+<a class="ln" id="L358" href="#L358">358</a>
+<a class="ln" id="L359" href="#L359">359</a><span class="kw">fn</span> <span class="fn">texts_of</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">items</span>: <span class="ty">List</span>(<span class="ty">Node</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Text</span>), <span class="ty">Text</span>) {
+<a class="ln" id="L360" href="#L360">360</a>  <span class="kw">match</span> items {
+<a class="ln" id="L361" href="#L361">361</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L362" href="#L362">362</a>    <span class="ty">Cons</span>(item, rest) =&gt; <span class="kw">match</span> <span class="fn">as_text</span>(item) {
+<a class="ln" id="L363" href="#L363">363</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(path, <span class="str">&quot;: workspace.members entries must be strings&quot;</span>))
+<a class="ln" id="L364" href="#L364">364</a>      <span class="ty">Some</span>(t) =&gt; <span class="kw">match</span> <a href="#L359"><span class="fn">texts_of</span></a>(path, rest) {
+<a class="ln" id="L365" href="#L365">365</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L366" href="#L366">366</a>        <span class="ty">Ok</span>(ts) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(t, ts))
+<a class="ln" id="L367" href="#L367">367</a>      }
+<a class="ln" id="L368" href="#L368">368</a>    }
+<a class="ln" id="L369" href="#L369">369</a>  }
+<a class="ln" id="L370" href="#L370">370</a>}
+<a class="ln" id="L371" href="#L371">371</a>
+<a class="ln" id="L372" href="#L372">372</a><span class="kw">fn</span> <span class="fn">mod_members</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="ty">Text</span>) ! {fs_read, stop, div} {
+<a class="ln" id="L373" href="#L373">373</a>  <span class="kw">let</span> path := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/&quot;</span>, dir, <span class="str">&quot;/Tauto.eure&quot;</span>])
+<a class="ln" id="L374" href="#L374">374</a>  <span class="kw">match</span> <a href="#L352"><span class="fn">manifest_of</span></a>(path) {
+<a class="ln" id="L375" href="#L375">375</a>    <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L376" href="#L376">376</a>    <span class="ty">Ok</span>(doc) =&gt; <span class="kw">match</span> <span class="fn">Option::bind</span>(<span class="fn">at</span>(doc, [<span class="str">&quot;workspace&quot;</span>, <span class="str">&quot;members&quot;</span>]), as_items) {
+<a class="ln" id="L377" href="#L377">377</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(path, <span class="str">&quot;: a MOD's Tauto.eure is `workspace { members = [...] }` without a package&quot;</span>))
+<a class="ln" id="L378" href="#L378">378</a>      <span class="ty">Some</span>(items) =&gt; <span class="kw">match</span> <a href="#L359"><span class="fn">texts_of</span></a>(path, items) {
+<a class="ln" id="L379" href="#L379">379</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L380" href="#L380">380</a>        <span class="ty">Ok</span>(names) =&gt; <a href="#L386"><span class="fn">members_named</span></a>(root, dir, names)
+<a class="ln" id="L381" href="#L381">381</a>      }
+<a class="ln" id="L382" href="#L382">382</a>    }
+<a class="ln" id="L383" href="#L383">383</a>  }
+<a class="ln" id="L384" href="#L384">384</a>}
+<a class="ln" id="L385" href="#L385">385</a>
+<a class="ln" id="L386" href="#L386">386</a><span class="kw">fn</span> <span class="fn">members_named</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="ty">Text</span>) ! {fs_read, stop, div} {
+<a class="ln" id="L387" href="#L387">387</a>  <span class="kw">match</span> names {
+<a class="ln" id="L388" href="#L388">388</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L389" href="#L389">389</a>    <span class="ty">Cons</span>(name, rest) =&gt; {
+<a class="ln" id="L390" href="#L390">390</a>      <span class="kw">let</span> member := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, name])
+<a class="ln" id="L391" href="#L391">391</a>      <span class="kw">let</span> path := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/&quot;</span>, member, <span class="str">&quot;/Tauto.eure&quot;</span>])
+<a class="ln" id="L392" href="#L392">392</a>      <span class="kw">match</span> <a href="#L352"><span class="fn">manifest_of</span></a>(path) {
+<a class="ln" id="L393" href="#L393">393</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L394" href="#L394">394</a>        <span class="ty">Ok</span>(doc) =&gt; <span class="kw">match</span> <span class="fn">Option::bind</span>(<span class="fn">at</span>(doc, [<span class="str">&quot;package&quot;</span>, <span class="str">&quot;name&quot;</span>]), as_text) {
+<a class="ln" id="L395" href="#L395">395</a>          <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(path, <span class="str">&quot;: a MOD member needs package.name&quot;</span>))
+<a class="ln" id="L396" href="#L396">396</a>          <span class="ty">Some</span>(tote) =&gt; <span class="kw">match</span> <a href="#L386"><span class="fn">members_named</span></a>(root, dir, rest) {
+<a class="ln" id="L397" href="#L397">397</a>            <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L398" href="#L398">398</a>            <span class="ty">Ok</span>(ms) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(<span class="ty">Member</span> { dir: member, tote: tote }, ms))
+<a class="ln" id="L399" href="#L399">399</a>          }
+<a class="ln" id="L400" href="#L400">400</a>        }
+<a class="ln" id="L401" href="#L401">401</a>      }
+<a class="ln" id="L402" href="#L402">402</a>    }
+<a class="ln" id="L403" href="#L403">403</a>  }
+<a class="ln" id="L404" href="#L404">404</a>}
+<a class="ln" id="L405" href="#L405">405</a>
+<a class="ln" id="L406" href="#L406">406</a><span class="kw">fn</span> <span class="fn">all_members</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="ty">Text</span>) ! {fs_read, stop, div} {
+<a class="ln" id="L407" href="#L407">407</a>  <span class="kw">match</span> mods {
+<a class="ln" id="L408" href="#L408">408</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L409" href="#L409">409</a>    <span class="ty">Cons</span>(m, rest) =&gt; <span class="kw">match</span> <a href="#L372"><span class="fn">mod_members</span></a>(root, m) {
+<a class="ln" id="L410" href="#L410">410</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L411" href="#L411">411</a>      <span class="ty">Ok</span>(ms) =&gt; <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, rest) {
+<a class="ln" id="L412" href="#L412">412</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L413" href="#L413">413</a>        <span class="ty">Ok</span>(more) =&gt; <span class="ty">Ok</span>(<span class="fn">List::append</span>(ms, more))
+<a class="ln" id="L414" href="#L414">414</a>      }
+<a class="ln" id="L415" href="#L415">415</a>    }
+<a class="ln" id="L416" href="#L416">416</a>  }
+<a class="ln" id="L417" href="#L417">417</a>}
+<a class="ln" id="L418" href="#L418">418</a>
+<a class="ln" id="L419" href="#L419">419</a><span class="kw">fn</span> <span class="fn">package_id</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div, overflow} { <span class="fn">replace</span>(dir, <span class="str">&quot;/&quot;</span>, <span class="str">&quot;.&quot;</span>) }
+<a class="ln" id="L420" href="#L420">420</a>
+<a class="ln" id="L421" href="#L421">421</a><span class="com">// `up`: the way from the generated root back to the game root.</span>
+<a class="ln" id="L422" href="#L422">422</a><span class="kw">fn</span> <span class="fn">root_manifest_at</span>(<span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="var">up</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L423" href="#L423">423</a>  <span class="kw">let</span> deps := <span class="fn">List::map</span>((<span class="var">m</span>: <span class="ty">Member</span>) =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;  &quot;</span>, m.tote, <span class="str">&quot; { path = \&quot;&quot;</span>, up, m.dir, <span class="str">&quot;\&quot; }\n&quot;</span>]), members)
+<a class="ln" id="L424" href="#L424">424</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [
+<a class="ln" id="L425" href="#L425">425</a>    <span class="str">&quot;// Written by Thirsty from the MODs in Thirsty.eure; it is rewritten at every compilation.\n&quot;</span>,
+<a class="ln" id="L426" href="#L426">426</a>    <span class="str">&quot;package {\n  name = \&quot;thirsty-content\&quot;\n  version = \&quot;0.1.0\&quot;\n}\n\ndependencies {\n&quot;</span>,
+<a class="ln" id="L427" href="#L427">427</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, deps), <span class="str">&quot;}\n&quot;</span>,
+<a class="ln" id="L428" href="#L428">428</a>  ])
+<a class="ln" id="L429" href="#L429">429</a>}
+<a class="ln" id="L430" href="#L430">430</a>
+<a class="ln" id="L431" href="#L431">431</a><span class="com">// The manifest as the key of the content cache states it: the same for every</span>
+<a class="ln" id="L432" href="#L432">432</a><span class="com">// compilation of these members, wherever its root is written.</span>
+<a class="ln" id="L433" href="#L433">433</a><span class="kw">fn</span> <span class="fn">root_manifest</span>(<span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">Text</span> ! {div} { <a href="#L422"><span class="fn">root_manifest_at</span></a>(members, <span class="str">&quot;../../&quot;</span>) }
+<a class="ln" id="L434" href="#L434">434</a>
+<a class="ln" id="L435" href="#L435">435</a><span class="kw">fn</span> <span class="fn">ensure_dir</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {fs_stat, fs_create_dir, stop, div} {
+<a class="ln" id="L436" href="#L436">436</a>  <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_stat</span>(path) {
+<a class="ln" id="L437" href="#L437">437</a>    <span class="ty">Err</span>(e) =&gt; <a href="../src/io.taut.html#L6"><span class="fn">die</span></a>(path, e)
+<a class="ln" id="L438" href="#L438">438</a>    <span class="ty">Ok</span>(<span class="ty">Some</span>(_)) =&gt; #()
+<a class="ln" id="L439" href="#L439">439</a>    <span class="ty">Ok</span>(<span class="ty">None</span>) =&gt; <a href="../src/io.taut.html#L41"><span class="fn">make_dir</span></a>(path)
+<a class="ln" id="L440" href="#L440">440</a>  }
+<a class="ln" id="L441" href="#L441">441</a>}
+<a class="ln" id="L442" href="#L442">442</a>
+<a class="ln" id="L443" href="#L443">443</a><span class="kw">fn</span> <span class="fn">export_flags</span>(<span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L444" href="#L444">444</a>  <span class="kw">match</span> members {
+<a class="ln" id="L445" href="#L445">445</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L446" href="#L446">446</a>    <span class="ty">Cons</span>(m, rest) =&gt; <span class="ty">Cons</span>(<span class="str">&quot;--export&quot;</span>, <span class="ty">Cons</span>(<span class="fn">concat</span>(m.tote, <span class="str">&quot;::*&quot;</span>), <a href="#L443"><span class="fn">export_flags</span></a>(rest)))
+<a class="ln" id="L447" href="#L447">447</a>  }
+<a class="ln" id="L448" href="#L448">448</a>}
+<a class="ln" id="L449" href="#L449">449</a>
+<a class="ln" id="L450" href="#L450">450</a><span class="kw">fn</span> <span class="fn">member_of</span>(<span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="var">tote</span>: <span class="ty">Text</span>, <span class="var">i</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(<span class="ty">Nat</span> × <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L451" href="#L451">451</a>  <span class="kw">match</span> members {
+<a class="ln" id="L452" href="#L452">452</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L453" href="#L453">453</a>    <span class="ty">Cons</span>(m, rest) =&gt; <span class="kw">if</span> m.tote == tote { <span class="ty">Some</span>(#(i, <a href="#L419"><span class="fn">package_id</span></a>(m.dir))) } <span class="kw">else</span> { <a href="#L450"><span class="fn">member_of</span></a>(rest, tote, <span class="ty">Succ</span>(i)) }
+<a class="ln" id="L454" href="#L454">454</a>  }
+<a class="ln" id="L455" href="#L455">455</a>}
+<a class="ln" id="L456" href="#L456">456</a>
+<a class="ln" id="L457" href="#L457">457</a><span class="com">// The entry kinds an export of `@effect!` gives by its name: `thirsty_&lt;kind&gt;_&lt;registration&gt;`.</span>
+<a class="ln" id="L458" href="#L458">458</a><span class="kw">fn</span> <span class="fn">named_kind</span>(<span class="var">leaf</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="#L17"><span class="ty">EntryKind</span></a> × u64) ! {div} {
+<a class="ln" id="L459" href="#L459">459</a>  <span class="kw">if</span> <span class="fn">Text::starts_with</span>(leaf, <span class="str">&quot;thirsty_action_&quot;</span>) { <span class="ty">Some</span>(#(<a href="#L32"><span class="ty">ActionEntry</span></a>, <span class="num">15</span>)) } <span class="kw">else</span> <span class="kw">if</span> <span class="fn">Text::starts_with</span>(leaf, <span class="str">&quot;thirsty_placement_&quot;</span>) { <span class="ty">Some</span>(#(<a href="#L30"><span class="ty">PlacementEntry</span></a>, <span class="num">18</span>)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L460" href="#L460">460</a>}
+<a class="ln" id="L461" href="#L461">461</a>
+<a class="ln" id="L462" href="#L462">462</a><span class="kw">fn</span> <span class="fn">entry</span>(<span class="var">kind</span>: <a href="#L17"><span class="ty">EntryKind</span></a>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">id</span>: <span class="ty">Nat</span>, <span class="var">item</span>: <span class="ty">Text</span>, <span class="var">part</span>: <span class="ty">Text</span>): <a href="#L51"><span class="ty">CompiledEntry</span></a> {
+<a class="ln" id="L463" href="#L463">463</a>  <span class="ty">CompiledEntry</span> { kind: kind, name: name, id: id, item: item, part: part }
+<a class="ln" id="L464" href="#L464">464</a>}
+<a class="ln" id="L465" href="#L465">465</a>
+<a class="ln" id="L466" href="#L466">466</a><span class="com">// An exported function of no parameters that returns one of these types is a</span>
+<a class="ln" id="L467" href="#L467">467</a><span class="com">// registration: worlds and namespaces (`@world!`, `@namespace!`), entities</span>
+<a class="ln" id="L468" href="#L468">468</a><span class="com">// (`@entity!`), component types (the `registered()` of a `Component`</span>
+<a class="ln" id="L469" href="#L469">469</a><span class="com">// instance, `@component!`) and the schedule.</span>
+<a class="ln" id="L470" href="#L470">470</a><span class="kw">fn</span> <span class="fn">typed_entry</span>(<span class="var">f</span>: <span class="ty">NFn</span>, <span class="var">package</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="#L51"><span class="ty">CompiledEntry</span></a>) {
+<a class="ln" id="L471" href="#L471">471</a>  <span class="kw">match</span> f.params {
+<a class="ln" id="L472" href="#L472">472</a>    <span class="ty">Cons</span>(_, _) =&gt; <span class="ty">None</span>
+<a class="ln" id="L473" href="#L473">473</a>    <span class="ty">Nil</span> =&gt; <span class="kw">match</span> f.ret {
+<a class="ln" id="L474" href="#L474">474</a>      <span class="ty">NData</span>(t, <span class="ty">Nil</span>) =&gt;
+<a class="ln" id="L475" href="#L475">475</a>        <span class="kw">if</span> t == <span class="str">&quot;WorldDeclaration&quot;</span> { <span class="ty">Some</span>(<a href="#L462"><span class="fn">entry</span></a>(<a href="#L27"><span class="ty">WorldsEntry</span></a>, package, f.id, <span class="str">&quot;RegisteredWorld&quot;</span>, <span class="str">&quot;&quot;</span>)) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;NamespaceDeclaration&quot;</span> { <span class="ty">Some</span>(<a href="#L462"><span class="fn">entry</span></a>(<a href="#L27"><span class="ty">WorldsEntry</span></a>, package, f.id, <span class="str">&quot;RegisteredNamespace&quot;</span>, <span class="str">&quot;&quot;</span>)) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;Declaration&quot;</span> { <span class="ty">Some</span>(<a href="#L462"><span class="fn">entry</span></a>(<a href="#L23"><span class="ty">EntitiesEntry</span></a>, package, f.id, <span class="str">&quot;one&quot;</span>, <span class="str">&quot;&quot;</span>)) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;ComponentType&quot;</span> { <span class="ty">Some</span>(<a href="#L462"><span class="fn">entry</span></a>(<a href="#L25"><span class="ty">ComponentsEntry</span></a>, package, f.id, <span class="str">&quot;one&quot;</span>, <span class="str">&quot;&quot;</span>)) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;ScheduleDeclaration&quot;</span> { <span class="ty">Some</span>(<a href="#L462"><span class="fn">entry</span></a>(<a href="#L21"><span class="ty">ScheduleEntry</span></a>, package, f.id, <span class="str">&quot;one&quot;</span>, <span class="str">&quot;&quot;</span>)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L476" href="#L476">476</a>      <span class="com">// A generated set of entities (cells' field): the list is computed, not written by hand.</span>
+<a class="ln" id="L477" href="#L477">477</a>      <span class="ty">NData</span>(t, <span class="ty">Cons</span>(<span class="ty">NData</span>(e, <span class="ty">Nil</span>), <span class="ty">Nil</span>)) =&gt; <span class="kw">if</span> t == <span class="str">&quot;List&quot;</span> &amp;&amp; e == <span class="str">&quot;Declaration&quot;</span> { <span class="ty">Some</span>(<a href="#L462"><span class="fn">entry</span></a>(<a href="#L23"><span class="ty">EntitiesEntry</span></a>, package, f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;&quot;</span>)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L478" href="#L478">478</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L479" href="#L479">479</a>    }
+<a class="ln" id="L480" href="#L480">480</a>  }
+<a class="ln" id="L481" href="#L481">481</a>}
+<a class="ln" id="L482" href="#L482">482</a>
+<a class="ln" id="L483" href="#L483">483</a><span class="com">// The arguments of the record a registration's body builds: the record with</span>
+<a class="ln" id="L484" href="#L484">484</a><span class="com">// a `run` field, at the end of the body or bound in one of its blocks.</span>
+<a class="ln" id="L485" href="#L485">485</a><span class="kw">mutual</span> {
+<a class="ln" id="L486" href="#L486">486</a>  <span class="kw">fn</span> <span class="fn">record_in</span>(<span class="var">e</span>: <span class="ty">NExpr</span>): <span class="ty">Option</span>(<span class="ty">List</span>(<span class="ty">NArg</span>)) ! {div} {
+<a class="ln" id="L487" href="#L487">487</a>    <span class="kw">match</span> e.kind {
+<a class="ln" id="L488" href="#L488">488</a>      <span class="ty">NCtorOf</span>(_, args) =&gt; <span class="kw">match</span> <a href="#L512"><span class="fn">arg_named</span></a>(args, <span class="str">&quot;run&quot;</span>) { <span class="ty">Some</span>(_) =&gt; <span class="ty">Some</span>(args), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L489" href="#L489">489</a>      <span class="ty">NBlockOf</span>(b) =&gt; <span class="kw">match</span> <a href="#L497"><span class="fn">record_in_stmts</span></a>(b.stmts) {
+<a class="ln" id="L490" href="#L490">490</a>        <span class="ty">Some</span>(args) =&gt; <span class="ty">Some</span>(args)
+<a class="ln" id="L491" href="#L491">491</a>        <span class="ty">None</span> =&gt; <span class="kw">match</span> b.tail { <span class="ty">Some</span>(t) =&gt; <a href="#L486"><span class="fn">record_in</span></a>(t), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L492" href="#L492">492</a>      }
+<a class="ln" id="L493" href="#L493">493</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L494" href="#L494">494</a>    }
+<a class="ln" id="L495" href="#L495">495</a>  }
+<a class="ln" id="L496" href="#L496">496</a>
+<a class="ln" id="L497" href="#L497">497</a>  <span class="kw">fn</span> <span class="fn">record_in_stmts</span>(<span class="var">ss</span>: <span class="ty">List</span>(<span class="ty">NStmt</span>)): <span class="ty">Option</span>(<span class="ty">List</span>(<span class="ty">NArg</span>)) ! {div} {
+<a class="ln" id="L498" href="#L498">498</a>    <span class="kw">match</span> ss {
+<a class="ln" id="L499" href="#L499">499</a>      <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L500" href="#L500">500</a>      <span class="ty">Cons</span>(s, rest) =&gt; <span class="kw">match</span> s {
+<a class="ln" id="L501" href="#L501">501</a>        <span class="ty">NLet</span>(_, _, init, _) =&gt; <span class="kw">match</span> <a href="#L486"><span class="fn">record_in</span></a>(init) { <span class="ty">Some</span>(args) =&gt; <span class="ty">Some</span>(args), <span class="ty">None</span> =&gt; <a href="#L497"><span class="fn">record_in_stmts</span></a>(rest) }
+<a class="ln" id="L502" href="#L502">502</a>        _ =&gt; <a href="#L497"><span class="fn">record_in_stmts</span></a>(rest)
+<a class="ln" id="L503" href="#L503">503</a>      }
+<a class="ln" id="L504" href="#L504">504</a>    }
+<a class="ln" id="L505" href="#L505">505</a>  }
+<a class="ln" id="L506" href="#L506">506</a>}
+<a class="ln" id="L507" href="#L507">507</a>
+<a class="ln" id="L508" href="#L508">508</a><span class="kw">fn</span> <span class="fn">record_args</span>(<span class="var">e</span>: <span class="ty">NExpr</span>): <span class="ty">List</span>(<span class="ty">NArg</span>) ! {div} {
+<a class="ln" id="L509" href="#L509">509</a>  <span class="kw">match</span> <a href="#L486"><span class="fn">record_in</span></a>(e) { <span class="ty">Some</span>(args) =&gt; args, <span class="ty">None</span> =&gt; <span class="ty">Nil</span> }
+<a class="ln" id="L510" href="#L510">510</a>}
+<a class="ln" id="L511" href="#L511">511</a>
+<a class="ln" id="L512" href="#L512">512</a><span class="kw">fn</span> <span class="fn">arg_named</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">NArg</span>), <span class="var">label</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">NExpr</span>) {
+<a class="ln" id="L513" href="#L513">513</a>  <span class="kw">match</span> args {
+<a class="ln" id="L514" href="#L514">514</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L515" href="#L515">515</a>    <span class="ty">Cons</span>(a, rest) =&gt; <span class="kw">match</span> a.label { <span class="ty">Some</span>(l) =&gt; <span class="kw">if</span> l == label { <span class="ty">Some</span>(a.value) } <span class="kw">else</span> { <a href="#L512"><span class="fn">arg_named</span></a>(rest, label) }, <span class="ty">None</span> =&gt; <a href="#L512"><span class="fn">arg_named</span></a>(rest, label) }
+<a class="ln" id="L516" href="#L516">516</a>  }
+<a class="ln" id="L517" href="#L517">517</a>}
+<a class="ln" id="L518" href="#L518">518</a>
+<a class="ln" id="L519" href="#L519">519</a><span class="kw">fn</span> <span class="fn">text_arg</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">NArg</span>), <span class="var">label</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L520" href="#L520">520</a>  <span class="kw">match</span> <a href="#L512"><span class="fn">arg_named</span></a>(args, label) { <span class="ty">Some</span>(e) =&gt; <span class="kw">match</span> e.kind { <span class="ty">NTextLit</span>(t) =&gt; <span class="ty">Some</span>(t), _ =&gt; <span class="ty">None</span> }, <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L521" href="#L521">521</a>}
+<a class="ln" id="L522" href="#L522">522</a>
+<a class="ln" id="L523" href="#L523">523</a><span class="kw">fn</span> <span class="fn">fn_arg</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">NArg</span>), <span class="var">label</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Nat</span>) {
+<a class="ln" id="L524" href="#L524">524</a>  <span class="kw">match</span> <a href="#L512"><span class="fn">arg_named</span></a>(args, label) { <span class="ty">Some</span>(e) =&gt; <span class="kw">match</span> e.kind { <span class="ty">NFnValue</span>(id, _) =&gt; <span class="ty">Some</span>(id), _ =&gt; <span class="ty">None</span> }, <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L525" href="#L525">525</a>}
+<a class="ln" id="L526" href="#L526">526</a>
+<a class="ln" id="L527" href="#L527">527</a><span class="kw">fn</span> <span class="fn">bool_arg</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">NArg</span>), <span class="var">label</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L528" href="#L528">528</a>  <span class="kw">match</span> <a href="#L512"><span class="fn">arg_named</span></a>(args, label) { <span class="ty">Some</span>(e) =&gt; <span class="kw">match</span> e.kind { <span class="ty">NBoolLit</span>(b) =&gt; b, _ =&gt; <span class="kw">false</span> }, <span class="ty">None</span> =&gt; <span class="kw">false</span> }
+<a class="ln" id="L529" href="#L529">529</a>}
+<a class="ln" id="L530" href="#L530">530</a>
+<a class="ln" id="L531" href="#L531">531</a><span class="com">// A system's or trigger's registration (`api::entries`, `@system!` and</span>
+<a class="ln" id="L532" href="#L532">532</a><span class="com">// `@trigger!`): the function it names as `run`, then the parts the engine</span>
+<a class="ln" id="L533" href="#L533">533</a><span class="com">// evaluates. The macro writes `name`, `run` and `after_commit` as literals,</span>
+<a class="ln" id="L534" href="#L534">534</a><span class="com">// so they are read from the code here.</span>
+<a class="ln" id="L535" href="#L535">535</a><span class="kw">fn</span> <span class="fn">registration_entries</span>(<span class="var">f</span>: <span class="ty">NFn</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">export</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L51"><span class="ty">CompiledEntry</span></a>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L536" href="#L536">536</a>  <span class="kw">let</span> kind := <span class="kw">match</span> #(f.params, f.ret) {
+<a class="ln" id="L537" href="#L537">537</a>    #(<span class="ty">Nil</span>, <span class="ty">NData</span>(t, <span class="ty">Cons</span>(_, <span class="ty">Nil</span>))) =&gt; <span class="kw">if</span> t == <span class="str">&quot;SystemRegistration&quot;</span> { <span class="ty">Some</span>(<a href="#L19"><span class="ty">SystemEntry</span></a>) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;TriggerRegistration&quot;</span> { <span class="ty">Some</span>(<a href="#L35"><span class="ty">TriggerEntry</span></a>) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L538" href="#L538">538</a>    _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L539" href="#L539">539</a>  }
+<a class="ln" id="L540" href="#L540">540</a>  <span class="kw">match</span> kind {
+<a class="ln" id="L541" href="#L541">541</a>    <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L542" href="#L542">542</a>    <span class="ty">Some</span>(k) =&gt; {
+<a class="ln" id="L543" href="#L543">543</a>      <span class="kw">let</span> args := <a href="#L508"><span class="fn">record_args</span></a>(f.body)
+<a class="ln" id="L544" href="#L544">544</a>      <span class="kw">match</span> #(<a href="#L519"><span class="fn">text_arg</span></a>(args, <span class="str">&quot;name&quot;</span>), <a href="#L523"><span class="fn">fn_arg</span></a>(args, <span class="str">&quot;run&quot;</span>)) {
+<a class="ln" id="L545" href="#L545">545</a>        #(<span class="ty">Some</span>(n), <span class="ty">Some</span>(run)) =&gt; {
+<a class="ln" id="L546" href="#L546">546</a>          <span class="kw">let</span> name := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [package, <span class="str">&quot;::&quot;</span>, n])
+<a class="ln" id="L547" href="#L547">547</a>          <span class="kw">let</span> reads := <a href="#L462"><span class="fn">entry</span></a>(<a href="#L43"><span class="ty">ReadsEntry</span></a>, name, f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;reads&quot;</span>)
+<a class="ln" id="L548" href="#L548">548</a>          <span class="kw">let</span> placement := <a href="#L462"><span class="fn">entry</span></a>(<a href="#L30"><span class="ty">PlacementEntry</span></a>, name, f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;placement&quot;</span>)
+<a class="ln" id="L549" href="#L549">549</a>          <span class="kw">match</span> k {
+<a class="ln" id="L550" href="#L550">550</a>            <span class="ty">SystemEntry</span> =&gt; <span class="ty">Ok</span>([<a href="#L462"><span class="fn">entry</span></a>(<a href="#L19"><span class="ty">SystemEntry</span></a>, name, run, <span class="str">&quot;&quot;</span>, <span class="str">&quot;&quot;</span>), <a href="#L462"><span class="fn">entry</span></a>(<a href="#L41"><span class="ty">RunsEntry</span></a>, name, f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;runs&quot;</span>), reads, placement])
+<a class="ln" id="L551" href="#L551">551</a>            _ =&gt; <span class="ty">Ok</span>(<span class="fn">List::append</span>(
+<a class="ln" id="L552" href="#L552">552</a>              [<a href="#L462"><span class="fn">entry</span></a>(<a href="#L35"><span class="ty">TriggerEntry</span></a>, name, run, <span class="str">&quot;&quot;</span>, <span class="str">&quot;&quot;</span>), <a href="#L462"><span class="fn">entry</span></a>(<a href="#L39"><span class="ty">SubscriptionEntry</span></a>, name, f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;subscription&quot;</span>), reads],
+<a class="ln" id="L553" href="#L553">553</a>              <span class="kw">if</span> <a href="#L527"><span class="fn">bool_arg</span></a>(args, <span class="str">&quot;after_commit&quot;</span>) { [<a href="#L462"><span class="fn">entry</span></a>(<a href="#L37"><span class="ty">StartEntry</span></a>, name, f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;&quot;</span>), placement] } <span class="kw">else</span> { [placement] }))
+<a class="ln" id="L554" href="#L554">554</a>          }
+<a class="ln" id="L555" href="#L555">555</a>        }
+<a class="ln" id="L556" href="#L556">556</a>        _ =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;a registration whose name and function are not written in it: &quot;</span>, export))
+<a class="ln" id="L557" href="#L557">557</a>      }
+<a class="ln" id="L558" href="#L558">558</a>    }
+<a class="ln" id="L559" href="#L559">559</a>  }
+<a class="ln" id="L560" href="#L560">560</a>}
+<a class="ln" id="L561" href="#L561">561</a>
+<a class="ln" id="L562" href="#L562">562</a><span class="kw">fn</span> <span class="fn">export_entry</span>(<span class="var">fns</span>: <span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="var">ex</span>: <span class="ty">NExport</span>): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Nat</span> × <a href="#L51"><span class="ty">CompiledEntry</span></a>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L563" href="#L563">563</a>  <span class="kw">let</span> parts := <span class="fn">split_text</span>(ex.name, <span class="str">&quot;::&quot;</span>)
+<a class="ln" id="L564" href="#L564">564</a>  <span class="kw">match</span> #(parts, <span class="fn">List::last</span>(parts)) {
+<a class="ln" id="L565" href="#L565">565</a>    #(<span class="ty">Cons</span>(tote, _), <span class="ty">Some</span>(leaf)) =&gt; <span class="kw">match</span> <a href="#L450"><span class="fn">member_of</span></a>(members, tote, <span class="ty">Zero</span>) {
+<a class="ln" id="L566" href="#L566">566</a>      <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L567" href="#L567">567</a>      <span class="ty">Some</span>(found) =&gt; <span class="kw">match</span> <a href="#L139"><span class="fn">action_fn</span></a>(fns, ex.inst) {
+<a class="ln" id="L568" href="#L568">568</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;export without its function: &quot;</span>, ex.name))
+<a class="ln" id="L569" href="#L569">569</a>        <span class="ty">Some</span>(f) =&gt; <span class="kw">match</span> <a href="#L458"><span class="fn">named_kind</span></a>(leaf) {
+<a class="ln" id="L570" href="#L570">570</a>          <span class="ty">Some</span>(k) =&gt; {
+<a class="ln" id="L571" href="#L571">571</a>            <span class="kw">let</span> reg := <span class="fn">Text::slice_or_empty</span>(leaf, k.snd, <span class="fn">Text::len</span>(leaf))
+<a class="ln" id="L572" href="#L572">572</a>            <span class="kw">let</span> arity := <span class="kw">match</span> k.fst { <span class="ty">ActionEntry</span> =&gt; <span class="ty">Succ</span>(<span class="ty">Zero</span>), _ =&gt; <span class="ty">Zero</span> }
+<a class="ln" id="L573" href="#L573">573</a>            <span class="kw">if</span> reg == <span class="str">&quot;&quot;</span> { <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;entry without a registration name: &quot;</span>, ex.name)) } <span class="kw">else</span> <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">Nat::eq</span>(<span class="fn">List::length</span>(f.params), arity)) { <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unexpected number of entry arguments: &quot;</span>, ex.name)) } <span class="kw">else</span> { <span class="ty">Ok</span>([#(found.fst, <a href="#L462"><span class="fn">entry</span></a>(k.fst, <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [found.snd, <span class="str">&quot;::&quot;</span>, reg]), f.id, <span class="str">&quot;&quot;</span>, <span class="str">&quot;&quot;</span>))]) }
+<a class="ln" id="L574" href="#L574">574</a>          }
+<a class="ln" id="L575" href="#L575">575</a>          <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L470"><span class="fn">typed_entry</span></a>(f, found.snd) {
+<a class="ln" id="L576" href="#L576">576</a>            <span class="ty">Some</span>(e) =&gt; <span class="ty">Ok</span>([#(found.fst, e)])
+<a class="ln" id="L577" href="#L577">577</a>            <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L535"><span class="fn">registration_entries</span></a>(f, found.snd, ex.name) {
+<a class="ln" id="L578" href="#L578">578</a>              <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m)
+<a class="ln" id="L579" href="#L579">579</a>              <span class="ty">Ok</span>(es) =&gt; <span class="ty">Ok</span>(<span class="fn">List::map</span>((<span class="var">e</span>: <span class="ty">CompiledEntry</span>) =&gt; #(found.fst, e), es))
+<a class="ln" id="L580" href="#L580">580</a>            }
+<a class="ln" id="L581" href="#L581">581</a>          }
+<a class="ln" id="L582" href="#L582">582</a>        }
+<a class="ln" id="L583" href="#L583">583</a>      }
+<a class="ln" id="L584" href="#L584">584</a>    }
+<a class="ln" id="L585" href="#L585">585</a>    _ =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L586" href="#L586">586</a>  }
+<a class="ln" id="L587" href="#L587">587</a>}
+<a class="ln" id="L588" href="#L588">588</a>
+<a class="ln" id="L589" href="#L589">589</a><span class="kw">fn</span> <span class="fn">export_entries</span>(<span class="var">fns</span>: <span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="var">exports</span>: <span class="ty">List</span>(<span class="ty">NExport</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Nat</span> × <a href="#L51"><span class="ty">CompiledEntry</span></a>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L590" href="#L590">590</a>  <span class="kw">match</span> exports {
+<a class="ln" id="L591" href="#L591">591</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L592" href="#L592">592</a>    <span class="ty">Cons</span>(ex, rest) =&gt; <span class="kw">match</span> <a href="#L562"><span class="fn">export_entry</span></a>(fns, members, ex) {
+<a class="ln" id="L593" href="#L593">593</a>      <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m)
+<a class="ln" id="L594" href="#L594">594</a>      <span class="ty">Ok</span>(found) =&gt; <span class="kw">match</span> <a href="#L589"><span class="fn">export_entries</span></a>(fns, members, rest) {
+<a class="ln" id="L595" href="#L595">595</a>        <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m)
+<a class="ln" id="L596" href="#L596">596</a>        <span class="ty">Ok</span>(tail) =&gt; <span class="ty">Ok</span>(<span class="fn">List::append</span>(found, tail))
+<a class="ln" id="L597" href="#L597">597</a>      }
+<a class="ln" id="L598" href="#L598">598</a>    }
+<a class="ln" id="L599" href="#L599">599</a>  }
+<a class="ln" id="L600" href="#L600">600</a>}
+<a class="ln" id="L601" href="#L601">601</a>
+<a class="ln" id="L602" href="#L602">602</a><span class="com">// The entries of each member in member order, keeping the export order inside one.</span>
+<a class="ln" id="L603" href="#L603">603</a><span class="kw">fn</span> <span class="fn">in_member_order</span>(<span class="var">found</span>: <span class="ty">List</span>(<span class="ty">Nat</span> × <a href="#L51"><span class="ty">CompiledEntry</span></a>), <span class="var">i</span>: <span class="ty">Nat</span>, <span class="var">n</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<a href="#L51"><span class="ty">CompiledEntry</span></a>) ! {div} {
+<a class="ln" id="L604" href="#L604">604</a>  <span class="kw">if</span> <span class="fn">Nat::eq</span>(i, n) { <span class="ty">Nil</span> } <span class="kw">else</span> {
+<a class="ln" id="L605" href="#L605">605</a>    <span class="fn">List::append</span>(
+<a class="ln" id="L606" href="#L606">606</a>      <span class="fn">List::map</span>((<span class="var">e</span>: <span class="ty">Nat</span> × <span class="ty">CompiledEntry</span>) =&gt; e.snd, <span class="fn">List::filter</span>((<span class="var">e</span>: &amp;(<span class="ty">Nat</span> × <span class="ty">CompiledEntry</span>)) =&gt; <span class="fn">Nat::eq</span>(e.fst, i), &amp;found)),
+<a class="ln" id="L607" href="#L607">607</a>      <a href="#L603"><span class="fn">in_member_order</span></a>(found, <span class="ty">Succ</span>(i), n))
+<a class="ln" id="L608" href="#L608">608</a>  }
+<a class="ln" id="L609" href="#L609">609</a>}
+<a class="ln" id="L610" href="#L610">610</a>
+<a class="ln" id="L611" href="#L611">611</a><span class="kw">fn</span> <span class="fn">read_exports</span>(<span class="var">source</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L612" href="#L612">612</a>  <span class="kw">match</span> <span class="fn">nir::parse</span>(source) {
+<a class="ln" id="L613" href="#L613">613</a>    <span class="ty">Err</span>(error) =&gt; <span class="ty">Err</span>(error.message)
+<a class="ln" id="L614" href="#L614">614</a>    <span class="ty">Ok</span>(tree) =&gt; <span class="kw">match</span> <span class="fn">nir_read</span>(tree) {
+<a class="ln" id="L615" href="#L615">615</a>      <span class="ty">Err</span>(message) =&gt; <span class="ty">Err</span>(message)
+<a class="ln" id="L616" href="#L616">616</a>      <span class="ty">Ok</span>(pkg) =&gt; <span class="kw">match</span> <a href="#L589"><span class="fn">export_entries</span></a>(pkg.fns, members, pkg.exports) {
+<a class="ln" id="L617" href="#L617">617</a>        <span class="ty">Err</span>(message) =&gt; <span class="ty">Err</span>(message)
+<a class="ln" id="L618" href="#L618">618</a>        <span class="ty">Ok</span>(found) =&gt; <span class="kw">match</span> <a href="#L603"><span class="fn">in_member_order</span></a>(found, <span class="ty">Zero</span>, <span class="fn">List::length</span>(members)) {
+<a class="ln" id="L619" href="#L619">619</a>          <span class="ty">Nil</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;the MODs export no Thirsty entries&quot;</span>)
+<a class="ln" id="L620" href="#L620">620</a>          entries =&gt; <span class="kw">match</span> <a href="#L219"><span class="fn">find_actions</span></a>(pkg, entries, <span class="ty">Nil</span>) {
+<a class="ln" id="L621" href="#L621">621</a>            <span class="ty">Err</span>(message) =&gt; <span class="ty">Err</span>(message)
+<a class="ln" id="L622" href="#L622">622</a>            <span class="ty">Ok</span>(actions) =&gt; <span class="ty">Ok</span>(<span class="ty">Compiled</span> { nir: source, entries: entries, actions: actions, events: <a href="#L236"><span class="fn">trigger_events</span></a>(pkg.fns, entries),
+<a class="ln" id="L623" href="#L623">623</a>              packages: <span class="fn">List::map</span>((<span class="var">m</span>: <span class="ty">Member</span>) =&gt; m.dir, members) })
+<a class="ln" id="L624" href="#L624">624</a>          }
+<a class="ln" id="L625" href="#L625">625</a>        }
+<a class="ln" id="L626" href="#L626">626</a>      }
+<a class="ln" id="L627" href="#L627">627</a>    }
+<a class="ln" id="L628" href="#L628">628</a>  }
+<a class="ln" id="L629" href="#L629">629</a>}
+<a class="ln" id="L630" href="#L630">630</a>
+<a class="ln" id="L631" href="#L631">631</a><span class="com">// Compiles the MODs of `Thirsty.eure` (`content.mods`) with `tauto` from PATH.</span>
+<a class="ln" id="L632" href="#L632">632</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">compile_content</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L633" href="#L633">633</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, div, overflow,
+<a class="ln" id="L634" href="#L634">634</a>} {
+<a class="ln" id="L635" href="#L635">635</a>  <span class="kw">handle</span> {
+<a class="ln" id="L636" href="#L636">636</a>    <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, mods) {
+<a class="ln" id="L637" href="#L637">637</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L638" href="#L638">638</a>      <span class="ty">Ok</span>(members) =&gt; <a href="#L648"><span class="fn">compile_members</span></a>(<span class="str">&quot;tauto&quot;</span>, root, members)
+<a class="ln" id="L639" href="#L639">639</a>    }
+<a class="ln" id="L640" href="#L640">640</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L641" href="#L641">641</a>}
+<a class="ln" id="L642" href="#L642">642</a>
+<a class="ln" id="L643" href="#L643">643</a><span class="com">// Compiles the members with `program`. Each compilation writes its root tote</span>
+<a class="ln" id="L644" href="#L644">644</a><span class="com">// in a directory of its own, `&lt;root&gt;/target/thirsty/run-&lt;name&gt;/` (the name is</span>
+<a class="ln" id="L645" href="#L645">645</a><span class="com">// that of the host's temporary directory of this compilation, which no other</span>
+<a class="ln" id="L646" href="#L646">646</a><span class="com">// run has), and removes it afterwards: two engines starting on the same game</span>
+<a class="ln" id="L647" href="#L647">647</a><span class="com">// do not write over each other's root.</span>
+<a class="ln" id="L648" href="#L648">648</a><span class="kw">fn</span> <span class="fn">compile_members</span>(<span class="var">program</span>: <span class="ty">Text</span>, <span class="var">root</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L649" href="#L649">649</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, proc_run, stop, div, overflow,
+<a class="ln" id="L650" href="#L650">650</a>} {
+<a class="ln" id="L651" href="#L651">651</a>  <span class="kw">let</span> dirs := <span class="fn">List::map</span>((<span class="var">m</span>: <span class="ty">Member</span>) =&gt; m.dir, members)
+<a class="ln" id="L652" href="#L652">652</a>  <span class="kw">match</span> <a href="#L324"><span class="fn">check_packages</span></a>(root, dirs, dirs) {
+<a class="ln" id="L653" href="#L653">653</a>    <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L654" href="#L654">654</a>    <span class="ty">Ok</span>(_) =&gt; {
+<a class="ln" id="L655" href="#L655">655</a>      <span class="kw">let</span> work := <a href="../src/io.taut.html#L25"><span class="fn">temp_dir</span></a>()
+<a class="ln" id="L656" href="#L656">656</a>      <span class="kw">let</span> gen := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/target/thirsty/run-&quot;</span>, <a href="#L672"><span class="fn">base_name</span></a>(work)])
+<a class="ln" id="L657" href="#L657">657</a>      <a href="#L435"><span class="fn">ensure_dir</span></a>(<span class="fn">concat</span>(gen, <span class="str">&quot;/src&quot;</span>))
+<a class="ln" id="L658" href="#L658">658</a>      <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(gen, <span class="str">&quot;/Tauto.eure&quot;</span>), <a href="#L422"><span class="fn">root_manifest_at</span></a>(members, <span class="str">&quot;../../../&quot;</span>))
+<a class="ln" id="L659" href="#L659">659</a>      <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(gen, <span class="str">&quot;/src/main.taut&quot;</span>), <span class="str">&quot;// Written by Thirsty: the entries come from the exports of the MOD members.\n#()\n&quot;</span>)
+<a class="ln" id="L660" href="#L660">660</a>      <span class="kw">let</span> result := <a href="#L252"><span class="fn">compile_to</span></a>(program, <span class="fn">concat</span>(gen, <span class="str">&quot;/src/main.taut&quot;</span>), <span class="fn">concat</span>(work, <span class="str">&quot;/world.nir&quot;</span>), <a href="#L443"><span class="fn">export_flags</span></a>(members))
+<a class="ln" id="L661" href="#L661">661</a>      <a href="../src/io.taut.html#L21"><span class="fn">remove</span></a>(work)
+<a class="ln" id="L662" href="#L662">662</a>      <a href="../src/io.taut.html#L21"><span class="fn">remove</span></a>(gen)
+<a class="ln" id="L663" href="#L663">663</a>      <span class="kw">match</span> result {
+<a class="ln" id="L664" href="#L664">664</a>        <span class="ty">Err</span>(message) =&gt; <span class="ty">Err</span>(message)
+<a class="ln" id="L665" href="#L665">665</a>        <span class="ty">Ok</span>(source) =&gt; <a href="#L611"><span class="fn">read_exports</span></a>(source, members)
+<a class="ln" id="L666" href="#L666">666</a>      }
+<a class="ln" id="L667" href="#L667">667</a>    }
+<a class="ln" id="L668" href="#L668">668</a>  }
+<a class="ln" id="L669" href="#L669">669</a>}
+<a class="ln" id="L670" href="#L670">670</a>
+<a class="ln" id="L671" href="#L671">671</a><span class="com">// The last part of a path.</span>
+<a class="ln" id="L672" href="#L672">672</a><span class="kw">fn</span> <span class="fn">base_name</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L673" href="#L673">673</a>  <span class="kw">match</span> <span class="fn">List::reverse</span>(<a href="#L746"><span class="fn">named_parts</span></a>(<span class="fn">Text::split_on</span>(path, <span class="num">47</span>))) { <span class="ty">Cons</span>(last, _) =&gt; last, <span class="ty">Nil</span> =&gt; path }
+<a class="ln" id="L674" href="#L674">674</a>}
+<a class="ln" id="L675" href="#L675">675</a>
+<a class="ln" id="L676" href="#L676">676</a><span class="com">// ---- the content cache ----</span>
+<a class="ln" id="L677" href="#L677">677</a><span class="com">//</span>
+<a class="ln" id="L678" href="#L678">678</a><span class="com">// `compile_content_reused` (the engine) and `compile_content_cached` (the</span>
+<a class="ln" id="L679" href="#L679">679</a><span class="com">// tests) give what `compile_content` gives, but keep the NIR of successful</span>
+<a class="ln" id="L680" href="#L680">680</a><span class="com">// compilations of a root in `&lt;root&gt;/target/thirsty/cache/` and reuse one while</span>
+<a class="ln" id="L681" href="#L681">681</a><span class="com">// its key is the same. An entry is two files named by a digest of the key:</span>
+<a class="ln" id="L682" href="#L682">682</a><span class="com">// `&lt;digest&gt;.nir`, and `&lt;digest&gt;.key`, which holds the whole key and then the</span>
+<a class="ln" id="L683" href="#L683">683</a><span class="com">// length and a digest of that NIR (`seal`). An entry is used only when the</span>
+<a class="ln" id="L684" href="#L684">684</a><span class="com">// key file holds exactly the key of this compilation followed by the seal of</span>
+<a class="ln" id="L685" href="#L685">685</a><span class="com">// the NIR file as it is read now: a different key that has the same digest, a</span>
+<a class="ln" id="L686" href="#L686">686</a><span class="com">// NIR cut short or changed, or a pair half written by another run is a miss,</span>
+<a class="ln" id="L687" href="#L687">687</a><span class="com">// and the content is compiled again.</span>
+<a class="ln" id="L688" href="#L688">688</a><span class="com">//</span>
+<a class="ln" id="L689" href="#L689">689</a><span class="com">// The key holds every input of the compilation: the identity of the compiler</span>
+<a class="ln" id="L690" href="#L690">690</a><span class="com">// binary (`sha256 &lt;hex&gt;` of its contents), the command line but for its paths</span>
+<a class="ln" id="L691" href="#L691">691</a><span class="com">// (which only name the temporary root and output), the generated manifest, and</span>
+<a class="ln" id="L692" href="#L692">692</a><span class="com">// the full text of every `.taut`, `.eure`, `.tables` and `Tauto.lock` under</span>
+<a class="ln" id="L693" href="#L693">693</a><span class="com">// the root (its `Thirsty.eure` too) and under each directory reached by `path`</span>
+<a class="ln" id="L694" href="#L694">694</a><span class="com">// dependencies from the MOD members, transitively. A directory is taken as the</span>
+<a class="ln" id="L695" href="#L695">695</a><span class="com">// file system reads it: a MOD that is a link is read where it lies. The</span>
+<a class="ln" id="L696" href="#L696">696</a><span class="com">// standard library is part of the `tauto` binary (it is built into it), so the</span>
+<a class="ln" id="L697" href="#L697">697</a><span class="com">// binary's identity covers it. The child `tauto` gets an empty environment, so</span>
+<a class="ln" id="L698" href="#L698">698</a><span class="com">// nothing of the caller's environment is an input.</span>
+<a class="ln" id="L699" href="#L699">699</a><span class="com">//</span>
+<a class="ln" id="L700" href="#L700">700</a><span class="com">// The compiler's identity: for the tests, the SHA-256 in</span>
+<a class="ln" id="L701" href="#L701">701</a><span class="com">// `target/content-cache/tauto-id` under the directory this run is in, which</span>
+<a class="ln" id="L702" href="#L702">702</a><span class="com">// `src/verify.taut` writes at its start and removes at its end (without that</span>
+<a class="ln" id="L703" href="#L703">703</a><span class="com">// file the tests cache nothing). For the engine, the SHA-256 of the binary it</span>
+<a class="ln" id="L704" href="#L704">704</a><span class="com">// runs (`/usr/bin/shasum -a 256`), which it remembers in</span>
+<a class="ln" id="L705" href="#L705">705</a><span class="com">// `&lt;root&gt;/target/thirsty/cache/tauto-id` together with the binary's path,</span>
+<a class="ln" id="L706" href="#L706">706</a><span class="com">// device, inode, size and times of last change (`file_stamp`), and computes</span>
+<a class="ln" id="L707" href="#L707">707</a><span class="com">// again whenever one of those differs. The identity is taken again after the compilation, and</span>
+<a class="ln" id="L708" href="#L708">708</a><span class="com">// the entry is not kept when it changed meanwhile.</span>
+<a class="ln" id="L709" href="#L709">709</a>
+<a class="ln" id="L710" href="#L710">710</a><span class="kw">fn</span> <span class="fn">normal_parts</span>(<span class="var">stack</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L711" href="#L711">711</a>  <span class="kw">match</span> parts {
+<a class="ln" id="L712" href="#L712">712</a>    <span class="ty">Nil</span> =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;/&quot;</span>, <span class="fn">List::reverse</span>(stack))
+<a class="ln" id="L713" href="#L713">713</a>    <span class="ty">Cons</span>(part, tail) =&gt; <span class="kw">if</span> part == <span class="str">&quot;&quot;</span> || part == <span class="str">&quot;.&quot;</span> {
+<a class="ln" id="L714" href="#L714">714</a>      <a href="#L710"><span class="fn">normal_parts</span></a>(stack, tail)
+<a class="ln" id="L715" href="#L715">715</a>    } <span class="kw">else</span> <span class="kw">if</span> part == <span class="str">&quot;..&quot;</span> {
+<a class="ln" id="L716" href="#L716">716</a>      <span class="kw">match</span> stack {
+<a class="ln" id="L717" href="#L717">717</a>        <span class="ty">Cons</span>(top, rest) =&gt; <span class="kw">if</span> top == <span class="str">&quot;..&quot;</span> { <a href="#L710"><span class="fn">normal_parts</span></a>(<span class="ty">Cons</span>(part, stack), tail) } <span class="kw">else</span> { <a href="#L710"><span class="fn">normal_parts</span></a>(rest, tail) }
+<a class="ln" id="L718" href="#L718">718</a>        <span class="ty">Nil</span> =&gt; <a href="#L710"><span class="fn">normal_parts</span></a>(<span class="ty">Cons</span>(part, <span class="ty">Nil</span>), tail)
+<a class="ln" id="L719" href="#L719">719</a>      }
+<a class="ln" id="L720" href="#L720">720</a>    } <span class="kw">else</span> { <a href="#L710"><span class="fn">normal_parts</span></a>(<span class="ty">Cons</span>(part, stack), tail) }
+<a class="ln" id="L721" href="#L721">721</a>  }
+<a class="ln" id="L722" href="#L722">722</a>}
+<a class="ln" id="L723" href="#L723">723</a>
+<a class="ln" id="L724" href="#L724">724</a><span class="kw">fn</span> <span class="fn">normal_path</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L725" href="#L725">725</a>  <span class="kw">let</span> start := <span class="kw">if</span> <span class="fn">Text::starts_with</span>(path, <span class="str">&quot;/&quot;</span>) { <span class="str">&quot;/&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;&quot;</span> }
+<a class="ln" id="L726" href="#L726">726</a>  <span class="fn">concat</span>(start, <a href="#L710"><span class="fn">normal_parts</span></a>(<span class="ty">Nil</span>, <span class="fn">Text::split_on</span>(path, <span class="num">47</span>)))
+<a class="ln" id="L727" href="#L727">727</a>}
+<a class="ln" id="L728" href="#L728">728</a>
+<a class="ln" id="L729" href="#L729">729</a><span class="kw">fn</span> <span class="fn">seen_dir</span>(<span class="var">dirs</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L730" href="#L730">730</a>  <span class="kw">match</span> dirs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(d, rest) =&gt; d == dir || <a href="#L729"><span class="fn">seen_dir</span></a>(rest, dir) }
+<a class="ln" id="L731" href="#L731">731</a>}
+<a class="ln" id="L732" href="#L732">732</a>
+<a class="ln" id="L733" href="#L733">733</a><span class="kw">fn</span> <span class="fn">dependency_dirs</span>(<span class="var">base</span>: <span class="ty">Text</span>, <span class="var">dependencies</span>: <span class="ty">List</span>(<span class="ty">Key</span> × <span class="ty">Node</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L734" href="#L734">734</a>  <span class="kw">match</span> dependencies {
+<a class="ln" id="L735" href="#L735">735</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L736" href="#L736">736</a>    <span class="ty">Cons</span>(#(_, dependency), tail) =&gt; <span class="kw">match</span> <span class="fn">Option::bind</span>(<span class="fn">at</span>(dependency, [<span class="str">&quot;path&quot;</span>]), as_text) {
+<a class="ln" id="L737" href="#L737">737</a>      <span class="ty">None</span> =&gt; <a href="#L733"><span class="fn">dependency_dirs</span></a>(base, tail)
+<a class="ln" id="L738" href="#L738">738</a>      <span class="ty">Some</span>(path) =&gt; {
+<a class="ln" id="L739" href="#L739">739</a>        <span class="kw">let</span> dir := <span class="kw">if</span> <span class="fn">Text::starts_with</span>(path, <span class="str">&quot;/&quot;</span>) { <a href="#L724"><span class="fn">normal_path</span></a>(path) } <span class="kw">else</span> { <a href="#L724"><span class="fn">normal_path</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [base, <span class="str">&quot;/&quot;</span>, path])) }
+<a class="ln" id="L740" href="#L740">740</a>        <span class="ty">Cons</span>(dir, <a href="#L733"><span class="fn">dependency_dirs</span></a>(base, tail))
+<a class="ln" id="L741" href="#L741">741</a>      }
+<a class="ln" id="L742" href="#L742">742</a>    }
+<a class="ln" id="L743" href="#L743">743</a>  }
+<a class="ln" id="L744" href="#L744">744</a>}
+<a class="ln" id="L745" href="#L745">745</a>
+<a class="ln" id="L746" href="#L746">746</a><span class="kw">fn</span> <span class="fn">named_parts</span>(<span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L747" href="#L747">747</a>  <span class="kw">match</span> parts { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">if</span> p == <span class="str">&quot;&quot;</span> { <a href="#L746"><span class="fn">named_parts</span></a>(rest) } <span class="kw">else</span> { <span class="ty">Cons</span>(p, <a href="#L746"><span class="fn">named_parts</span></a>(rest)) } }
+<a class="ln" id="L748" href="#L748">748</a>}
+<a class="ln" id="L749" href="#L749">749</a>
+<a class="ln" id="L750" href="#L750">750</a><span class="com">// `path` as the file system reads it: every symbolic link on the way is</span>
+<a class="ln" id="L751" href="#L751">751</a><span class="com">// followed (at most `links` of them). A MOD that is a link to a directory</span>
+<a class="ln" id="L752" href="#L752">752</a><span class="com">// elsewhere has its `path` dependencies relative to where it</span>
+<a class="ln" id="L753" href="#L753">753</a><span class="com">// really lies, not to where the link is.</span>
+<a class="ln" id="L754" href="#L754">754</a><span class="kw">mutual</span> {
+<a class="ln" id="L755" href="#L755">755</a>  <span class="kw">fn</span> <span class="fn">followed</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">links</span>: u64): <span class="ty">Text</span> ! {fs_read_link, div, overflow} {
+<a class="ln" id="L756" href="#L756">756</a>    <span class="kw">let</span> p := <a href="#L724"><span class="fn">normal_path</span></a>(path)
+<a class="ln" id="L757" href="#L757">757</a>    <a href="#L759"><span class="fn">walked</span></a>(<span class="kw">if</span> <span class="fn">Text::starts_with</span>(p, <span class="str">&quot;/&quot;</span>) { <span class="str">&quot;/&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;&quot;</span> }, <a href="#L746"><span class="fn">named_parts</span></a>(<span class="fn">Text::split_on</span>(p, <span class="num">47</span>)), links)
+<a class="ln" id="L758" href="#L758">758</a>  }
+<a class="ln" id="L759" href="#L759">759</a>  <span class="kw">fn</span> <span class="fn">walked</span>(<span class="var">done</span>: <span class="ty">Text</span>, <span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">links</span>: u64): <span class="ty">Text</span> ! {fs_read_link, div, overflow} {
+<a class="ln" id="L760" href="#L760">760</a>    <span class="kw">match</span> parts {
+<a class="ln" id="L761" href="#L761">761</a>      <span class="ty">Nil</span> =&gt; done
+<a class="ln" id="L762" href="#L762">762</a>      <span class="ty">Cons</span>(part, rest) =&gt; {
+<a class="ln" id="L763" href="#L763">763</a>        <span class="kw">let</span> next := <span class="kw">if</span> done == <span class="str">&quot;&quot;</span> || done == <span class="str">&quot;/&quot;</span> { <span class="fn">concat</span>(done, part) } <span class="kw">else</span> { <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [done, <span class="str">&quot;/&quot;</span>, part]) }
+<a class="ln" id="L764" href="#L764">764</a>        <span class="kw">let</span> link: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="kw">if</span> part == <span class="str">&quot;..&quot;</span> || links == <span class="num">0</span> { <span class="ty">None</span> } <span class="kw">else</span> { <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_read_link</span>(next) { <span class="ty">Ok</span>(<span class="ty">Some</span>(target)) =&gt; <span class="ty">Some</span>(target), _ =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L765" href="#L765">765</a>        <span class="kw">match</span> link {
+<a class="ln" id="L766" href="#L766">766</a>          <span class="ty">None</span> =&gt; <a href="#L759"><span class="fn">walked</span></a>(next, rest, links)
+<a class="ln" id="L767" href="#L767">767</a>          <span class="ty">Some</span>(target) =&gt; {
+<a class="ln" id="L768" href="#L768">768</a>            <span class="kw">let</span> to := <span class="kw">if</span> <span class="fn">Text::starts_with</span>(target, <span class="str">&quot;/&quot;</span>) || done == <span class="str">&quot;&quot;</span> { target } <span class="kw">else</span> <span class="kw">if</span> done == <span class="str">&quot;/&quot;</span> { <span class="fn">concat</span>(<span class="str">&quot;/&quot;</span>, target) } <span class="kw">else</span> { <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [done, <span class="str">&quot;/&quot;</span>, target]) }
+<a class="ln" id="L769" href="#L769">769</a>            <a href="#L755"><span class="fn">followed</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;/&quot;</span>, <span class="ty">Cons</span>(to, rest)), links - <span class="num">1</span>)
+<a class="ln" id="L770" href="#L770">770</a>          }
+<a class="ln" id="L771" href="#L771">771</a>        }
+<a class="ln" id="L772" href="#L772">772</a>      }
+<a class="ln" id="L773" href="#L773">773</a>    }
+<a class="ln" id="L774" href="#L774">774</a>  }
+<a class="ln" id="L775" href="#L775">775</a>}
+<a class="ln" id="L776" href="#L776">776</a>
+<a class="ln" id="L777" href="#L777">777</a><span class="com">// Every directory reached by `path` dependencies from `queue`, `seen` first,</span>
+<a class="ln" id="L778" href="#L778">778</a><span class="com">// each as the file system reads it.</span>
+<a class="ln" id="L779" href="#L779">779</a><span class="kw">fn</span> <span class="fn">reached_dirs</span>(<span class="var">queue</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">seen</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {fs_read, fs_read_link, stop, div, overflow} {
+<a class="ln" id="L780" href="#L780">780</a>  <span class="kw">match</span> queue {
+<a class="ln" id="L781" href="#L781">781</a>    <span class="ty">Nil</span> =&gt; <span class="fn">List::reverse</span>(seen)
+<a class="ln" id="L782" href="#L782">782</a>    <span class="ty">Cons</span>(link, rest) =&gt; { <span class="kw">let</span> dir := <a href="#L755"><span class="fn">followed</span></a>(link, <span class="num">40</span>)
+<a class="ln" id="L783" href="#L783">783</a>      <span class="kw">if</span> <a href="#L729"><span class="fn">seen_dir</span></a>(seen, dir) { <a href="#L779"><span class="fn">reached_dirs</span></a>(rest, seen) } <span class="kw">else</span> {
+<a class="ln" id="L784" href="#L784">784</a>      <span class="kw">match</span> <a href="#L263"><span class="fn">manifest_dependencies</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/Tauto.eure&quot;</span>)) {
+<a class="ln" id="L785" href="#L785">785</a>        <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
+<a class="ln" id="L786" href="#L786">786</a>        <span class="ty">Ok</span>(dependencies) =&gt; <a href="#L779"><span class="fn">reached_dirs</span></a>(<span class="fn">List::append</span>(rest, <a href="#L733"><span class="fn">dependency_dirs</span></a>(dir, dependencies)), <span class="ty">Cons</span>(dir, seen))
+<a class="ln" id="L787" href="#L787">787</a>      }
+<a class="ln" id="L788" href="#L788">788</a>    }
+<a class="ln" id="L789" href="#L789">789</a>    }
+<a class="ln" id="L790" href="#L790">790</a>  }
+<a class="ln" id="L791" href="#L791">791</a>}
+<a class="ln" id="L792" href="#L792">792</a>
+<a class="ln" id="L793" href="#L793">793</a><span class="kw">fn</span> <span class="fn">inside</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} { dir == root || <span class="fn">Text::starts_with</span>(dir, <span class="fn">concat</span>(root, <span class="str">&quot;/&quot;</span>)) }
+<a class="ln" id="L794" href="#L794">794</a>
+<a class="ln" id="L795" href="#L795">795</a><span class="kw">fn</span> <span class="fn">member_dirs</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L796" href="#L796">796</a>  <span class="kw">match</span> members { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(m, rest) =&gt; <span class="ty">Cons</span>(<a href="#L724"><span class="fn">normal_path</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/&quot;</span>, m.dir])), <a href="#L795"><span class="fn">member_dirs</span></a>(root, rest)) }
+<a class="ln" id="L797" href="#L797">797</a>}
+<a class="ln" id="L798" href="#L798">798</a>
+<a class="ln" id="L799" href="#L799">799</a><span class="kw">fn</span> <span class="fn">outside_of</span>(<span class="var">top</span>: <span class="ty">Text</span>, <span class="var">dirs</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L800" href="#L800">800</a>  <span class="kw">match</span> dirs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(d, rest) =&gt; <span class="kw">if</span> <a href="#L793"><span class="fn">inside</span></a>(top, d) { <a href="#L799"><span class="fn">outside_of</span></a>(top, rest) } <span class="kw">else</span> { <span class="ty">Cons</span>(d, <a href="#L799"><span class="fn">outside_of</span></a>(top, rest)) } }
+<a class="ln" id="L801" href="#L801">801</a>}
+<a class="ln" id="L802" href="#L802">802</a>
+<a class="ln" id="L803" href="#L803">803</a><span class="kw">fn</span> <span class="fn">snapshot_text</span>(<span class="var">files</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">SourceFile</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L804" href="#L804">804</a>  <span class="kw">match</span> files {
+<a class="ln" id="L805" href="#L805">805</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L806" href="#L806">806</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="ty">Cons</span>(f.path, <span class="ty">Cons</span>(<span class="str">&quot;\n&quot;</span>, <span class="ty">Cons</span>(<span class="fn">Text::of_u64</span>(<span class="fn">Text::len</span>(f.contents)), <span class="ty">Cons</span>(<span class="str">&quot;\n&quot;</span>, <span class="ty">Cons</span>(f.contents, <span class="ty">Cons</span>(<span class="str">&quot;\n&quot;</span>, <a href="#L803"><span class="fn">snapshot_text</span></a>(rest)))))))
+<a class="ln" id="L807" href="#L807">807</a>  }
+<a class="ln" id="L808" href="#L808">808</a>}
+<a class="ln" id="L809" href="#L809">809</a>
+<a class="ln" id="L810" href="#L810">810</a><span class="kw">fn</span> <span class="fn">snapshots</span>(<span class="var">dirs</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+<a class="ln" id="L811" href="#L811">811</a>  <span class="kw">match</span> dirs {
+<a class="ln" id="L812" href="#L812">812</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L813" href="#L813">813</a>    <span class="ty">Cons</span>(dir, rest) =&gt; <span class="fn">List::append</span>(<span class="ty">Cons</span>(<span class="fn">concat</span>(<span class="str">&quot;== &quot;</span>, dir), <span class="ty">Cons</span>(<span class="str">&quot;\n&quot;</span>, <a href="#L803"><span class="fn">snapshot_text</span></a>(<a href="#L69"><span class="fn">scan</span></a>(dir)))), <a href="#L810"><span class="fn">snapshots</span></a>(rest))
+<a class="ln" id="L814" href="#L814">814</a>  }
+<a class="ln" id="L815" href="#L815">815</a>}
+<a class="ln" id="L816" href="#L816">816</a>
+<a class="ln" id="L817" href="#L817">817</a><span class="com">// What identifies the `tauto` binary (its SHA-256, which `src/verify.taut` writes</span>
+<a class="ln" id="L818" href="#L818">818</a><span class="com">// at its start and removes at its end), or None outside such a run.</span>
+<a class="ln" id="L819" href="#L819">819</a><span class="kw">fn</span> <span class="fn">tool_identity</span>(): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {fs_read, fs_stat, stop, div} {
+<a class="ln" id="L820" href="#L820">820</a>  <a href="#L843"><span class="fn">read_if_present</span></a>(<span class="str">&quot;target/content-cache/tauto-id&quot;</span>)
+<a class="ln" id="L821" href="#L821">821</a>}
+<a class="ln" id="L822" href="#L822">822</a>
+<a class="ln" id="L823" href="#L823">823</a><span class="com">// The directories whose sources are in the key: the root, then every</span>
+<a class="ln" id="L824" href="#L824">824</a><span class="com">// directory outside it that the MOD members reach.</span>
+<a class="ln" id="L825" href="#L825">825</a><span class="kw">fn</span> <span class="fn">key_dirs</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {fs_read_link, fs_read, stop, div, overflow} {
+<a class="ln" id="L826" href="#L826">826</a>  <span class="kw">let</span> top := <a href="#L724"><span class="fn">normal_path</span></a>(root)
+<a class="ln" id="L827" href="#L827">827</a>  <span class="ty">Cons</span>(top, <a href="#L799"><span class="fn">outside_of</span></a>(<a href="#L755"><span class="fn">followed</span></a>(top, <span class="num">40</span>), <a href="#L779"><span class="fn">reached_dirs</span></a>(<a href="#L795"><span class="fn">member_dirs</span></a>(root, members), <span class="ty">Nil</span>)))
+<a class="ln" id="L828" href="#L828">828</a>}
+<a class="ln" id="L829" href="#L829">829</a><span class="com">// The same for the MODs `mods` of the game at `root`, for the tests.</span>
+<a class="ln" id="L830" href="#L830">830</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">cache_inputs</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Text</span>), <span class="ty">Text</span>) ! {fs_read_link, fs_read, div, overflow} {
+<a class="ln" id="L831" href="#L831">831</a>  <span class="kw">handle</span> {
+<a class="ln" id="L832" href="#L832">832</a>    <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, mods) { <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason), <span class="ty">Ok</span>(members) =&gt; <span class="ty">Ok</span>(<a href="#L825"><span class="fn">key_dirs</span></a>(root, members)) }
+<a class="ln" id="L833" href="#L833">833</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L834" href="#L834">834</a>}
+<a class="ln" id="L835" href="#L835">835</a>
+<a class="ln" id="L836" href="#L836">836</a><span class="kw">fn</span> <span class="fn">cache_key</span>(<span class="var">tool</span>: <span class="ty">Text</span>, <span class="var">root</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="var">manifest</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {fs_list_dir, fs_read_link, fs_stat, fs_read, stop, div, overflow} {
+<a class="ln" id="L837" href="#L837">837</a>  <span class="fn">glue</span>(<span class="fn">List::append</span>(
+<a class="ln" id="L838" href="#L838">838</a>    [<span class="str">&quot;thirsty content cache 2\n&quot;</span>, tool, <span class="str">&quot;\ntauto build --backend llvm --emit nir &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; &quot;</span>, <a href="#L443"><span class="fn">export_flags</span></a>(members)), <span class="str">&quot; -o OUTPUT ROOT/src/main.taut\n&quot;</span>, manifest, <span class="str">&quot;\n&quot;</span>],
+<a class="ln" id="L839" href="#L839">839</a>    <a href="#L810"><span class="fn">snapshots</span></a>(<a href="#L825"><span class="fn">key_dirs</span></a>(root, members)),
+<a class="ln" id="L840" href="#L840">840</a>  ))
+<a class="ln" id="L841" href="#L841">841</a>}
+<a class="ln" id="L842" href="#L842">842</a>
+<a class="ln" id="L843" href="#L843">843</a><span class="kw">fn</span> <span class="fn">read_if_present</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {fs_read, fs_stat, stop, div} {
+<a class="ln" id="L844" href="#L844">844</a>  <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_stat</span>(path) {
+<a class="ln" id="L845" href="#L845">845</a>    <span class="ty">Err</span>(e) =&gt; <a href="../src/io.taut.html#L6"><span class="fn">die</span></a>(path, e)
+<a class="ln" id="L846" href="#L846">846</a>    <span class="ty">Ok</span>(<span class="ty">None</span>) =&gt; <span class="ty">None</span>
+<a class="ln" id="L847" href="#L847">847</a>    <span class="ty">Ok</span>(<span class="ty">Some</span>(_)) =&gt; <span class="ty">Some</span>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(path))
+<a class="ln" id="L848" href="#L848">848</a>  }
+<a class="ln" id="L849" href="#L849">849</a>}
+<a class="ln" id="L850" href="#L850">850</a>
+<a class="ln" id="L851" href="#L851">851</a><span class="kw">fn</span> <span class="fn">hex_digit</span>(<span class="var">d</span>: i64): <span class="ty">Text</span> ! {div, overflow} {
+<a class="ln" id="L852" href="#L852">852</a>  <span class="fn">Text::slice_or_empty</span>(<span class="str">&quot;0123456789abcdef&quot;</span>, <span class="fn">U64::of_i64</span>(d), <span class="fn">U64::of_i64</span>(d) + <span class="num">1</span>)
+<a class="ln" id="L853" href="#L853">853</a>}
+<a class="ln" id="L854" href="#L854">854</a>
+<a class="ln" id="L855" href="#L855">855</a><span class="kw">fn</span> <span class="fn">hex</span>(<span class="var">n</span>: i64, <span class="var">digits</span>: u64): <span class="ty">Text</span> ! {div, divzero, overflow} {
+<a class="ln" id="L856" href="#L856">856</a>  <span class="kw">if</span> digits == <span class="num">0</span> { <span class="str">&quot;&quot;</span> } <span class="kw">else</span> { <span class="fn">concat</span>(<a href="#L855"><span class="fn">hex</span></a>(<span class="fn">div</span>(n, <span class="num">16</span>), digits - <span class="num">1</span>), <a href="#L851"><span class="fn">hex_digit</span></a>(<span class="fn">mod</span>(n, <span class="num">16</span>))) }
+<a class="ln" id="L857" href="#L857">857</a>}
+<a class="ln" id="L858" href="#L858">858</a>
+<a class="ln" id="L859" href="#L859">859</a><span class="com">// A digest of `t` in 16 hexadecimal digits: two polynomial hashes modulo</span>
+<a class="ln" id="L860" href="#L860">860</a><span class="com">// primes below 2^32. It names an entry and seals its NIR; it decides nothing</span>
+<a class="ln" id="L861" href="#L861">861</a><span class="com">// by itself (the whole key is compared).</span>
+<a class="ln" id="L862" href="#L862">862</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">digest</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div, overflow} {
+<a class="ln" id="L863" href="#L863">863</a>  <span class="kw">handle</span> {
+<a class="ln" id="L864" href="#L864">864</a>    <span class="kw">var</span> a: i64 := <span class="num">1</span>
+<a class="ln" id="L865" href="#L865">865</a>    <span class="kw">var</span> b: i64 := <span class="num">7</span>
+<a class="ln" id="L866" href="#L866">866</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L867" href="#L867">867</a>    <span class="kw">let</span> n := <span class="fn">Text::len</span>(t)
+<a class="ln" id="L868" href="#L868">868</a>    <span class="kw">while</span> i &lt; n {
+<a class="ln" id="L869" href="#L869">869</a>      <span class="kw">let</span> c: i64 := <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) { <span class="ty">Some</span>(x) =&gt; <span class="fn">I64::of_u64</span>(<span class="fn">U64::of_u8</span>(x)), <span class="ty">None</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L870" href="#L870">870</a>      a := <span class="fn">mod</span>(a * <span class="num">257</span> + c + <span class="num">1</span>, <span class="num">4294967291</span>)
+<a class="ln" id="L871" href="#L871">871</a>      b := <span class="fn">mod</span>(b * <span class="num">65599</span> + c + <span class="num">3</span>, <span class="num">4294967279</span>)
+<a class="ln" id="L872" href="#L872">872</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L873" href="#L873">873</a>    }
+<a class="ln" id="L874" href="#L874">874</a>    <span class="fn">concat</span>(<a href="#L855"><span class="fn">hex</span></a>(a, <span class="num">8</span>), <a href="#L855"><span class="fn">hex</span></a>(b, <span class="num">8</span>))
+<a class="ln" id="L875" href="#L875">875</a>  } <span class="kw">with</span> { <span class="fn">divzero</span>() =&gt; <span class="str">&quot;0000000000000000&quot;</span> }
+<a class="ln" id="L876" href="#L876">876</a>}
+<a class="ln" id="L877" href="#L877">877</a>
+<a class="ln" id="L878" href="#L878">878</a><span class="com">// What follows the key in a key file: the length and digest of its NIR.</span>
+<a class="ln" id="L879" href="#L879">879</a><span class="kw">fn</span> <span class="fn">seal</span>(<span class="var">code</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div, overflow} {
+<a class="ln" id="L880" href="#L880">880</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;\n== nir &quot;</span>, <span class="fn">Text::of_u64</span>(<span class="fn">Text::len</span>(code)), <span class="str">&quot; &quot;</span>, <a href="#L862"><span class="fn">digest</span></a>(code), <span class="str">&quot;\n&quot;</span>])
+<a class="ln" id="L881" href="#L881">881</a>}
+<a class="ln" id="L882" href="#L882">882</a>
+<a class="ln" id="L883" href="#L883">883</a><span class="kw">fn</span> <span class="fn">cache_dir</span>(<span class="var">root</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} { <span class="fn">concat</span>(root, <span class="str">&quot;/target/thirsty/cache&quot;</span>) }
+<a class="ln" id="L884" href="#L884">884</a>
+<a class="ln" id="L885" href="#L885">885</a><span class="com">// The NIR of the entry for `key` under `dir`, when there is a whole one.</span>
+<a class="ln" id="L886" href="#L886">886</a><span class="kw">fn</span> <span class="fn">entry_nir</span>(<span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">slot</span>: <span class="ty">Text</span>, <span class="var">key</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {fs_read, fs_stat, stop, div, overflow} {
+<a class="ln" id="L887" href="#L887">887</a>  <span class="kw">match</span> <a href="#L843"><span class="fn">read_if_present</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, slot, <span class="str">&quot;.key&quot;</span>])) {
+<a class="ln" id="L888" href="#L888">888</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L889" href="#L889">889</a>    <span class="ty">Some</span>(old) =&gt; <span class="kw">if</span> <span class="fn">Text::starts_with</span>(old, key) {
+<a class="ln" id="L890" href="#L890">890</a>      <span class="kw">match</span> <a href="#L843"><span class="fn">read_if_present</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, slot, <span class="str">&quot;.nir&quot;</span>])) {
+<a class="ln" id="L891" href="#L891">891</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L892" href="#L892">892</a>        <span class="ty">Some</span>(code) =&gt; <span class="kw">if</span> old == <span class="fn">concat</span>(key, <a href="#L879"><span class="fn">seal</span></a>(code)) { <span class="ty">Some</span>(code) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L893" href="#L893">893</a>      }
+<a class="ln" id="L894" href="#L894">894</a>    } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L895" href="#L895">895</a>  }
+<a class="ln" id="L896" href="#L896">896</a>}
+<a class="ln" id="L897" href="#L897">897</a>
+<a class="ln" id="L898" href="#L898">898</a><span class="com">// The compiled content of the entry for `key`, when there is a whole one that</span>
+<a class="ln" id="L899" href="#L899">899</a><span class="com">// reads as content (one that does not is a miss as well).</span>
+<a class="ln" id="L900" href="#L900">900</a><span class="kw">fn</span> <span class="fn">lookup</span>(<span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">key</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>)): <span class="ty">Option</span>(<a href="#L61"><span class="ty">Compiled</span></a>) ! {fs_read, fs_stat, stop, div, overflow} {
+<a class="ln" id="L901" href="#L901">901</a>  <span class="kw">match</span> <a href="#L886"><span class="fn">entry_nir</span></a>(dir, <a href="#L862"><span class="fn">digest</span></a>(key), key) {
+<a class="ln" id="L902" href="#L902">902</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L903" href="#L903">903</a>    <span class="ty">Some</span>(code) =&gt; <span class="kw">match</span> <a href="#L611"><span class="fn">read_exports</span></a>(code, members) { <span class="ty">Ok</span>(c) =&gt; <span class="ty">Some</span>(c), <span class="ty">Err</span>(_) =&gt; <span class="ty">None</span> }
+<a class="ln" id="L904" href="#L904">904</a>  }
+<a class="ln" id="L905" href="#L905">905</a>}
+<a class="ln" id="L906" href="#L906">906</a>
+<a class="ln" id="L907" href="#L907">907</a><span class="com">// At most this many entries are kept for a game; past it, the directory is</span>
+<a class="ln" id="L908" href="#L908">908</a><span class="com">// emptied before the next entry is written (edits and their reverts, a</span>
+<a class="ln" id="L909" href="#L909">909</a><span class="com">// headless and a drawing run of each version, fit in it).</span>
+<a class="ln" id="L910" href="#L910">910</a><span class="kw">fn</span> <span class="fn">entry_limit</span>(): u64 { <span class="num">32</span> }
+<a class="ln" id="L911" href="#L911">911</a>
+<a class="ln" id="L912" href="#L912">912</a><span class="kw">fn</span> <span class="fn">key_files</span>(<span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): u64 ! {div, overflow} {
+<a class="ln" id="L913" href="#L913">913</a>  <span class="kw">match</span> names { <span class="ty">Nil</span> =&gt; <span class="num">0</span>, <span class="ty">Cons</span>(n, rest) =&gt; <span class="kw">if</span> <span class="fn">Text::ends_with</span>(n, <span class="str">&quot;.key&quot;</span>) { <a href="#L912"><span class="fn">key_files</span></a>(rest) + <span class="num">1</span> } <span class="kw">else</span> { <a href="#L912"><span class="fn">key_files</span></a>(rest) } }
+<a class="ln" id="L914" href="#L914">914</a>}
+<a class="ln" id="L915" href="#L915">915</a>
+<a class="ln" id="L916" href="#L916">916</a><span class="kw">fn</span> <span class="fn">remove_all</span>(<span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {fs_remove, stop, div} {
+<a class="ln" id="L917" href="#L917">917</a>  <span class="kw">match</span> names {
+<a class="ln" id="L918" href="#L918">918</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L919" href="#L919">919</a>    <span class="ty">Cons</span>(n, rest) =&gt; {
+<a class="ln" id="L920" href="#L920">920</a>      <span class="kw">if</span> n != <span class="str">&quot;tauto-id&quot;</span> { <a href="../src/io.taut.html#L21"><span class="fn">remove</span></a>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, n])) }
+<a class="ln" id="L921" href="#L921">921</a>      <a href="#L916"><span class="fn">remove_all</span></a>(dir, rest)
+<a class="ln" id="L922" href="#L922">922</a>    }
+<a class="ln" id="L923" href="#L923">923</a>  }
+<a class="ln" id="L924" href="#L924">924</a>}
+<a class="ln" id="L925" href="#L925">925</a>
+<a class="ln" id="L926" href="#L926">926</a><span class="kw">fn</span> <span class="fn">prune</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {fs_list_dir, fs_remove, stop, div, overflow} {
+<a class="ln" id="L927" href="#L927">927</a>  <span class="kw">let</span> names := <a href="../src/io.taut.html#L17"><span class="fn">list_dir</span></a>(dir)
+<a class="ln" id="L928" href="#L928">928</a>  <span class="kw">if</span> <a href="#L912"><span class="fn">key_files</span></a>(names) &gt;= <a href="#L910"><span class="fn">entry_limit</span></a>() {
+<a class="ln" id="L929" href="#L929">929</a>    <a href="#L916"><span class="fn">remove_all</span></a>(dir, names)
+<a class="ln" id="L930" href="#L930">930</a>  }
+<a class="ln" id="L931" href="#L931">931</a>}
+<a class="ln" id="L932" href="#L932">932</a>
+<a class="ln" id="L933" href="#L933">933</a><span class="com">// Writes `contents` to `path` whole or not at all: into a file of its own</span>
+<a class="ln" id="L934" href="#L934">934</a><span class="com">// next to it, then renamed over it.</span>
+<a class="ln" id="L935" href="#L935">935</a><span class="kw">fn</span> <span class="fn">write_whole</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">contents</span>: <span class="ty">Text</span>, <span class="var">unique</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {fs_write, fs_rename, stop, div} {
+<a class="ln" id="L936" href="#L936">936</a>  <span class="kw">let</span> temp := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;.tmp-&quot;</span>, unique])
+<a class="ln" id="L937" href="#L937">937</a>  <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(temp, contents)
+<a class="ln" id="L938" href="#L938">938</a>  <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_rename</span>(temp, path) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(e) =&gt; <a href="../src/io.taut.html#L6"><span class="fn">die</span></a>(path, e) }
+<a class="ln" id="L939" href="#L939">939</a>}
+<a class="ln" id="L940" href="#L940">940</a>
+<a class="ln" id="L941" href="#L941">941</a><span class="com">// Keeps an entry, the NIR first; a failure to keep it leaves the run as it is.</span>
+<a class="ln" id="L942" href="#L942">942</a><span class="kw">fn</span> <span class="fn">keep</span>(<span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">key</span>: <span class="ty">Text</span>, <span class="var">code</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {fs_temp_dir, fs_list_dir, fs_remove, fs_write, fs_rename, fs_create_dir, fs_stat, div, overflow} {
+<a class="ln" id="L943" href="#L943">943</a>  <span class="kw">handle</span> {
+<a class="ln" id="L944" href="#L944">944</a>    <a href="#L435"><span class="fn">ensure_dir</span></a>(dir)
+<a class="ln" id="L945" href="#L945">945</a>    <a href="#L926"><span class="fn">prune</span></a>(dir)
+<a class="ln" id="L946" href="#L946">946</a>    <span class="kw">let</span> work := <a href="../src/io.taut.html#L25"><span class="fn">temp_dir</span></a>()
+<a class="ln" id="L947" href="#L947">947</a>    <span class="kw">let</span> unique := <a href="#L672"><span class="fn">base_name</span></a>(work)
+<a class="ln" id="L948" href="#L948">948</a>    <a href="../src/io.taut.html#L21"><span class="fn">remove</span></a>(work)
+<a class="ln" id="L949" href="#L949">949</a>    <span class="kw">let</span> slot := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, <a href="#L862"><span class="fn">digest</span></a>(key)])
+<a class="ln" id="L950" href="#L950">950</a>    <a href="#L935"><span class="fn">write_whole</span></a>(<span class="fn">concat</span>(slot, <span class="str">&quot;.nir&quot;</span>), code, unique)
+<a class="ln" id="L951" href="#L951">951</a>    <a href="#L935"><span class="fn">write_whole</span></a>(<span class="fn">concat</span>(slot, <span class="str">&quot;.key&quot;</span>), <span class="fn">concat</span>(key, <a href="#L879"><span class="fn">seal</span></a>(code)), unique)
+<a class="ln" id="L952" href="#L952">952</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(_) =&gt; #() }
+<a class="ln" id="L953" href="#L953">953</a>}
+<a class="ln" id="L954" href="#L954">954</a>
+<a class="ln" id="L955" href="#L955">955</a><span class="com">// The SHA-256 of the file at `path`, as `/usr/bin/shasum` gives it.</span>
+<a class="ln" id="L956" href="#L956">956</a><span class="kw">fn</span> <span class="fn">sha256</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {proc_run, div} {
+<a class="ln" id="L957" href="#L957">957</a>  <span class="kw">handle</span> {
+<a class="ln" id="L958" href="#L958">958</a>    <span class="kw">let</span> out := <a href="../src/io.taut.html#L32"><span class="fn">run_program</span></a>(<span class="str">&quot;/usr/bin/shasum&quot;</span>, [<span class="str">&quot;-a&quot;</span>, <span class="str">&quot;256&quot;</span>, path])
+<a class="ln" id="L959" href="#L959">959</a>    <span class="kw">match</span> #(out.status, <span class="fn">Text::of_bytes</span>(out.stdout)) {
+<a class="ln" id="L960" href="#L960">960</a>      #(<span class="ty">Some</span>(<span class="num">0</span>), <span class="ty">Some</span>(text)) =&gt; <span class="kw">match</span> <span class="fn">Text::slice</span>(text, <span class="num">0</span>, <span class="num">64</span>) { <span class="ty">Some</span>(h) =&gt; <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;sha256 &quot;</span>, h)), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L961" href="#L961">961</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L962" href="#L962">962</a>    }
+<a class="ln" id="L963" href="#L963">963</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(_) =&gt; <span class="ty">None</span> }
+<a class="ln" id="L964" href="#L964">964</a>}
+<a class="ln" id="L965" href="#L965">965</a>
+<a class="ln" id="L966" href="#L966">966</a><span class="com">// The device, inode, size, and times of last change of contents and of status</span>
+<a class="ln" id="L967" href="#L967">967</a><span class="com">// (to the microsecond) of the file at `path`, read by `/usr/bin/perl`: the</span>
+<a class="ln" id="L968" href="#L968">968</a><span class="com">// binary lies outside what this run may read itself. A file written or put</span>
+<a class="ln" id="L969" href="#L969">969</a><span class="com">// there anew has another status time, which no program can set back.</span>
+<a class="ln" id="L970" href="#L970">970</a><span class="kw">fn</span> <span class="fn">file_stamp</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {proc_run, div} {
+<a class="ln" id="L971" href="#L971">971</a>  <span class="kw">handle</span> {
+<a class="ln" id="L972" href="#L972">972</a>    <span class="kw">let</span> out := <a href="../src/io.taut.html#L32"><span class="fn">run_program</span></a>(<span class="str">&quot;/usr/bin/perl&quot;</span>, [<span class="str">&quot;-MTime::HiRes=stat&quot;</span>, <span class="str">&quot;-e&quot;</span>, <span class="str">&quot;my @s = stat(shift) or exit 1; print join(q( ), @s[0, 1, 7, 9, 10])&quot;</span>, path])
+<a class="ln" id="L973" href="#L973">973</a>    <span class="kw">match</span> #(out.status, <span class="fn">Text::of_bytes</span>(out.stdout)) {
+<a class="ln" id="L974" href="#L974">974</a>      #(<span class="ty">Some</span>(<span class="num">0</span>), <span class="ty">Some</span>(text)) =&gt; <span class="kw">if</span> text == <span class="str">&quot;&quot;</span> { <span class="ty">None</span> } <span class="kw">else</span> { <span class="ty">Some</span>(text) }
+<a class="ln" id="L975" href="#L975">975</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L976" href="#L976">976</a>    }
+<a class="ln" id="L977" href="#L977">977</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(_) =&gt; <span class="ty">None</span> }
+<a class="ln" id="L978" href="#L978">978</a>}
+<a class="ln" id="L979" href="#L979">979</a>
+<a class="ln" id="L980" href="#L980">980</a><span class="com">// The identity of the compiler binary at `path` (see above): what the</span>
+<a class="ln" id="L981" href="#L981">981</a><span class="com">// identity file of `dir` says while the binary's path and `file_stamp` are</span>
+<a class="ln" id="L982" href="#L982">982</a><span class="com">// those it names, else its SHA-256 computed now (and written there).</span>
+<a class="ln" id="L983" href="#L983">983</a><span class="kw">fn</span> <span class="fn">binary_identity</span>(<span class="var">dir</span>: <span class="ty">Text</span>, <span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {fs_read, fs_write, fs_stat, fs_create_dir, proc_run, div, overflow} {
+<a class="ln" id="L984" href="#L984">984</a>  <span class="kw">let</span> stamp: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="kw">match</span> <a href="#L970"><span class="fn">file_stamp</span></a>(path) {
+<a class="ln" id="L985" href="#L985">985</a>    <span class="ty">Some</span>(s) =&gt; <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;\n&quot;</span>, s, <span class="str">&quot;\n&quot;</span>]))
+<a class="ln" id="L986" href="#L986">986</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L987" href="#L987">987</a>  }
+<a class="ln" id="L988" href="#L988">988</a>  <span class="kw">let</span> file := <span class="fn">concat</span>(dir, <span class="str">&quot;/tauto-id&quot;</span>)
+<a class="ln" id="L989" href="#L989">989</a>  <span class="kw">let</span> known: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="kw">match</span> stamp {
+<a class="ln" id="L990" href="#L990">990</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L991" href="#L991">991</a>    <span class="ty">Some</span>(s) =&gt; <span class="kw">match</span> <span class="kw">handle</span> { <a href="#L843"><span class="fn">read_if_present</span></a>(file) } <span class="kw">with</span> { <span class="fn">stop</span>(_) =&gt; <span class="ty">None</span> } {
+<a class="ln" id="L992" href="#L992">992</a>      <span class="ty">Some</span>(old) =&gt; <span class="kw">if</span> <span class="fn">Text::starts_with</span>(old, s) { <span class="fn">Text::slice</span>(old, <span class="fn">Text::len</span>(s), <span class="fn">Text::len</span>(old)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L993" href="#L993">993</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L994" href="#L994">994</a>    }
+<a class="ln" id="L995" href="#L995">995</a>  }
+<a class="ln" id="L996" href="#L996">996</a>  <span class="kw">match</span> known {
+<a class="ln" id="L997" href="#L997">997</a>    <span class="ty">Some</span>(id) =&gt; <span class="kw">if</span> <span class="fn">Text::starts_with</span>(id, <span class="str">&quot;sha256 &quot;</span>) { <span class="ty">Some</span>(id) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L998" href="#L998">998</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L956"><span class="fn">sha256</span></a>(path) {
+<a class="ln" id="L999" href="#L999">999</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L1000" href="#L1000">1000</a>      <span class="ty">Some</span>(id) =&gt; {
+<a class="ln" id="L1001" href="#L1001">1001</a>        <span class="kw">match</span> stamp {
+<a class="ln" id="L1002" href="#L1002">1002</a>          <span class="ty">Some</span>(s) =&gt; <span class="kw">handle</span> { <a href="#L435"><span class="fn">ensure_dir</span></a>(dir); <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(file, <span class="fn">concat</span>(s, id)) } <span class="kw">with</span> { <span class="fn">stop</span>(_) =&gt; #() }
+<a class="ln" id="L1003" href="#L1003">1003</a>          <span class="ty">None</span> =&gt; #()
+<a class="ln" id="L1004" href="#L1004">1004</a>        }
+<a class="ln" id="L1005" href="#L1005">1005</a>        <span class="ty">Some</span>(id)
+<a class="ln" id="L1006" href="#L1006">1006</a>      }
+<a class="ln" id="L1007" href="#L1007">1007</a>    }
+<a class="ln" id="L1008" href="#L1008">1008</a>  }
+<a class="ln" id="L1009" href="#L1009">1009</a>}
+<a class="ln" id="L1010" href="#L1010">1010</a>
+<a class="ln" id="L1011" href="#L1011">1011</a><span class="kw">fn</span> <span class="fn">reuse</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">members</span>: <span class="ty">List</span>(<a href="#L350"><span class="ty">Member</span></a>), <span class="var">program</span>: <span class="ty">Text</span>, <span class="var">tool</span>: <span class="ty">Text</span>, <span class="var">fresh</span>: <span class="ty">Bool</span>, <span class="var">recheck</span>: <span class="ty">Bool</span>): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a> × <span class="ty">Bool</span>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L1012" href="#L1012">1012</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stop, div, overflow,
+<a class="ln" id="L1013" href="#L1013">1013</a>} {
+<a class="ln" id="L1014" href="#L1014">1014</a>  <span class="kw">let</span> dir := <a href="#L883"><span class="fn">cache_dir</span></a>(root)
+<a class="ln" id="L1015" href="#L1015">1015</a>  <span class="kw">let</span> key := <a href="#L836"><span class="fn">cache_key</span></a>(tool, root, members, <a href="#L433"><span class="fn">root_manifest</span></a>(members))
+<a class="ln" id="L1016" href="#L1016">1016</a>  <span class="kw">match</span> <span class="kw">if</span> fresh { <span class="ty">None</span> } <span class="kw">else</span> { <a href="#L900"><span class="fn">lookup</span></a>(dir, key, members) } {
+<a class="ln" id="L1017" href="#L1017">1017</a>    <span class="ty">Some</span>(compiled) =&gt; <span class="ty">Ok</span>(#(compiled, <span class="kw">true</span>))
+<a class="ln" id="L1018" href="#L1018">1018</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L648"><span class="fn">compile_members</span></a>(program, root, members) {
+<a class="ln" id="L1019" href="#L1019">1019</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L1020" href="#L1020">1020</a>      <span class="ty">Ok</span>(compiled) =&gt; {
+<a class="ln" id="L1021" href="#L1021">1021</a>        <span class="kw">let</span> same := <span class="kw">if</span> recheck { <a href="#L983"><span class="fn">binary_identity</span></a>(dir, program) == <span class="ty">Some</span>(tool) } <span class="kw">else</span> { <span class="kw">true</span> }
+<a class="ln" id="L1022" href="#L1022">1022</a>        <span class="kw">if</span> same { <a href="#L942"><span class="fn">keep</span></a>(dir, key, compiled.nir) }
+<a class="ln" id="L1023" href="#L1023">1023</a>        <span class="ty">Ok</span>(#(compiled, <span class="kw">false</span>))
+<a class="ln" id="L1024" href="#L1024">1024</a>      }
+<a class="ln" id="L1025" href="#L1025">1025</a>    }
+<a class="ln" id="L1026" href="#L1026">1026</a>  }
+<a class="ln" id="L1027" href="#L1027">1027</a>}
+<a class="ln" id="L1028" href="#L1028">1028</a>
+<a class="ln" id="L1029" href="#L1029">1029</a><span class="com">// `compile_content` for the engine, with the cache above: the compiler is the</span>
+<a class="ln" id="L1030" href="#L1030">1030</a><span class="com">// binary at `program` (an absolute path; None: `tauto` from PATH, which this</span>
+<a class="ln" id="L1031" href="#L1031">1031</a><span class="com">// run cannot identify, so nothing is cached). `fresh`: an entry is not used,</span>
+<a class="ln" id="L1032" href="#L1032">1032</a><span class="com">// but the result is kept. The `Bool` says whether an entry was used.</span>
+<a class="ln" id="L1033" href="#L1033">1033</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">compile_content_reused</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">program</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">fresh</span>: <span class="ty">Bool</span>): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a> × <span class="ty">Bool</span>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L1034" href="#L1034">1034</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+<a class="ln" id="L1035" href="#L1035">1035</a>} {
+<a class="ln" id="L1036" href="#L1036">1036</a>  <span class="kw">handle</span> {
+<a class="ln" id="L1037" href="#L1037">1037</a>    <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, mods) {
+<a class="ln" id="L1038" href="#L1038">1038</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L1039" href="#L1039">1039</a>      <span class="ty">Ok</span>(members) =&gt; <span class="kw">match</span> program {
+<a class="ln" id="L1040" href="#L1040">1040</a>        <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L648"><span class="fn">compile_members</span></a>(<span class="str">&quot;tauto&quot;</span>, root, members) { <span class="ty">Err</span>(r) =&gt; <span class="ty">Err</span>(r), <span class="ty">Ok</span>(c) =&gt; <span class="ty">Ok</span>(#(c, <span class="kw">false</span>)) }
+<a class="ln" id="L1041" href="#L1041">1041</a>        <span class="ty">Some</span>(path) =&gt; <span class="kw">match</span> <a href="#L983"><span class="fn">binary_identity</span></a>(<a href="#L883"><span class="fn">cache_dir</span></a>(root), path) {
+<a class="ln" id="L1042" href="#L1042">1042</a>          <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L648"><span class="fn">compile_members</span></a>(path, root, members) { <span class="ty">Err</span>(r) =&gt; <span class="ty">Err</span>(r), <span class="ty">Ok</span>(c) =&gt; <span class="ty">Ok</span>(#(c, <span class="kw">false</span>)) }
+<a class="ln" id="L1043" href="#L1043">1043</a>          <span class="ty">Some</span>(tool) =&gt; <a href="#L1011"><span class="fn">reuse</span></a>(root, members, path, tool, fresh, <span class="kw">true</span>)
+<a class="ln" id="L1044" href="#L1044">1044</a>        }
+<a class="ln" id="L1045" href="#L1045">1045</a>      }
+<a class="ln" id="L1046" href="#L1046">1046</a>    }
+<a class="ln" id="L1047" href="#L1047">1047</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L1048" href="#L1048">1048</a>}
+<a class="ln" id="L1049" href="#L1049">1049</a>
+<a class="ln" id="L1050" href="#L1050">1050</a><span class="com">// The same with the compiler's identity given (the tests of the cache): it</span>
+<a class="ln" id="L1051" href="#L1051">1051</a><span class="com">// is trusted to identify `program`.</span>
+<a class="ln" id="L1052" href="#L1052">1052</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">compile_content_as</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">program</span>: <span class="ty">Text</span>, <span class="var">tool</span>: <span class="ty">Text</span>, <span class="var">fresh</span>: <span class="ty">Bool</span>): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a> × <span class="ty">Bool</span>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L1053" href="#L1053">1053</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+<a class="ln" id="L1054" href="#L1054">1054</a>} {
+<a class="ln" id="L1055" href="#L1055">1055</a>  <span class="kw">handle</span> {
+<a class="ln" id="L1056" href="#L1056">1056</a>    <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, mods) {
+<a class="ln" id="L1057" href="#L1057">1057</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L1058" href="#L1058">1058</a>      <span class="ty">Ok</span>(members) =&gt; <a href="#L1011"><span class="fn">reuse</span></a>(root, members, program, tool, fresh, <span class="kw">false</span>)
+<a class="ln" id="L1059" href="#L1059">1059</a>    }
+<a class="ln" id="L1060" href="#L1060">1060</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L1061" href="#L1061">1061</a>}
+<a class="ln" id="L1062" href="#L1062">1062</a>
+<a class="ln" id="L1063" href="#L1063">1063</a><span class="com">// `compile_content` with the cache above, for the tests: the identity is that</span>
+<a class="ln" id="L1064" href="#L1064">1064</a><span class="com">// of `tool_identity`, and the entry is written in place (the tests run one at</span>
+<a class="ln" id="L1065" href="#L1065">1065</a><span class="com">// a time; the seal tells a pair half written).</span>
+<a class="ln" id="L1066" href="#L1066">1066</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">compile_content_cached</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<a href="#L61"><span class="ty">Compiled</span></a>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L1067" href="#L1067">1067</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+<a class="ln" id="L1068" href="#L1068">1068</a>} {
+<a class="ln" id="L1069" href="#L1069">1069</a>  <span class="kw">handle</span> {
+<a class="ln" id="L1070" href="#L1070">1070</a>    <span class="kw">match</span> <a href="#L819"><span class="fn">tool_identity</span></a>() {
+<a class="ln" id="L1071" href="#L1071">1071</a>      <span class="ty">None</span> =&gt; <a href="#L632"><span class="fn">compile_content</span></a>(root, mods)
+<a class="ln" id="L1072" href="#L1072">1072</a>      <span class="ty">Some</span>(tool) =&gt; <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, mods) {
+<a class="ln" id="L1073" href="#L1073">1073</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L1074" href="#L1074">1074</a>        <span class="ty">Ok</span>(members) =&gt; {
+<a class="ln" id="L1075" href="#L1075">1075</a>          <span class="kw">let</span> dir := <a href="#L883"><span class="fn">cache_dir</span></a>(root)
+<a class="ln" id="L1076" href="#L1076">1076</a>          <span class="kw">let</span> key := <a href="#L836"><span class="fn">cache_key</span></a>(<span class="fn">concat</span>(<span class="str">&quot;sha256 &quot;</span>, tool), root, members, <a href="#L433"><span class="fn">root_manifest</span></a>(members))
+<a class="ln" id="L1077" href="#L1077">1077</a>          <span class="kw">match</span> <a href="#L900"><span class="fn">lookup</span></a>(dir, key, members) {
+<a class="ln" id="L1078" href="#L1078">1078</a>            <span class="ty">Some</span>(compiled) =&gt; <span class="ty">Ok</span>(compiled)
+<a class="ln" id="L1079" href="#L1079">1079</a>            <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L648"><span class="fn">compile_members</span></a>(<span class="str">&quot;tauto&quot;</span>, root, members) {
+<a class="ln" id="L1080" href="#L1080">1080</a>              <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L1081" href="#L1081">1081</a>              <span class="ty">Ok</span>(compiled) =&gt; {
+<a class="ln" id="L1082" href="#L1082">1082</a>                <a href="#L435"><span class="fn">ensure_dir</span></a>(dir)
+<a class="ln" id="L1083" href="#L1083">1083</a>                <a href="#L926"><span class="fn">prune</span></a>(dir)
+<a class="ln" id="L1084" href="#L1084">1084</a>                <span class="kw">let</span> slot := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [dir, <span class="str">&quot;/&quot;</span>, <a href="#L862"><span class="fn">digest</span></a>(key)])
+<a class="ln" id="L1085" href="#L1085">1085</a>                <span class="com">// The key goes first: until the NIR is whole, the seal does not match.</span>
+<a class="ln" id="L1086" href="#L1086">1086</a>                <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(slot, <span class="str">&quot;.key&quot;</span>), <span class="fn">concat</span>(key, <a href="#L879"><span class="fn">seal</span></a>(compiled.nir)))
+<a class="ln" id="L1087" href="#L1087">1087</a>                <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(slot, <span class="str">&quot;.nir&quot;</span>), compiled.nir)
+<a class="ln" id="L1088" href="#L1088">1088</a>                <span class="ty">Ok</span>(compiled)
+<a class="ln" id="L1089" href="#L1089">1089</a>              }
+<a class="ln" id="L1090" href="#L1090">1090</a>            }
+<a class="ln" id="L1091" href="#L1091">1091</a>          }
+<a class="ln" id="L1092" href="#L1092">1092</a>        }
+<a class="ln" id="L1093" href="#L1093">1093</a>      }
+<a class="ln" id="L1094" href="#L1094">1094</a>    }
+<a class="ln" id="L1095" href="#L1095">1095</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L1096" href="#L1096">1096</a>}
+<a class="ln" id="L1097" href="#L1097">1097</a>
+<a class="ln" id="L1098" href="#L1098">1098</a><span class="com">// For the tests of the cache: the key of the MODs `mods` of the game at</span>
+<a class="ln" id="L1099" href="#L1099">1099</a><span class="com">// `root` with the compiler identity `tool`, and the identity of the binary at</span>
+<a class="ln" id="L1100" href="#L1100">1100</a><span class="com">// `path` with the identity file of the game at `root`.</span>
+<a class="ln" id="L1101" href="#L1101">1101</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">content_key</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">tool</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {fs_list_dir, fs_read_link, fs_stat, fs_read, div, overflow} {
+<a class="ln" id="L1102" href="#L1102">1102</a>  <span class="kw">handle</span> {
+<a class="ln" id="L1103" href="#L1103">1103</a>    <span class="kw">match</span> <a href="#L406"><span class="fn">all_members</span></a>(root, mods) { <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason), <span class="ty">Ok</span>(members) =&gt; <span class="ty">Ok</span>(<a href="#L836"><span class="fn">cache_key</span></a>(tool, root, members, <a href="#L433"><span class="fn">root_manifest</span></a>(members))) }
+<a class="ln" id="L1104" href="#L1104">1104</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="ty">Err</span>(message) }
+<a class="ln" id="L1105" href="#L1105">1105</a>}
+<a class="ln" id="L1106" href="#L1106">1106</a>
+<a class="ln" id="L1107" href="#L1107">1107</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">compiler_identity</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {fs_read, fs_write, fs_stat, fs_create_dir, proc_run, div, overflow} {
+<a class="ln" id="L1108" href="#L1108">1108</a>  <a href="#L983"><span class="fn">binary_identity</span></a>(<a href="#L883"><span class="fn">cache_dir</span></a>(root), path)
+<a class="ln" id="L1109" href="#L1109">1109</a>}
+</code></pre>
+</html>

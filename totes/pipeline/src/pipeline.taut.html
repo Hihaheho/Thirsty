@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/pipeline/src/pipeline.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/pipeline/src/pipeline.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The interface of a rendering pipeline plugin (docs/users-guide/rendering.md</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// 「pipeline」). The engine owns the window, the GPU device and the target</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// (a window surface or an offscreen RGBA8 texture); a pipeline turns what</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// content presented (`present_frame`, a value the engine does not look into)</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// into its own frame type `F` and draws it, keeping its GPU objects in `S`.</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">//</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// - `decode` runs on the engine task, once per presented value: deep code is</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">//   fine there. It gets the presented value where it lies in the engine's</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">//   heap (totes/repr), with the heap and the types of its image, and keeps</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">//   nothing of the heap in the frame. An `Err` stops the run with that message.</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// - `size` is the frame's own pixel size, used offscreen when no `--size`.</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// - `init`, `resize`, `draw` and `close` run on the process main thread next</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">//   to the window (shallow code). `init` gets the target and its pixel size;</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">//   `resize` the new size of the same target; `draw` clears and draws the</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">//   whole target and submits (on a window it returns the surface status, see</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">//   draw/totes/wgpu); `close` releases what `init` made (not the target).</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> wgpu::render { <span class="ty">Device</span>, <span class="ty">FrameStatus</span>, <span class="ty">Target</span> }
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Plugin</span>(<span class="ty">F</span>: <span class="ty">Shared</span>, <span class="ty">S</span>: <span class="ty">Shared</span>) {
+<a class="ln" id="L23" href="#L23">23</a>  decode: (&amp;<span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">Handle</span>) -&gt; <span class="ty">Result</span>(<span class="ty">F</span>, <span class="ty">Text</span>) ! {div, divzero, overflow},
+<a class="ln" id="L24" href="#L24">24</a>  size: (&amp;<span class="ty">F</span>) -&gt; i64 × i64,
+<a class="ln" id="L25" href="#L25">25</a>  init: (&amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="ty">Target</span>, i64, i64) -&gt; <span class="ty">Result</span>(<span class="ty">S</span>, <span class="ty">Text</span>) ! {div, divzero, overflow},
+<a class="ln" id="L26" href="#L26">26</a>  resize: (<span class="ty">S</span>, i64, i64) -&gt; <span class="ty">S</span>,
+<a class="ln" id="L27" href="#L27">27</a>  draw: (&amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="ty">S</span>, &amp;<span class="ty">F</span>) -&gt; <span class="ty">Result</span>(<span class="ty">S</span> × <span class="ty">FrameStatus</span>, <span class="ty">Text</span>) ! {div, divzero, overflow},
+<a class="ln" id="L28" href="#L28">28</a>  close: (&amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="ty">S</span>) -&gt; <span class="ty">Unit</span>,
+<a class="ln" id="L29" href="#L29">29</a>}
+</code></pre>
+</html>

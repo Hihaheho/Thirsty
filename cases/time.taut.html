@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/time.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/time.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The time of the engine: boids and cells, headless, ten ticks with no dump,</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// and two fixtures with several worlds (clocks: a free-running world and one</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// that follows main; follow: `PhaseDone` triggers, `query_in_world`, a sync</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// every tick), a hundred ticks. From thirsty/:</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">//   tauto build --yes --release --backend rust cases/time.taut</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">//   target/tauto/run-&lt;hash&gt;/target/release/time</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">//</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// Per game, two runs of ten ticks, each on an engine of its own:</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// - `wall`: the monotonic clock around the ten `advance` calls, the profile</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">//   off. It does not include compiling the content or installing it (the</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">//   registration entries, binding the types, placing the declared entities);</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">//   it does include, in the first tick, the triggers of the declared entities</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">//   and of `ToteLoaded`, and resolving each effect site the first time it is</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">//   reached. `instructions` are the ISA 3 instructions of the runs, counted</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">//   by the interpreter (repr::host `run_ops`).</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// - `profiled`: the same with the profile on (`advance_profiled`); its first</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">//   line is the profile's total, the part of it inside the interpreter and</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">//   the instructions (src/profile.taut `prof_report`).</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">import</span> <span class="str">&quot;../src/profile.taut&quot;</span> { <span class="ty">Prof</span>, ms, prof_merge, prof_new, prof_report }
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { parse_project }
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { counts, observing, profile, profile_taken, started_plain, step, step_profiled }
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">checked</span>&lt;<span class="ty">A</span>&gt;(<span class="var">r</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {stop} { <span class="kw">match</span> r { <span class="ty">Ok</span>(x) =&gt; x, <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(m) } }
+<a class="ln" id="L29" href="#L29">29</a>
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">fn</span> <span class="fn">plain</span>(<span class="var">next</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">left</span>: i64): <span class="ty">Unit</span> ! {stop, div, overflow, divzero} {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">if</span> left &lt;= <span class="num">0</span> { #() } <span class="kw">else</span> { <a href="#L28"><span class="fn">checked</span></a>(<a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> next)); <a href="#L30"><span class="fn">plain</span></a>(&amp;<span class="kw">mut</span> next, left - <span class="num">1</span>) }
+<a class="ln" id="L32" href="#L32">32</a>}
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">fn</span> <span class="fn">profiled</span>(<span class="var">next</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">left</span>: i64, <span class="var">total</span>: <a href="../src/profile.taut.html#L29"><span class="ty">Prof</span></a>): <a href="../src/profile.taut.html#L29"><span class="ty">Prof</span></a> ! {stop, div, overflow, divzero, monotonic_clock} {
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">if</span> left &lt;= <span class="num">0</span> { total } <span class="kw">else</span> {
+<a class="ln" id="L35" href="#L35">35</a>    <a href="#L28"><span class="fn">checked</span></a>(<a href="../cases/harness.taut.html#L104"><span class="fn">step_profiled</span></a>(&amp;<span class="kw">mut</span> next))
+<a class="ln" id="L36" href="#L36">36</a>    <span class="kw">let</span> taken := <a href="../cases/harness.taut.html#L107"><span class="fn">profile_taken</span></a>(&amp;<span class="kw">mut</span> next)
+<a class="ln" id="L37" href="#L37">37</a>    <a href="#L33"><span class="fn">profiled</span></a>(&amp;<span class="kw">mut</span> next, left - <span class="num">1</span>, <a href="../src/profile.taut.html#L138"><span class="fn">prof_merge</span></a>(total, &amp;taken))
+<a class="ln" id="L38" href="#L38">38</a>  }
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">fn</span> <span class="fn">first_line</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} { <span class="kw">match</span> <span class="fn">Text::split_on</span>(t, <span class="num">10</span>) { <span class="ty">Cons</span>(l, _) =&gt; l, <span class="ty">Nil</span> =&gt; t } }
+<a class="ln" id="L41" href="#L41">41</a>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">fn</span> <span class="fn">measure</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64): <span class="ty">Unit</span> ! {
+<a class="ln" id="L43" href="#L43">43</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, stdout, stop, div, overflow, divzero, monotonic_clock,
+<a class="ln" id="L44" href="#L44">44</a>} {
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">let</span> project := <a href="#L28"><span class="fn">checked</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/Thirsty.eure&quot;</span>))))
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">let</span> compiled := <a href="#L28"><span class="fn">checked</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages))
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">var</span> next := <a href="#L28"><span class="fn">checked</span></a>(<a href="../cases/harness.taut.html#L30"><span class="fn">started_plain</span></a>(project, compiled))
+<a class="ln" id="L48" href="#L48">48</a>  <span class="com">// As a run without `--dump`: the text of what the systems read is not built.</span>
+<a class="ln" id="L49" href="#L49">49</a>  <a href="../cases/harness.taut.html#L36"><span class="fn">observing</span></a>(&amp;<span class="kw">mut</span> next, <span class="kw">false</span>)
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">let</span> before := <span class="kw">perform</span> <span class="fn">monotonic_clock</span>()
+<a class="ln" id="L51" href="#L51">51</a>  <a href="#L30"><span class="fn">plain</span></a>(&amp;<span class="kw">mut</span> next, ticks)
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">let</span> wall := <span class="kw">perform</span> <span class="fn">monotonic_clock</span>() - before
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">let</span> c := <a href="../cases/harness.taut.html#L102"><span class="fn">counts</span></a>(&amp;next)
+<a class="ln" id="L54" href="#L54">54</a>  <span class="fn">print</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;, &quot;</span>, <span class="fn">Text::of_i64</span>(ticks), <span class="str">&quot; ticks: wall &quot;</span>, <a href="../src/profile.taut.html#L150"><span class="fn">ms</span></a>(wall), <span class="str">&quot; ms, &quot;</span>, <span class="fn">Text::of_u64</span>(c.ops), <span class="str">&quot; instructions, &quot;</span>,
+<a class="ln" id="L55" href="#L55">55</a>    <span class="fn">Text::of_u64</span>(c.runs), <span class="str">&quot; runs, &quot;</span>, <span class="fn">Text::of_u64</span>(c.asks), <span class="str">&quot; host operations, &quot;</span>, <span class="fn">Text::of_u64</span>(c.commits), <span class="str">&quot; commits\n&quot;</span>]))
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">var</span> again := <a href="#L28"><span class="fn">checked</span></a>(<a href="../cases/harness.taut.html#L30"><span class="fn">started_plain</span></a>(project, compiled))
+<a class="ln" id="L57" href="#L57">57</a>  <a href="../cases/harness.taut.html#L36"><span class="fn">observing</span></a>(&amp;<span class="kw">mut</span> again, <span class="kw">false</span>)
+<a class="ln" id="L58" href="#L58">58</a>  <a href="../cases/harness.taut.html#L103"><span class="fn">profile</span></a>(&amp;<span class="kw">mut</span> again, <span class="kw">true</span>)
+<a class="ln" id="L59" href="#L59">59</a>  <span class="kw">let</span> p := <a href="#L33"><span class="fn">profiled</span></a>(&amp;<span class="kw">mut</span> again, ticks, <a href="../src/profile.taut.html#L41"><span class="fn">prof_new</span></a>(<span class="kw">true</span>))
+<a class="ln" id="L60" href="#L60">60</a>  <span class="fn">print</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;, profiled: &quot;</span>, <a href="#L40"><span class="fn">first_line</span></a>(<a href="../src/profile.taut.html#L246"><span class="fn">prof_report</span></a>(&amp;p, <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="fn">Text::of_i64</span>(ticks), <span class="str">&quot; ticks&quot;</span>]), <span class="num">0</span>)), <span class="str">&quot;\n&quot;</span>]))
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">perform</span> <span class="fn">main</span>(() =&gt; {
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">handle</span> {
+<a class="ln" id="L65" href="#L65">65</a>    <a href="#L42"><span class="fn">measure</span></a>(<span class="str">&quot;boids&quot;</span>, <span class="num">10</span>)
+<a class="ln" id="L66" href="#L66">66</a>    <a href="#L42"><span class="fn">measure</span></a>(<span class="str">&quot;cells&quot;</span>, <span class="num">10</span>)
+<a class="ln" id="L67" href="#L67">67</a>    <a href="#L42"><span class="fn">measure</span></a>(<span class="str">&quot;fixtures/clocks&quot;</span>, <span class="num">100</span>)
+<a class="ln" id="L68" href="#L68">68</a>    <a href="#L42"><span class="fn">measure</span></a>(<span class="str">&quot;fixtures/follow&quot;</span>, <span class="num">100</span>)
+<a class="ln" id="L69" href="#L69">69</a>  } <span class="kw">with</span> { <span class="fn">divzero</span>() =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(<span class="str">&quot;division by zero&quot;</span>), <span class="fn">overflow</span>() =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(<span class="str">&quot;overflow&quot;</span>) }
+<a class="ln" id="L70" href="#L70">70</a>})
+</code></pre>
+</html>

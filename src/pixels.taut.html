@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/pixels.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/pixels.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The offscreen pixel test (docs/users-guide/rendering.md): a fixed 8 × 4</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// frame drawn on a headless device and compared pixel by pixel. Where no GPU</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// adapter exists it says so and exits with 77 (skipped), not 1.</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// It draws through the engine's offscreen path (src/window.taut) with the</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// standard pipeline plugin `rects` (plugins/rects).</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">//   tauto build --yes --release --backend rust src/pixels.taut   (from thirsty/; then run it)</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// src/verify.taut builds and runs it; it needs a GPU (outside a sandbox).</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { exit, stderr, stdout }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> frames::frame { <span class="ty">Camera</span>, <span class="ty">HostFrame</span>, <span class="ty">Rect</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;window.taut&quot;</span> { render_offscreen }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> rects::rects { rects_plugin }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> wgpu::render { <span class="ty">Device</span> }
+<a class="ln" id="L13" href="#L13">13</a>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">fn</span> <span class="fn">scene</span>(): <span class="ty">HostFrame</span> {
+<a class="ln" id="L15" href="#L15">15</a>  <span class="ty">HostFrame</span> {
+<a class="ln" id="L16" href="#L16">16</a>    camera: <span class="ty">Camera</span> { x: <span class="num">0</span>, y: <span class="num">0</span>, w: <span class="num">8</span>, h: <span class="num">4</span> }, width: <span class="num">8</span>, height: <span class="num">4</span>, clear: <span class="num">4294967295</span>,
+<a class="ln" id="L17" href="#L17">17</a>    rects: [<span class="ty">Rect</span> { x: <span class="num">0</span>, y: <span class="num">0</span>, w: <span class="num">4</span>, h: <span class="num">2</span>, rgba: <span class="num">4278190335</span> }, <span class="ty">Rect</span> { x: <span class="num">2</span>, y: <span class="num">1</span>, w: <span class="num">4</span>, h: <span class="num">2</span>, rgba: <span class="num">65535</span> }],
+<a class="ln" id="L18" href="#L18">18</a>  }
+<a class="ln" id="L19" href="#L19">19</a>}
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// Top row first: blue over red over white.</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">expected</span>(<span class="var">x</span>: u64, <span class="var">y</span>: u64): u8 × u8 × u8 {
+<a class="ln" id="L23" href="#L23">23</a>  <span class="kw">if</span> x &gt;= <span class="num">2</span> &amp;&amp; x &lt; <span class="num">6</span> &amp;&amp; y &gt;= <span class="num">1</span> &amp;&amp; y &lt; <span class="num">3</span> { #(<span class="fn">U8::of_u64</span>(<span class="num">0</span>), <span class="fn">U8::of_u64</span>(<span class="num">0</span>), <span class="fn">U8::of_u64</span>(<span class="num">255</span>)) } <span class="kw">else</span> <span class="kw">if</span> x &lt; <span class="num">4</span> &amp;&amp; y &gt;= <span class="num">2</span> { #(<span class="fn">U8::of_u64</span>(<span class="num">255</span>), <span class="fn">U8::of_u64</span>(<span class="num">0</span>), <span class="fn">U8::of_u64</span>(<span class="num">0</span>)) } <span class="kw">else</span> { #(<span class="fn">U8::of_u64</span>(<span class="num">255</span>), <span class="fn">U8::of_u64</span>(<span class="num">255</span>), <span class="fn">U8::of_u64</span>(<span class="num">255</span>)) }
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">fn</span> <span class="fn">byte</span>(<span class="var">px</span>: &amp;<span class="ty">Vec</span>(u8), <span class="var">i</span>: u64): u8 { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;px, i) { <span class="ty">Some</span>(b) =&gt; b, <span class="ty">None</span> =&gt; <span class="fn">U8::of_u64</span>(<span class="num">1</span>) } }
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">mismatches</span>(<span class="var">px</span>: &amp;<span class="ty">Vec</span>(u8)): u64 ! {div, overflow} {
+<a class="ln" id="L29" href="#L29">29</a>  <span class="kw">var</span> bad: u64 := <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;px) == <span class="num">128</span> { <span class="num">0</span> } <span class="kw">else</span> { <span class="num">1000</span> }
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">var</span> y: u64 := <span class="num">0</span>
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">while</span> y &lt; <span class="num">4</span> {
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">var</span> x: u64 := <span class="num">0</span>
+<a class="ln" id="L33" href="#L33">33</a>    <span class="kw">while</span> x &lt; <span class="num">8</span> {
+<a class="ln" id="L34" href="#L34">34</a>      <span class="kw">let</span> i := (y * <span class="num">8</span> + x) * <span class="num">4</span>
+<a class="ln" id="L35" href="#L35">35</a>      <span class="kw">let</span> want := <a href="#L22"><span class="fn">expected</span></a>(x, y)
+<a class="ln" id="L36" href="#L36">36</a>      <span class="kw">if</span> <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i) != want.fst || <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i + <span class="num">1</span>) != want.snd.fst || <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i + <span class="num">2</span>) != want.snd.snd || <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i + <span class="num">3</span>) != <span class="fn">U8::of_u64</span>(<span class="num">255</span>) { bad := bad + <span class="num">1</span> }
+<a class="ln" id="L37" href="#L37">37</a>      x := x + <span class="num">1</span>
+<a class="ln" id="L38" href="#L38">38</a>    }
+<a class="ln" id="L39" href="#L39">39</a>    y := y + <span class="num">1</span>
+<a class="ln" id="L40" href="#L40">40</a>  }
+<a class="ln" id="L41" href="#L41">41</a>  bad
+<a class="ln" id="L42" href="#L42">42</a>}
+<a class="ln" id="L43" href="#L43">43</a>
+<a class="ln" id="L44" href="#L44">44</a><span class="com">// The same scene fitted into 20 × 14: two pixels per unit (16 × 8), centred</span>
+<a class="ln" id="L45" href="#L45">45</a><span class="com">// at left 2, top 3; the letterbox is the background (white).</span>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">fn</span> <span class="fn">fitted</span>(<span class="var">x</span>: u64, <span class="var">y</span>: u64): u8 × u8 × u8 ! {div, overflow} {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">if</span> x &gt;= <span class="num">2</span> &amp;&amp; x &lt; <span class="num">18</span> &amp;&amp; y &gt;= <span class="num">3</span> &amp;&amp; y &lt; <span class="num">11</span> { <a href="#L22"><span class="fn">expected</span></a>(<span class="fn">div</span>(x - <span class="num">2</span>, <span class="num">2</span>), <span class="fn">div</span>(y - <span class="num">3</span>, <span class="num">2</span>)) } <span class="kw">else</span> { #(<span class="fn">U8::of_u64</span>(<span class="num">255</span>), <span class="fn">U8::of_u64</span>(<span class="num">255</span>), <span class="fn">U8::of_u64</span>(<span class="num">255</span>)) }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">fit_mismatches</span>(<span class="var">px</span>: &amp;<span class="ty">Vec</span>(u8)): u64 ! {div, overflow} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">var</span> bad: u64 := <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;px) == <span class="num">1120</span> { <span class="num">0</span> } <span class="kw">else</span> { <span class="num">1000</span> }
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">var</span> y: u64 := <span class="num">0</span>
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">while</span> y &lt; <span class="num">14</span> {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="kw">var</span> x: u64 := <span class="num">0</span>
+<a class="ln" id="L55" href="#L55">55</a>    <span class="kw">while</span> x &lt; <span class="num">20</span> {
+<a class="ln" id="L56" href="#L56">56</a>      <span class="kw">let</span> i := (y * <span class="num">20</span> + x) * <span class="num">4</span>
+<a class="ln" id="L57" href="#L57">57</a>      <span class="kw">let</span> want := <a href="#L46"><span class="fn">fitted</span></a>(x, y)
+<a class="ln" id="L58" href="#L58">58</a>      <span class="kw">if</span> <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i) != want.fst || <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i + <span class="num">1</span>) != want.snd.fst || <a href="#L26"><span class="fn">byte</span></a>(&amp;px, i + <span class="num">2</span>) != want.snd.snd { bad := bad + <span class="num">1</span> }
+<a class="ln" id="L59" href="#L59">59</a>      x := x + <span class="num">1</span>
+<a class="ln" id="L60" href="#L60">60</a>    }
+<a class="ln" id="L61" href="#L61">61</a>    y := y + <span class="num">1</span>
+<a class="ln" id="L62" href="#L62">62</a>  }
+<a class="ln" id="L63" href="#L63">63</a>  bad
+<a class="ln" id="L64" href="#L64">64</a>}
+<a class="ln" id="L65" href="#L65">65</a>
+<a class="ln" id="L66" href="#L66">66</a><span class="kw">perform</span> <span class="fn">main</span>(() =&gt; <span class="kw">match</span> <span class="fn">Device::headless</span>() {
+<a class="ln" id="L67" href="#L67">67</a>  <span class="ty">Err</span>(e) =&gt; { <span class="kw">perform</span> <span class="fn">stderr</span>(<span class="fn">concat</span>(<span class="str">&quot;skipped: no GPU adapter: &quot;</span>, <span class="fn">concat</span>(e, <span class="str">&quot;\n&quot;</span>))); <span class="kw">perform</span> <span class="fn">exit</span>(<span class="num">77</span>) }
+<a class="ln" id="L68" href="#L68">68</a>  <span class="ty">Ok</span>(device) =&gt; {
+<a class="ln" id="L69" href="#L69">69</a>    <span class="kw">var</span> d := device
+<a class="ln" id="L70" href="#L70">70</a>    <span class="kw">let</span> f := <a href="#L14"><span class="fn">scene</span></a>()
+<a class="ln" id="L71" href="#L71">71</a>    <span class="kw">match</span> <a href="../src/window.taut.html#L79"><span class="fn">render_offscreen</span></a>(<span class="fn">rects_plugin</span>(), &amp;<span class="kw">mut</span> d, &amp;f, <span class="num">8</span>, <span class="num">4</span>) {
+<a class="ln" id="L72" href="#L72">72</a>      <span class="ty">Err</span>(e) =&gt; { <span class="kw">perform</span> <span class="fn">stderr</span>(<span class="fn">concat</span>(<span class="str">&quot;render failed: &quot;</span>, <span class="fn">concat</span>(e, <span class="str">&quot;\n&quot;</span>))); <span class="kw">perform</span> <span class="fn">exit</span>(<span class="num">1</span>) }
+<a class="ln" id="L73" href="#L73">73</a>      <span class="ty">Ok</span>(px) =&gt; {
+<a class="ln" id="L74" href="#L74">74</a>        <span class="kw">let</span> bad := <a href="#L28"><span class="fn">mismatches</span></a>(&amp;px)
+<a class="ln" id="L75" href="#L75">75</a>        <span class="kw">if</span> bad == <span class="num">0</span> { <span class="kw">perform</span> <span class="fn">stdout</span>(<span class="str">&quot;32 pixels match\n&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L76" href="#L76">76</a>          <span class="kw">perform</span> <span class="fn">stderr</span>(<span class="fn">concat</span>(<span class="fn">Text::of_u64</span>(bad), <span class="str">&quot; pixels differ\n&quot;</span>)); <span class="kw">perform</span> <span class="fn">exit</span>(<span class="num">1</span>)
+<a class="ln" id="L77" href="#L77">77</a>        }
+<a class="ln" id="L78" href="#L78">78</a>        <span class="kw">match</span> <a href="../src/window.taut.html#L79"><span class="fn">render_offscreen</span></a>(<span class="fn">rects_plugin</span>(), &amp;<span class="kw">mut</span> d, &amp;f, <span class="num">20</span>, <span class="num">14</span>) {
+<a class="ln" id="L79" href="#L79">79</a>          <span class="ty">Err</span>(e) =&gt; { <span class="kw">perform</span> <span class="fn">stderr</span>(<span class="fn">concat</span>(<span class="str">&quot;fitted render failed: &quot;</span>, <span class="fn">concat</span>(e, <span class="str">&quot;\n&quot;</span>))); <span class="kw">perform</span> <span class="fn">exit</span>(<span class="num">1</span>) }
+<a class="ln" id="L80" href="#L80">80</a>          <span class="ty">Ok</span>(fx) =&gt; {
+<a class="ln" id="L81" href="#L81">81</a>            <span class="kw">let</span> fbad := <a href="#L50"><span class="fn">fit_mismatches</span></a>(&amp;fx)
+<a class="ln" id="L82" href="#L82">82</a>            <span class="kw">if</span> fbad == <span class="num">0</span> { <span class="kw">perform</span> <span class="fn">stdout</span>(<span class="str">&quot;280 letterboxed pixels match\n&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L83" href="#L83">83</a>              <span class="kw">perform</span> <span class="fn">stderr</span>(<span class="fn">concat</span>(<span class="fn">Text::of_u64</span>(fbad), <span class="str">&quot; letterboxed pixels differ\n&quot;</span>)); <span class="kw">perform</span> <span class="fn">exit</span>(<span class="num">1</span>)
+<a class="ln" id="L84" href="#L84">84</a>            }
+<a class="ln" id="L85" href="#L85">85</a>          }
+<a class="ln" id="L86" href="#L86">86</a>        }
+<a class="ln" id="L87" href="#L87">87</a>      }
+<a class="ln" id="L88" href="#L88">88</a>    }
+<a class="ln" id="L89" href="#L89">89</a>  }
+<a class="ln" id="L90" href="#L90">90</a>})
+</code></pre>
+</html>

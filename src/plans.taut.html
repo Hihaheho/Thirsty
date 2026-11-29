@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/plans.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/plans.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::list
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> scheduler::schedule { <span class="ty">Mode</span>, <span class="ty">Node</span>, <span class="ty">PlanInput</span>, wake_table }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// The plans a tick computed, kept for the next ticks (src/play.taut `tick`).</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">//</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// `scheduler::schedule::plan_for_nodes` validates and orders the whole</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// schedule every time; with about 60 systems that was ~50 ms of every</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// namespace tick (measured with `--profile`). Its result depends on the tick</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// only through which nodes are awake (`every`/`offset`), so a plan is kept</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// under the mode, the active ids and the awake ids, and computed again only</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// for a new combination or a new schedule (a reload).</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">PlanMemo</span> { key: <span class="ty">Text</span>, ids: <span class="ty">List</span>(i64) }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">PlanCache</span> { schedule: <span class="ty">Text</span>, wakes: <span class="ty">List</span>(i64 × i64 × i64), plans: <span class="ty">List</span>(<a href="#L14"><span class="ty">PlanMemo</span></a>) }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">plans_empty</span>(): <a href="#L15"><span class="ty">PlanCache</span></a> { <span class="ty">PlanCache</span> { schedule: <span class="str">&quot;&quot;</span>, wakes: <span class="ty">Nil</span>, plans: <span class="ty">Nil</span> } }
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">ids_text</span>(<span class="var">xs</span>: <span class="ty">List</span>(i64)): <span class="ty">Text</span> ! {div} { <span class="fn">Text::join</span>(<span class="str">&quot;,&quot;</span>, <span class="fn">List::map</span>((<span class="var">i</span>: i64) =&gt; <span class="fn">Text::of_i64</span>(i), xs)) }
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// What the plans of `input` are kept under.</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">schedule_text</span>(<span class="var">input</span>: &amp;<span class="ty">PlanInput</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L23" href="#L23">23</a>  <span class="fn">Text::join</span>(<span class="str">&quot; &quot;</span>, <span class="fn">List::map</span>((<span class="var">n</span>: <span class="ty">Node</span>) =&gt; <span class="fn">concat</span>(<span class="fn">Text::of_i64</span>(n.id), n.label), input.nodes))
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">fn</span> <span class="fn">has</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(i64), <span class="var">id</span>: i64): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, t) =&gt; x == id || <a href="#L26"><span class="fn">has</span></a>(t, id) } }
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">awake</span>(<span class="var">w</span>: &amp;<span class="ty">List</span>(i64 × i64 × i64), <span class="var">active</span>: &amp;<span class="ty">List</span>(i64), <span class="var">tick</span>: i64): <span class="ty">List</span>(i64) ! {div} {
+<a class="ln" id="L29" href="#L29">29</a>  <span class="kw">match</span> w {
+<a class="ln" id="L30" href="#L30">30</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L31" href="#L31">31</a>    <span class="ty">Cons</span>(r, t) =&gt; {
+<a class="ln" id="L32" href="#L32">32</a>      <span class="kw">let</span> rest := <a href="#L28"><span class="fn">awake</span></a>(t, active, tick)
+<a class="ln" id="L33" href="#L33">33</a>      <span class="kw">let</span> up := <span class="kw">handle</span> { r.snd.fst &gt; <span class="num">0</span> &amp;&amp; <span class="fn">mod</span>(tick - r.snd.snd, r.snd.fst) == <span class="num">0</span> } <span class="kw">with</span> { <span class="fn">divzero</span>() =&gt; <span class="kw">true</span>, <span class="fn">overflow</span>() =&gt; <span class="kw">true</span> }
+<a class="ln" id="L34" href="#L34">34</a>      <span class="kw">if</span> up &amp;&amp; <a href="#L26"><span class="fn">has</span></a>(active, r.fst) { <span class="ty">Cons</span>(r.fst, rest) } <span class="kw">else</span> { rest }
+<a class="ln" id="L35" href="#L35">35</a>    }
+<a class="ln" id="L36" href="#L36">36</a>  }
+<a class="ln" id="L37" href="#L37">37</a>}
+<a class="ln" id="L38" href="#L38">38</a>
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">fn</span> <span class="fn">mode_text</span>(<span class="var">m</span>: <span class="ty">Mode</span>): <span class="ty">Text</span> { <span class="kw">match</span> m { <span class="ty">Serial</span> =&gt; <span class="str">&quot;serial&quot;</span>, <span class="ty">Scheduled</span> =&gt; <span class="str">&quot;scheduled&quot;</span>, <span class="ty">Speculative</span> =&gt; <span class="str">&quot;speculative&quot;</span> } }
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// The cache brought to `input` (emptied when the schedule changed) and the</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="com">// key of a plan at `tick` for the `active` ids.</span>
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">plan_key</span>(<span class="var">c</span>: <a href="#L15"><span class="ty">PlanCache</span></a>, <span class="var">input</span>: &amp;<span class="ty">PlanInput</span>, <span class="var">mode</span>: <span class="ty">Mode</span>, <span class="var">tick</span>: i64, <span class="var">active</span>: &amp;<span class="ty">List</span>(i64)): <a href="#L15"><span class="ty">PlanCache</span></a> × <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">let</span> s := <a href="#L22"><span class="fn">schedule_text</span></a>(input)
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">let</span> fresh := <span class="kw">if</span> c.schedule == s { c } <span class="kw">else</span> { <span class="ty">PlanCache</span> { schedule: s, wakes: <span class="fn">wake_table</span>(<span class="ty">PlanInput</span> { nodes: input.nodes, phases: input.phases, children: input.children, mode: input.mode }), plans: <span class="ty">Nil</span> } }
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">let</span> key := <span class="fn">Text::join</span>(<span class="str">&quot;|&quot;</span>, [<a href="#L39"><span class="fn">mode_text</span></a>(mode), <a href="#L19"><span class="fn">ids_text</span></a>(<a href="#L28"><span class="fn">awake</span></a>(&amp;fresh.wakes, active, tick))])
+<a class="ln" id="L47" href="#L47">47</a>  #(fresh, key)
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="com">// The same for a cache that its owner empties whenever the schedule is</span>
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// replaced (src/engine.taut, on a reload): the schedule is written out</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="com">// once, for the wake table, and not again to compare it on every tick.</span>
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">plan_key_kept</span>(<span class="var">c</span>: <a href="#L15"><span class="ty">PlanCache</span></a>, <span class="var">input</span>: &amp;<span class="ty">PlanInput</span>, <span class="var">mode</span>: <span class="ty">Mode</span>, <span class="var">tick</span>: i64, <span class="var">active</span>: &amp;<span class="ty">List</span>(i64)): <a href="#L15"><span class="ty">PlanCache</span></a> × <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L54" href="#L54">54</a>  <span class="kw">let</span> fresh := <span class="kw">if</span> c.schedule != <span class="str">&quot;&quot;</span> { c } <span class="kw">else</span> { <span class="ty">PlanCache</span> { schedule: <a href="#L22"><span class="fn">schedule_text</span></a>(input), wakes: <span class="fn">wake_table</span>(<span class="ty">PlanInput</span> { nodes: input.nodes, phases: input.phases, children: input.children, mode: input.mode }), plans: <span class="ty">Nil</span> } }
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">let</span> key := <span class="fn">Text::join</span>(<span class="str">&quot;|&quot;</span>, [<a href="#L39"><span class="fn">mode_text</span></a>(mode), <a href="#L19"><span class="fn">ids_text</span></a>(<a href="#L28"><span class="fn">awake</span></a>(&amp;fresh.wakes, active, tick))])
+<a class="ln" id="L56" href="#L56">56</a>  #(fresh, key)
+<a class="ln" id="L57" href="#L57">57</a>}
+<a class="ln" id="L58" href="#L58">58</a>
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">kept_plan</span>(<span class="var">c</span>: &amp;<a href="#L15"><span class="ty">PlanCache</span></a>, <span class="var">key</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">List</span>(i64)) {
+<a class="ln" id="L60" href="#L60">60</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">m</span>: &amp;<span class="ty">PlanMemo</span>) =&gt; m.key == key, &amp;c.plans) { <span class="ty">Cons</span>(m, _) =&gt; <span class="ty">Some</span>(m.ids), <span class="ty">Nil</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">take</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="#L14"><span class="ty">PlanMemo</span></a>), <span class="var">n</span>: i64): <span class="ty">List</span>(<a href="#L14"><span class="ty">PlanMemo</span></a>) {
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">if</span> n &lt;= <span class="num">0</span> { <span class="ty">Nil</span> } <span class="kw">else</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(h, t) =&gt; <span class="ty">Cons</span>(h, <a href="#L63"><span class="fn">take</span></a>(t, <span class="kw">handle</span> { n - <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="num">0</span> })) } }
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// `c` keeping `ids` under `key` (the 64 latest).</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">keep_plan</span>(<span class="var">c</span>: <a href="#L15"><span class="ty">PlanCache</span></a>, <span class="var">key</span>: <span class="ty">Text</span>, <span class="var">ids</span>: <span class="ty">List</span>(i64)): <a href="#L15"><span class="ty">PlanCache</span></a> {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="ty">PlanCache</span> { schedule: c.schedule, wakes: c.wakes, plans: <span class="ty">Cons</span>(<span class="ty">PlanMemo</span> { key: key, ids: ids }, <a href="#L63"><span class="fn">take</span></a>(c.plans, <span class="num">63</span>)) }
+<a class="ln" id="L70" href="#L70">70</a>}
+</code></pre>
+</html>

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/reloading.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/reloading.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Reload while a call is parked inside an action. Run from thirsty/ with read</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// access to fixtures/ and permission to invoke the compiler. fixtures/reloading:</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// `sit` performs the action `rest` at its first two starts; `rest` writes 1</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// into the Log, waits two ticks and writes 2. The case edits the compiled image</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// (the body of `rest` becomes empty) and reloads it while the first call is</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// parked, the way cases/play.taut edits a compiled function.</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> nir::model { <span class="ty">NExpr</span>, <span class="ty">NKind</span>, <span class="ty">NPackage</span>, <span class="ty">NTy</span> }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> nir::print { nir_print }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> nir::read { nir_read }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> nir::syntax { nir, <span class="ty">nir::Closed</span> }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { <span class="ty">Compiled</span>, compile_content_cached }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;../src/observe.taut&quot;</span> { <span class="ty">ObservedNamespace</span>, <span class="ty">ObservedState</span>, observe_world_of }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { parked_in, reload, started, stepped }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { <span class="ty">Project</span>, parse_project }
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L26" href="#L26">26</a>}
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">load_content</span>(): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
+<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L30" href="#L30">30</a>} {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">handle</span> {
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">let</span> project := <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/reloading/Thirsty.eure&quot;</span>)))
+<a class="ln" id="L33" href="#L33">33</a>    #(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/reloading&quot;</span>, project.packages)))
+<a class="ln" id="L34" href="#L34">34</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">fn</span> <span class="fn">steps</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">if</span> n &lt;= <span class="num">0</span> { e } <span class="kw">else</span> { <a href="#L37"><span class="fn">steps</span></a>(<a href="#L24"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e)), n - <span class="num">1</span>) }
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">fn</span> <span class="fn">find</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/observe.taut.html#L26"><span class="ty">ObservedNamespace</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <a href="../src/observe.taut.html#L26"><span class="ty">ObservedNamespace</span></a> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;missing namespace: &quot;</span>, name)), <span class="ty">Cons</span>(ns, rest) =&gt; <span class="kw">if</span> ns.name == name { ns } <span class="kw">else</span> { <a href="#L41"><span class="fn">find</span></a>(rest, name) } }
+<a class="ln" id="L43" href="#L43">43</a>}
+<a class="ln" id="L44" href="#L44">44</a>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">fn</span> <span class="fn">int_field</span>(<span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">name</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">match</span> fields {
+<a class="ln" id="L47" href="#L47">47</a>    <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;missing field: &quot;</span>, name))
+<a class="ln" id="L48" href="#L48">48</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> f.name == name {
+<a class="ln" id="L49" href="#L49">49</a>      <span class="kw">match</span> f.value { <span class="ty">InitInt</span>(value) =&gt; value, _ =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;expected integer field: &quot;</span>, name)) }
+<a class="ln" id="L50" href="#L50">50</a>    } <span class="kw">else</span> { <a href="#L45"><span class="fn">int_field</span></a>(rest, name) }
+<a class="ln" id="L51" href="#L51">51</a>  }
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a>
+<a class="ln" id="L54" href="#L54">54</a><span class="com">// Field `name` of the WorldState `ty` of main; 0 if unset.</span>
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">fn</span> <span class="fn">state</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ty</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> seen := <a href="#L41"><span class="fn">find</span></a>(<a href="../src/observe.taut.html#L74"><span class="fn">observe_world_of</span></a>(e, <span class="str">&quot;main&quot;</span>), <span class="str">&quot;main::main&quot;</span>)
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">p</span>: &amp;<span class="ty">ObservedState</span>) =&gt; p.owner == <span class="str">&quot;&quot;</span> &amp;&amp; p.ty == ty, &amp;seen.states) {
+<a class="ln" id="L58" href="#L58">58</a>    <span class="ty">Cons</span>(p, _) =&gt; <a href="#L45"><span class="fn">int_field</span></a>(p.value.fields, name)
+<a class="ln" id="L59" href="#L59">59</a>    <span class="ty">Nil</span> =&gt; <span class="num">0</span>
+<a class="ln" id="L60" href="#L60">60</a>  }
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">log</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): i64 ! {scenario_failed, div, overflow} { <a href="#L55"><span class="fn">state</span></a>(e, <span class="str">&quot;Log&quot;</span>, <span class="str">&quot;digits&quot;</span>) }
+<a class="ln" id="L64" href="#L64">64</a><span class="kw">fn</span> <span class="fn">runs</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): i64 ! {scenario_failed, div, overflow} { <a href="#L55"><span class="fn">state</span></a>(e, <span class="str">&quot;Runs&quot;</span>, <span class="str">&quot;n&quot;</span>) }
+<a class="ln" id="L65" href="#L65">65</a><span class="kw">fn</span> <span class="fn">parked</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Bool</span> ! {div, overflow} { <span class="fn">Nat::eq</span>(<a href="../cases/harness.taut.html#L165"><span class="fn">parked_in</span></a>(e, <span class="str">&quot;main&quot;</span>), <span class="ty">Succ</span>(<span class="ty">Zero</span>)) }
+<a class="ln" id="L66" href="#L66">66</a><span class="kw">fn</span> <span class="fn">idle</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Bool</span> ! {div, overflow} { <span class="fn">Nat::eq</span>(<a href="../cases/harness.taut.html#L165"><span class="fn">parked_in</span></a>(e, <span class="str">&quot;main&quot;</span>), <span class="ty">Zero</span>) }
+<a class="ln" id="L67" href="#L67">67</a>
+<a class="ln" id="L68" href="#L68">68</a><span class="com">// Fixtures edit only the compiled candidate in memory. Keep function IDs,</span>
+<a class="ln" id="L69" href="#L69">69</a><span class="com">// signatures and declaration functions from the same original compilation.</span>
+<a class="ln" id="L70" href="#L70">70</a><span class="kw">fn</span> <span class="fn">function_named</span>(<span class="var">f</span>: <span class="ty">NFn</span>, <span class="var">target</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L71" href="#L71">71</a>  f.source == target || <span class="fn">Text::ends_with</span>(f.source, <span class="fn">concat</span>(<span class="str">&quot;::&quot;</span>, target))
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">fn</span> <span class="fn">without_body</span>(<span class="var">f</span>: <span class="ty">NFn</span>): <span class="ty">NFn</span> {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="ty">NFn</span> {
+<a class="ln" id="L76" href="#L76">76</a>    id: f.id, source: f.source, generics: f.generics, params: f.params,
+<a class="ln" id="L77" href="#L77">77</a>    ret: f.ret, tier: f.tier, lends: f.lends, fn_region: f.fn_region,
+<a class="ln" id="L78" href="#L78">78</a>    body: <span class="ty">NExpr</span> { kind: <span class="ty">NUnitLit</span>, ty: <span class="ty">NUnit</span> },
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>}
+<a class="ln" id="L81" href="#L81">81</a>
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">changed_functions</span>(<span class="var">fns</span>: <span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">target</span>: <span class="ty">Text</span>, <span class="var">selected</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<span class="ty">NFn</span>) ! {
+<a class="ln" id="L83" href="#L83">83</a>  div, overflow, scenario_failed,
+<a class="ln" id="L84" href="#L84">84</a>} {
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">match</span> fns {
+<a class="ln" id="L86" href="#L86">86</a>    <span class="ty">Nil</span> =&gt; <span class="kw">if</span> selected == <span class="ty">Succ</span>(<span class="ty">Zero</span>) { <span class="ty">Nil</span> } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;expected exactly one compiled function: &quot;</span>, target)) }
+<a class="ln" id="L87" href="#L87">87</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> <a href="#L70"><span class="fn">function_named</span></a>(f, target) {
+<a class="ln" id="L88" href="#L88">88</a>      <span class="ty">Cons</span>(<a href="#L74"><span class="fn">without_body</span></a>(f), <a href="#L82"><span class="fn">changed_functions</span></a>(rest, target, <span class="ty">Succ</span>(selected)))
+<a class="ln" id="L89" href="#L89">89</a>    } <span class="kw">else</span> {
+<a class="ln" id="L90" href="#L90">90</a>      <span class="ty">Cons</span>(f, <a href="#L82"><span class="fn">changed_functions</span></a>(rest, target, selected))
+<a class="ln" id="L91" href="#L91">91</a>    }
+<a class="ln" id="L92" href="#L92">92</a>  }
+<a class="ln" id="L93" href="#L93">93</a>}
+<a class="ln" id="L94" href="#L94">94</a>
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">fn</span> <span class="fn">replace_functions</span>(<span class="var">p</span>: <span class="ty">NPackage</span>, <span class="var">fns</span>: <span class="ty">List</span>(<span class="ty">NFn</span>)): <span class="ty">NPackage</span> {
+<a class="ln" id="L96" href="#L96">96</a>  <span class="ty">NPackage</span> {
+<a class="ln" id="L97" href="#L97">97</a>    declarations: p.declarations, syntax_parsers: p.syntax_parsers,
+<a class="ln" id="L98" href="#L98">98</a>    datas: p.datas, unions: p.unions, ops: p.ops, externs: p.externs,
+<a class="ln" id="L99" href="#L99">99</a>    fns: fns, top: p.top, exports: p.exports, sync: p.sync,
+<a class="ln" id="L100" href="#L100">100</a>    permissions: p.permissions, unsupported: p.unsupported,
+<a class="ln" id="L101" href="#L101">101</a>    evidence_ops: p.evidence_ops, evidence_fns: p.evidence_fns,
+<a class="ln" id="L102" href="#L102">102</a>    evidence_handles: p.evidence_handles, block_fns: <span class="ty">Nil</span>,
+<a class="ln" id="L103" href="#L103">103</a>  }
+<a class="ln" id="L104" href="#L104">104</a>}
+<a class="ln" id="L105" href="#L105">105</a>
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">fn</span> <span class="fn">without_compiled_body</span>(<span class="var">source</span>: <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a>, <span class="var">target</span>: <span class="ty">Text</span>): <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
+<a class="ln" id="L107" href="#L107">107</a>  div, overflow, scenario_failed,
+<a class="ln" id="L108" href="#L108">108</a>} {
+<a class="ln" id="L109" href="#L109">109</a>  <span class="kw">let</span> tree := <span class="kw">match</span> <span class="fn">nir::parse</span>(source.nir) {
+<a class="ln" id="L110" href="#L110">110</a>    <span class="ty">Ok</span>(value) =&gt; value
+<a class="ln" id="L111" href="#L111">111</a>    <span class="ty">Err</span>(diagnostic) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(diagnostic.message)
+<a class="ln" id="L112" href="#L112">112</a>  }
+<a class="ln" id="L113" href="#L113">113</a>  <span class="kw">let</span> package := <a href="#L24"><span class="fn">result</span></a>(<span class="fn">nir_read</span>(tree))
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">let</span> fns := <a href="#L82"><span class="fn">changed_functions</span></a>(package.fns, target, <span class="ty">Zero</span>)
+<a class="ln" id="L115" href="#L115">115</a>  <span class="ty">Compiled</span> { nir: <span class="fn">nir_print</span>(<a href="#L95"><span class="fn">replace_functions</span></a>(package, fns)), entries: source.entries, actions: source.actions, events: source.events, packages: source.packages }
+<a class="ln" id="L116" href="#L116">116</a>}
+<a class="ln" id="L117" href="#L117">117</a>
+<a class="ln" id="L118" href="#L118">118</a><span class="kw">fn</span> <span class="fn">reloading_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L119" href="#L119">119</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;reloading.taut::a call parked in an action resumes its old image while new calls use the reload&quot;</span>, () =&gt; {
+<a class="ln" id="L120" href="#L120">120</a>  <span class="kw">handle</span> {
+<a class="ln" id="L121" href="#L121">121</a>    <span class="kw">let</span> source := <a href="#L28"><span class="fn">load_content</span></a>()
+<a class="ln" id="L122" href="#L122">122</a>    <span class="com">// The uninterrupted run, for comparison: both calls of `rest` run whole (sit starts at ticks 0, 3, 6 and 7).</span>
+<a class="ln" id="L123" href="#L123">123</a>    <span class="kw">let</span> control := <a href="#L37"><span class="fn">steps</span></a>(<a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(source.fst, source.snd)), <span class="num">8</span>)
+<a class="ln" id="L124" href="#L124">124</a>    <span class="fn">expect</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;control) == <span class="num">1212</span> &amp;&amp; <a href="#L64"><span class="fn">runs</span></a>(&amp;control) == <span class="num">4</span>, <span class="fn">concat</span>(<span class="str">&quot;without a reload: &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;control))))
+<a class="ln" id="L125" href="#L125">125</a>
+<a class="ln" id="L126" href="#L126">126</a>    <span class="kw">var</span> one := <a href="#L37"><span class="fn">steps</span></a>(<a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(source.fst, source.snd)), <span class="num">1</span>)
+<a class="ln" id="L127" href="#L127">127</a>    <span class="fn">expect</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;one) == <span class="num">1</span> &amp;&amp; <a href="#L64"><span class="fn">runs</span></a>(&amp;one) == <span class="num">1</span> &amp;&amp; <a href="#L65"><span class="fn">parked</span></a>(&amp;one), <span class="str">&quot;the first call wrote 1 and is parked in wait(2)&quot;</span>)
+<a class="ln" id="L128" href="#L128">128</a>    <span class="kw">let</span> edited := <a href="#L106"><span class="fn">without_compiled_body</span></a>(source.snd, <span class="str">&quot;rest_body&quot;</span>)
+<a class="ln" id="L129" href="#L129">129</a>    <a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L53"><span class="fn">reload</span></a>(&amp;<span class="kw">mut</span> one, source.fst, edited))
+<a class="ln" id="L130" href="#L130">130</a>    <span class="kw">let</span> replaced := one
+<a class="ln" id="L131" href="#L131">131</a>    <span class="fn">expect</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;replaced) == <span class="num">1</span> &amp;&amp; <a href="#L65"><span class="fn">parked</span></a>(&amp;replaced), <span class="str">&quot;the reload kept the Log and the parked call&quot;</span>)
+<a class="ln" id="L132" href="#L132">132</a>    <span class="kw">let</span> two := <a href="#L37"><span class="fn">steps</span></a>(replaced, <span class="num">1</span>)
+<a class="ln" id="L133" href="#L133">133</a>    <span class="fn">expect</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;two) == <span class="num">1</span> &amp;&amp; <a href="#L65"><span class="fn">parked</span></a>(&amp;two) &amp;&amp; <a href="#L64"><span class="fn">runs</span></a>(&amp;two) == <span class="num">1</span>, <span class="str">&quot;still parked, and the system did not start a second call&quot;</span>)
+<a class="ln" id="L134" href="#L134">134</a>    <span class="kw">let</span> three := <a href="#L37"><span class="fn">steps</span></a>(two, <span class="num">1</span>)
+<a class="ln" id="L135" href="#L135">135</a>    <span class="fn">expect</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;three) == <span class="num">12</span> &amp;&amp; <a href="#L66"><span class="fn">idle</span></a>(&amp;three), <span class="fn">concat</span>(<span class="str">&quot;the parked call resumed on the old code and wrote 2: &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;three))))
+<a class="ln" id="L136" href="#L136">136</a>    <span class="kw">let</span> rest := <a href="#L37"><span class="fn">steps</span></a>(three, <span class="num">5</span>)
+<a class="ln" id="L137" href="#L137">137</a>    <span class="fn">expect</span>(<a href="#L64"><span class="fn">runs</span></a>(&amp;rest) == <span class="num">6</span>, <span class="fn">concat</span>(<span class="str">&quot;sit started at every free tick: &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L64"><span class="fn">runs</span></a>(&amp;rest))))
+<a class="ln" id="L138" href="#L138">138</a>    <span class="fn">expect</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;rest) == <span class="num">12</span> &amp;&amp; <a href="#L66"><span class="fn">idle</span></a>(&amp;rest), <span class="fn">concat</span>(<span class="str">&quot;the new call ran the empty body: no 1, no wait, no 2: &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L63"><span class="fn">log</span></a>(&amp;rest))))
+<a class="ln" id="L139" href="#L139">139</a>    <span class="fn">expect</span>(rest.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, rest.diagnostics))
+<a class="ln" id="L140" href="#L140">140</a>  } <span class="kw">with</span> {
+<a class="ln" id="L141" href="#L141">141</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L142" href="#L142">142</a>  }
+<a class="ln" id="L143" href="#L143">143</a>})
+<a class="ln" id="L144" href="#L144">144</a>}
+<a class="ln" id="L145" href="#L145">145</a>
+<a class="ln" id="L146" href="#L146">146</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L147" href="#L147">147</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">reloading_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L148" href="#L148">148</a>  <a href="#L118"><span class="fn">reloading_test_1</span></a>()
+<a class="ln" id="L149" href="#L149">149</a>}
+</code></pre>
+</html>

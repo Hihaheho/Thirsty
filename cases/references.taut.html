@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/references.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/references.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The reference files under tests/references/{ticks,reload,frames}/: what</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// the engine gave, step by step, for one game or scenario, kept in one file.</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// They hold the answers the engine gave on a fixed set of inputs:</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// cases/ticks.taut, cases/reload.taut and cases/frames.taut compare the</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// engine against them, byte for byte.</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">//</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// A file is a list of parts. A part is a line `@&lt;n&gt;.&lt;what&gt; &lt;bytes&gt;` (`n`:</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// the step, a tick or a reload; `what`: `dump`, `diagnostics`, `stopped`,</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// `rejected`, `reload`, `candidate`, `frames`), then its text, which is</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// `bytes` bytes long, then a line break. The length is written so that a</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// text is cut out by its place and never searched: a dump is tens of</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// kilobytes, and the tests run on the main thread, whose stack a recursion</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// over every byte of such a text does not fit in.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> std::builtin::host { fs_read }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> api::text { find_from, parse_dec }
+<a class="ln" id="L19" href="#L19">19</a>
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Part</span> { key: <span class="ty">Text</span>, text: <span class="ty">Text</span> }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Reference</span> { path: <span class="ty">Text</span>, parts: <span class="ty">List</span>(<a href="#L20"><span class="ty">Part</span></a>) }
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">key_of</span>(<span class="var">n</span>: i64, <span class="var">what</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} { <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="fn">Text::of_i64</span>(n), <span class="str">&quot;.&quot;</span>, what]) }
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// The part whose line starts at byte `at`, and where the next one starts.</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">fn</span> <span class="fn">part_at</span>(<span class="var">text</span>: <span class="ty">Text</span>, <span class="var">at</span>: u64): <span class="ty">Result</span>(<a href="#L20"><span class="ty">Part</span></a> × u64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="com">// A line is a key and a number: it ends within a hundred bytes.</span>
+<a class="ln" id="L28" href="#L28">28</a>  <span class="kw">let</span> head := <span class="fn">Text::slice_or_empty</span>(text, at, <span class="kw">if</span> at + <span class="num">100</span> &lt; <span class="fn">Text::len</span>(text) { at + <span class="num">100</span> } <span class="kw">else</span> { <span class="fn">Text::len</span>(text) })
+<a class="ln" id="L29" href="#L29">29</a>  <span class="kw">match</span> #(<span class="fn">Text::byte</span>(head, <span class="num">0</span>), <span class="fn">find_from</span>(head, <span class="str">&quot; &quot;</span>, <span class="num">0</span>), <span class="fn">find_from</span>(head, <span class="str">&quot;\n&quot;</span>, <span class="num">0</span>)) {
+<a class="ln" id="L30" href="#L30">30</a>    #(<span class="ty">Some</span>(<span class="num">64</span>), <span class="ty">Some</span>(space), <span class="ty">Some</span>(end)) =&gt; <span class="kw">if</span> space &gt;= end { <span class="ty">Err</span>(<span class="str">&quot;a part's line without its length&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L31" href="#L31">31</a>      <span class="kw">match</span> <span class="fn">parse_dec</span>(<span class="fn">Text::slice_or_empty</span>(head, space + <span class="num">1</span>, end)) {
+<a class="ln" id="L32" href="#L32">32</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a part's length that is not a number&quot;</span>)
+<a class="ln" id="L33" href="#L33">33</a>        <span class="ty">Some</span>(bytes) =&gt; {
+<a class="ln" id="L34" href="#L34">34</a>          <span class="kw">let</span> start := at + end + <span class="num">1</span>
+<a class="ln" id="L35" href="#L35">35</a>          <span class="kw">if</span> start + bytes &gt;= <span class="fn">Text::len</span>(text) { <span class="ty">Err</span>(<span class="str">&quot;a part longer than the rest of the file&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L36" href="#L36">36</a>            <span class="kw">match</span> #(<span class="fn">Text::slice</span>(text, start, start + bytes), <span class="fn">Text::byte</span>(text, start + bytes)) {
+<a class="ln" id="L37" href="#L37">37</a>              #(<span class="ty">Some</span>(body), <span class="ty">Some</span>(<span class="num">10</span>)) =&gt; <span class="ty">Ok</span>(#(<span class="ty">Part</span> { key: <span class="fn">Text::slice_or_empty</span>(head, <span class="num">1</span>, space), text: body }, start + bytes + <span class="num">1</span>))
+<a class="ln" id="L38" href="#L38">38</a>              _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;a part that does not end with a line break where its length says&quot;</span>)
+<a class="ln" id="L39" href="#L39">39</a>            }
+<a class="ln" id="L40" href="#L40">40</a>          }
+<a class="ln" id="L41" href="#L41">41</a>        }
+<a class="ln" id="L42" href="#L42">42</a>      }
+<a class="ln" id="L43" href="#L43">43</a>    }
+<a class="ln" id="L44" href="#L44">44</a>    _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;a part without a line `@&lt;step&gt;.&lt;what&gt; &lt;bytes&gt;`&quot;</span>)
+<a class="ln" id="L45" href="#L45">45</a>  }
+<a class="ln" id="L46" href="#L46">46</a>}
+<a class="ln" id="L47" href="#L47">47</a>
+<a class="ln" id="L48" href="#L48">48</a><span class="com">// The parts of the text of a reference file.</span>
+<a class="ln" id="L49" href="#L49">49</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_reference</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">text</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L21"><span class="ty">Reference</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">var</span> at: u64 := <span class="num">0</span>
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">var</span> parts: <span class="ty">List</span>(<a href="#L20"><span class="ty">Part</span></a>) := <span class="ty">Nil</span>
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">var</span> bad: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">while</span> at &lt; <span class="fn">Text::len</span>(text) &amp;&amp; bad == <span class="ty">None</span> {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="kw">match</span> <a href="#L26"><span class="fn">part_at</span></a>(text, at) {
+<a class="ln" id="L55" href="#L55">55</a>      <span class="ty">Ok</span>(found) =&gt; { parts := <span class="ty">Cons</span>(found.fst, parts); at := found.snd }
+<a class="ln" id="L56" href="#L56">56</a>      <span class="ty">Err</span>(m) =&gt; { bad := <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;, byte &quot;</span>, <span class="fn">Text::of_u64</span>(at), <span class="str">&quot;: &quot;</span>, m])) }
+<a class="ln" id="L57" href="#L57">57</a>    }
+<a class="ln" id="L58" href="#L58">58</a>  }
+<a class="ln" id="L59" href="#L59">59</a>  <span class="kw">match</span> bad { <span class="ty">Some</span>(m) =&gt; <span class="ty">Err</span>(m), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Reference</span> { path: path, parts: <span class="fn">List::reverse</span>(parts) }) }
+<a class="ln" id="L60" href="#L60">60</a>}
+<a class="ln" id="L61" href="#L61">61</a>
+<a class="ln" id="L62" href="#L62">62</a><span class="com">// The reference file at `path`; an error when it is missing or malformed.</span>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">read_reference</span>(<span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L21"><span class="ty">Reference</span></a>, <span class="ty">Text</span>) ! {fs_read, div, overflow} {
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_read</span>(path) {
+<a class="ln" id="L65" href="#L65">65</a>    <span class="ty">Err</span>(_) =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;no reference file &quot;</span>, path))
+<a class="ln" id="L66" href="#L66">66</a>    <span class="ty">Ok</span>(text) =&gt; <a href="#L49"><span class="fn">parse_reference</span></a>(path, text)
+<a class="ln" id="L67" href="#L67">67</a>  }
+<a class="ln" id="L68" href="#L68">68</a>}
+<a class="ln" id="L69" href="#L69">69</a>
+<a class="ln" id="L70" href="#L70">70</a><span class="kw">fn</span> <span class="fn">found</span>(<span class="var">parts</span>: &amp;<span class="ty">List</span>(<a href="#L20"><span class="ty">Part</span></a>), <span class="var">key</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L71" href="#L71">71</a>  <span class="kw">match</span> parts { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">if</span> p.key == key { <span class="ty">Some</span>(p.text) } <span class="kw">else</span> { <a href="#L70"><span class="fn">found</span></a>(rest, key) } }
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a><span class="com">// The text of part `what` of step `n`, when the file has it.</span>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">part</span>(<span class="var">r</span>: &amp;<a href="#L21"><span class="ty">Reference</span></a>, <span class="var">n</span>: i64, <span class="var">what</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div} { <a href="#L70"><span class="fn">found</span></a>(&amp;r.parts, <a href="#L23"><span class="fn">key_of</span></a>(n, what)) }
+</code></pre>
+</html>

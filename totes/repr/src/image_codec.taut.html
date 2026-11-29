@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/image_codec.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/image_codec.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// Image-local offsets and type numbers belong to ISA 3. The surrounding</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// fiber record identifies its locations independently through logical sites.</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::base
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span>, <span class="ty">NWidth</span>, <span class="ty">NQuant</span>, <span class="ty">NIndirect</span>, <span class="ty">NArmKind</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::codec { <span class="ty">Tok</span>, read_tokens, render }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;types.taut&quot;</span> { <span class="ty">Types</span>, at, hash_at, lookup, classify_rows, load_descriptor, capture_types, add_capture_types }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;descriptor.taut&quot;</span> { <span class="ty">Descriptor</span>, <span class="ty">Field</span>, <span class="ty">Variant</span>, no_row }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;isa.taut&quot;</span> { <span class="ty">Image</span>, image, <span class="ty">Operation</span>, <span class="ty">Body</span>, <span class="ty">Site</span>, <span class="ty">Slot</span>, <span class="ty">Local</span>, <span class="ty">Argument</span>, <span class="ty">CallSite</span>, <span class="ty">EffectSite</span>, <span class="ty">HandlerArm</span>, <span class="ty">HandlerTable</span>, <span class="ty">ResumeSite</span> }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">effect</span> <span class="fn">invalid_image</span>(): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">struct</span> <span class="ty">Writer</span> { rev: <span class="ty">List</span>(<span class="ty">Tok</span>) }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">struct</span> <span class="ty">Reader</span> { rest: <span class="ty">List</span>(<span class="ty">Tok</span>) }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">fn</span> <span class="fn">emit</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">t</span>: <span class="ty">Tok</span>): <span class="ty">Unit</span> { w.rev := <span class="ty">Cons</span>(t, w.rev) }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">fn</span> <span class="fn">number</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">n</span>: u64): <span class="ty">Unit</span> { <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TN</span>(<span class="fn">Nat::of_u64</span>(n))) }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">fn</span> <span class="fn">string</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> { <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TT</span>(t)) }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">fn</span> <span class="fn">flag</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">b</span>: <span class="ty">Bool</span>): <span class="ty">Unit</span> { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">if</span> b { <span class="num">1</span> } <span class="kw">else</span> { <span class="num">0</span> }) }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">fn</span> <span class="fn">next</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">Tok</span> ! {invalid_image} {
+<a class="ln" id="L19" href="#L19">19</a>  <span class="kw">match</span> r.rest { <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>(), <span class="ty">Cons</span>(t, more) =&gt; { r.rest := more; t } }
+<a class="ln" id="L20" href="#L20">20</a>}
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">read_number</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): u64 ! {invalid_image} {
+<a class="ln" id="L22" href="#L22">22</a>  <span class="kw">match</span> <a href="#L18"><span class="fn">next</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">TN</span>(n) =&gt; <span class="fn">U64::of_nat</span>(n), _ =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L23" href="#L23">23</a>}
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">read_string</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">Text</span> ! {invalid_image} {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">match</span> <a href="#L18"><span class="fn">next</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">TT</span>(s) =&gt; s, _ =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L26" href="#L26">26</a>}
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">fn</span> <span class="fn">read_flag</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">Bool</span> ! {invalid_image} {
+<a class="ln" id="L28" href="#L28">28</a>  <span class="kw">match</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) { <span class="num">0</span> =&gt; <span class="kw">false</span>, <span class="num">1</span> =&gt; <span class="kw">true</span>, other =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">fn</span> <span class="fn">width</span>(<span class="var">w</span>: <span class="ty">NWidth</span>): u64 {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">match</span> w { <span class="ty">NW8</span> =&gt; <span class="num">0</span>, <span class="ty">NW16</span> =&gt; <span class="num">1</span>, <span class="ty">NW32</span> =&gt; <span class="num">2</span>, <span class="ty">NW64</span> =&gt; <span class="num">3</span>, <span class="ty">NU8</span> =&gt; <span class="num">4</span>, <span class="ty">NU16</span> =&gt; <span class="num">5</span>, <span class="ty">NU32</span> =&gt; <span class="num">6</span>, <span class="ty">NU64</span> =&gt; <span class="num">7</span>, <span class="ty">NHost</span> =&gt; <span class="num">8</span>, <span class="ty">NNat</span> =&gt; <span class="num">9</span> }
+<a class="ln" id="L32" href="#L32">32</a>}
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">fn</span> <span class="fn">read_width</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">NWidth</span> ! {invalid_image} {
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">match</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) { <span class="num">0</span> =&gt; <span class="ty">NW8</span>, <span class="num">1</span> =&gt; <span class="ty">NW16</span>, <span class="num">2</span> =&gt; <span class="ty">NW32</span>, <span class="num">3</span> =&gt; <span class="ty">NW64</span>, <span class="num">4</span> =&gt; <span class="ty">NU8</span>, <span class="num">5</span> =&gt; <span class="ty">NU16</span>, <span class="num">6</span> =&gt; <span class="ty">NU32</span>, <span class="num">7</span> =&gt; <span class="ty">NU64</span>, <span class="num">8</span> =&gt; <span class="ty">NHost</span>, <span class="num">9</span> =&gt; <span class="ty">NNat</span>, other =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">mutual</span> {
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">fn</span> <span class="fn">write_type</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Unit</span> ! {div, invalid_image} {
+<a class="ln" id="L38" href="#L38">38</a>    <span class="kw">match</span> t {
+<a class="ln" id="L39" href="#L39">39</a>      <span class="ty">NInt</span>(i) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">0</span>); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <a href="#L30"><span class="fn">width</span></a>(i)) }
+<a class="ln" id="L40" href="#L40">40</a>      <span class="ty">NUnit</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">1</span>)
+<a class="ln" id="L41" href="#L41">41</a>      <span class="ty">NNever</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">2</span>)
+<a class="ln" id="L42" href="#L42">42</a>      <span class="ty">NText</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">3</span>)
+<a class="ln" id="L43" href="#L43">43</a>      <span class="ty">NBool</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">4</span>)
+<a class="ln" id="L44" href="#L44">44</a>      <span class="ty">NFloat</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">5</span>)
+<a class="ln" id="L45" href="#L45">45</a>      <span class="ty">NVec</span>(x) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">6</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, x) }
+<a class="ln" id="L46" href="#L46">46</a>      <span class="ty">NPair</span>(a, b) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">7</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, a); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, b) }
+<a class="ln" id="L47" href="#L47">47</a>      <span class="ty">NOption</span>(x) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">8</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, x) }
+<a class="ln" id="L48" href="#L48">48</a>      <span class="ty">NResult</span>(a, b) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">9</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, a); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, b) }
+<a class="ln" id="L49" href="#L49">49</a>      <span class="ty">NRef</span>(x) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">10</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, x) }
+<a class="ln" id="L50" href="#L50">50</a>      <span class="ty">NRefMut</span>(x) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">11</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, x) }
+<a class="ln" id="L51" href="#L51">51</a>      <span class="ty">NData</span>(n, args) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">12</span>); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, n); <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, args) }
+<a class="ln" id="L52" href="#L52">52</a>      <span class="ty">NStd</span>(n, args) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">13</span>); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, n); <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, args) }
+<a class="ln" id="L53" href="#L53">53</a>      <span class="ty">NFn</span>(ps, ret, kind, tier) =&gt; {
+<a class="ln" id="L54" href="#L54">54</a>        <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">14</span>); <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, ps); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, ret); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, kind); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, tier)
+<a class="ln" id="L55" href="#L55">55</a>      }
+<a class="ln" id="L56" href="#L56">56</a>      <span class="ty">NFloat32</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">15</span>)
+<a class="ln" id="L57" href="#L57">57</a>      <span class="ty">NBuf</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">16</span>)
+<a class="ln" id="L58" href="#L58">58</a>      <span class="ty">NShown</span> =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">17</span>)
+<a class="ln" id="L59" href="#L59">59</a>      <span class="ty">NArray</span>(t) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">18</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, t) }
+<a class="ln" id="L60" href="#L60">60</a>      <span class="ty">NSlice</span>(t) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">19</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, t) }
+<a class="ln" id="L61" href="#L61">61</a>      <span class="ty">NInfo</span>(t) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">20</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, t) }
+<a class="ln" id="L62" href="#L62">62</a>      <span class="ty">NBudgetAnswer</span>(t) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">21</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, t) }
+<a class="ln" id="L63" href="#L63">63</a>      <span class="ty">NSharedVar</span>(b, t) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">22</span>); <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, b); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, t) }
+<a class="ln" id="L64" href="#L64">64</a>      <span class="ty">NUnion</span>(i) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">23</span>); <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TN</span>(i)) }
+<a class="ln" id="L65" href="#L65">65</a>      <span class="ty">NParam</span>(s) =&gt; { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="num">24</span>); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, s) }
+<a class="ln" id="L66" href="#L66">66</a>    }
+<a class="ln" id="L67" href="#L67">67</a>  }
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">fn</span> <span class="fn">write_types</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NTy</span>)): <span class="ty">Unit</span> ! {div, invalid_image} {
+<a class="ln" id="L69" href="#L69">69</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>), <span class="ty">Cons</span>(x, rest) =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, x); <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, rest) } }
+<a class="ln" id="L70" href="#L70">70</a>  }
+<a class="ln" id="L71" href="#L71">71</a>}
+<a class="ln" id="L72" href="#L72">72</a><span class="kw">mutual</span> {
+<a class="ln" id="L73" href="#L73">73</a>  <span class="kw">fn</span> <span class="fn">read_type</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">NTy</span> ! {div, invalid_image} {
+<a class="ln" id="L74" href="#L74">74</a>    <span class="kw">match</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L75" href="#L75">75</a>      <span class="num">0</span> =&gt; <span class="ty">NInt</span>(<a href="#L33"><span class="fn">read_width</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L76" href="#L76">76</a>      <span class="num">1</span> =&gt; <span class="ty">NUnit</span>
+<a class="ln" id="L77" href="#L77">77</a>      <span class="num">2</span> =&gt; <span class="ty">NNever</span>
+<a class="ln" id="L78" href="#L78">78</a>      <span class="num">3</span> =&gt; <span class="ty">NText</span>
+<a class="ln" id="L79" href="#L79">79</a>      <span class="num">4</span> =&gt; <span class="ty">NBool</span>
+<a class="ln" id="L80" href="#L80">80</a>      <span class="num">5</span> =&gt; <span class="ty">NFloat</span>
+<a class="ln" id="L81" href="#L81">81</a>      <span class="num">6</span> =&gt; <span class="ty">NVec</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L82" href="#L82">82</a>      <span class="num">7</span> =&gt; { <span class="kw">let</span> a := <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r); <span class="ty">NPair</span>(a, <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r)) }
+<a class="ln" id="L83" href="#L83">83</a>      <span class="num">8</span> =&gt; <span class="ty">NOption</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L84" href="#L84">84</a>      <span class="num">9</span> =&gt; { <span class="kw">let</span> a := <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r); <span class="ty">NResult</span>(a, <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r)) }
+<a class="ln" id="L85" href="#L85">85</a>      <span class="num">10</span> =&gt; <span class="ty">NRef</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L86" href="#L86">86</a>      <span class="num">11</span> =&gt; <span class="ty">NRefMut</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L87" href="#L87">87</a>      <span class="num">12</span> =&gt; { <span class="kw">let</span> name := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r); <span class="ty">NData</span>(name, <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r)) }
+<a class="ln" id="L88" href="#L88">88</a>      <span class="num">13</span> =&gt; { <span class="kw">let</span> name := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r); <span class="ty">NStd</span>(name, <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r)) }
+<a class="ln" id="L89" href="#L89">89</a>      <span class="num">14</span> =&gt; {
+<a class="ln" id="L90" href="#L90">90</a>        <span class="kw">let</span> ps := <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L91" href="#L91">91</a>        <span class="kw">let</span> ret := <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L92" href="#L92">92</a>        <span class="kw">let</span> kind := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L93" href="#L93">93</a>        <span class="ty">NFn</span>(ps, ret, kind, <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L94" href="#L94">94</a>      }
+<a class="ln" id="L95" href="#L95">95</a>      <span class="num">15</span> =&gt; <span class="ty">NFloat32</span>
+<a class="ln" id="L96" href="#L96">96</a>      <span class="num">16</span> =&gt; <span class="ty">NBuf</span>
+<a class="ln" id="L97" href="#L97">97</a>      <span class="num">17</span> =&gt; <span class="ty">NShown</span>
+<a class="ln" id="L98" href="#L98">98</a>      <span class="num">18</span> =&gt; <span class="ty">NArray</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L99" href="#L99">99</a>      <span class="num">19</span> =&gt; <span class="ty">NSlice</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L100" href="#L100">100</a>      <span class="num">20</span> =&gt; <span class="ty">NInfo</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L101" href="#L101">101</a>      <span class="num">21</span> =&gt; <span class="ty">NBudgetAnswer</span>(<a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L102" href="#L102">102</a>      <span class="num">22</span> =&gt; { <span class="kw">let</span> b := <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r); <span class="ty">NSharedVar</span>(b, <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r)) }
+<a class="ln" id="L103" href="#L103">103</a>      <span class="num">23</span> =&gt; <span class="kw">match</span> <a href="#L18"><span class="fn">next</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">TN</span>(i) =&gt; <span class="ty">NUnion</span>(i), _ =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L104" href="#L104">104</a>      <span class="num">24</span> =&gt; <span class="ty">NParam</span>(<a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L105" href="#L105">105</a>      other =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>()
+<a class="ln" id="L106" href="#L106">106</a>    }
+<a class="ln" id="L107" href="#L107">107</a>  }
+<a class="ln" id="L108" href="#L108">108</a>  <span class="kw">fn</span> <span class="fn">read_types</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">List</span>(<span class="ty">NTy</span>) ! {div, invalid_image} {
+<a class="ln" id="L109" href="#L109">109</a>    <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) { <span class="kw">let</span> t := <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r); <span class="ty">Cons</span>(t, <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r)) } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L110" href="#L110">110</a>  }
+<a class="ln" id="L111" href="#L111">111</a>}
+<a class="ln" id="L112" href="#L112">112</a>
+<a class="ln" id="L113" href="#L113">113</a><span class="kw">fn</span> <span class="fn">write_fields</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">fs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>)): <span class="ty">Unit</span> ! {div, invalid_image} {
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L115" href="#L115">115</a>    <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L116" href="#L116">116</a>    <span class="ty">Cons</span>(f, rest) =&gt; {
+<a class="ln" id="L117" href="#L117">117</a>      <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>)
+<a class="ln" id="L118" href="#L118">118</a>      <span class="kw">match</span> f.label { <span class="ty">None</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>), <span class="ty">Some</span>(s) =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, s) } }
+<a class="ln" id="L119" href="#L119">119</a>      <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, f.offset)
+<a class="ln" id="L120" href="#L120">120</a>      <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">match</span> f.storage { <span class="ty">NDirect</span> =&gt; <span class="num">0</span>, <span class="ty">NShared</span> =&gt; <span class="num">1</span>, <span class="ty">NUnique</span> =&gt; <span class="num">2</span> })
+<a class="ln" id="L121" href="#L121">121</a>      <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, f.ty)
+<a class="ln" id="L122" href="#L122">122</a>      <a href="#L113"><span class="fn">write_fields</span></a>(&amp;<span class="kw">mut</span> w, rest)
+<a class="ln" id="L123" href="#L123">123</a>    }
+<a class="ln" id="L124" href="#L124">124</a>  }
+<a class="ln" id="L125" href="#L125">125</a>}
+<a class="ln" id="L126" href="#L126">126</a><span class="kw">fn</span> <span class="fn">read_fields</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>) ! {div, invalid_image} {
+<a class="ln" id="L127" href="#L127">127</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L128" href="#L128">128</a>    <span class="kw">let</span> label := <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">Some</span>(<a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L129" href="#L129">129</a>    <span class="kw">let</span> offset := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L130" href="#L130">130</a>    <span class="kw">let</span> storage := <span class="kw">match</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) { <span class="num">0</span> =&gt; <span class="ty">NDirect</span>, <span class="num">1</span> =&gt; <span class="ty">NShared</span>, <span class="num">2</span> =&gt; <span class="ty">NUnique</span>, other =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L131" href="#L131">131</a>    <span class="kw">let</span> f := <span class="ty">Field</span> { label: label, offset: offset, storage: storage, ty: <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r), row: <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>() }
+<a class="ln" id="L132" href="#L132">132</a>    <span class="ty">Cons</span>(f, <a href="#L126"><span class="fn">read_fields</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L133" href="#L133">133</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L134" href="#L134">134</a>}
+<a class="ln" id="L135" href="#L135">135</a><span class="kw">fn</span> <span class="fn">write_variants</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">vs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L14"><span class="ty">Variant</span></a>)): <span class="ty">Unit</span> ! {div, invalid_image} {
+<a class="ln" id="L136" href="#L136">136</a>  <span class="kw">match</span> vs { <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>), <span class="ty">Cons</span>(v, rest) =&gt; {
+<a class="ln" id="L137" href="#L137">137</a>    <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, v.name); <a href="#L113"><span class="fn">write_fields</span></a>(&amp;<span class="kw">mut</span> w, v.fields); <a href="#L135"><span class="fn">write_variants</span></a>(&amp;<span class="kw">mut</span> w, rest)
+<a class="ln" id="L138" href="#L138">138</a>  } }
+<a class="ln" id="L139" href="#L139">139</a>}
+<a class="ln" id="L140" href="#L140">140</a><span class="kw">fn</span> <span class="fn">read_variants</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L14"><span class="ty">Variant</span></a>) ! {div, invalid_image} {
+<a class="ln" id="L141" href="#L141">141</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L142" href="#L142">142</a>    <span class="kw">let</span> name := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L143" href="#L143">143</a>    <span class="kw">let</span> v := <span class="ty">Variant</span> { name: name, fields: <a href="#L126"><span class="fn">read_fields</span></a>(&amp;<span class="kw">mut</span> r) }
+<a class="ln" id="L144" href="#L144">144</a>    <span class="ty">Cons</span>(v, <a href="#L140"><span class="fn">read_variants</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L145" href="#L145">145</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L146" href="#L146">146</a>}
+<a class="ln" id="L147" href="#L147">147</a>
+<a class="ln" id="L148" href="#L148">148</a><span class="kw">fn</span> <span class="fn">write_descriptors</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L149" href="#L149">149</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L150" href="#L150">150</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L151" href="#L151">151</a>  <span class="kw">while</span> more {
+<a class="ln" id="L152" href="#L152">152</a>    <span class="kw">match</span> #(<a href="../../../totes/repr/src/types.taut.html#L129"><span class="fn">at</span></a>(&amp;ts, i), <a href="../../../totes/repr/src/types.taut.html#L178"><span class="fn">hash_at</span></a>(&amp;ts, i)) {
+<a class="ln" id="L153" href="#L153">153</a>      #(<span class="ty">Some</span>(d), <span class="ty">Some</span>(hash)) =&gt; {
+<a class="ln" id="L154" href="#L154">154</a>        <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, d.ty); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, d.words); <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, hash)
+<a class="ln" id="L155" href="#L155">155</a>        <a href="#L135"><span class="fn">write_variants</span></a>(&amp;<span class="kw">mut</span> w, d.variants)
+<a class="ln" id="L156" href="#L156">156</a>        i := i + <span class="num">1</span>
+<a class="ln" id="L157" href="#L157">157</a>      }
+<a class="ln" id="L158" href="#L158">158</a>      _ =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>); more := <span class="kw">false</span> }
+<a class="ln" id="L159" href="#L159">159</a>    }
+<a class="ln" id="L160" href="#L160">160</a>  }
+<a class="ln" id="L161" href="#L161">161</a>  i := <span class="num">0</span>
+<a class="ln" id="L162" href="#L162">162</a>  more := <span class="kw">true</span>
+<a class="ln" id="L163" href="#L163">163</a>  <span class="kw">while</span> more {
+<a class="ln" id="L164" href="#L164">164</a>    <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L272"><span class="fn">capture_types</span></a>(&amp;ts, i) {
+<a class="ln" id="L165" href="#L165">165</a>      <span class="ty">Some</span>(xs) =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, xs); i := i + <span class="num">1</span> }
+<a class="ln" id="L166" href="#L166">166</a>      <span class="ty">None</span> =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>); more := <span class="kw">false</span> }
+<a class="ln" id="L167" href="#L167">167</a>    }
+<a class="ln" id="L168" href="#L168">168</a>  }
+<a class="ln" id="L169" href="#L169">169</a>}
+<a class="ln" id="L170" href="#L170">170</a><span class="kw">fn</span> <span class="fn">read_descriptors</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L171" href="#L171">171</a>  <span class="kw">while</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L172" href="#L172">172</a>    <span class="kw">let</span> ty := <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L173" href="#L173">173</a>    <span class="kw">let</span> words := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L174" href="#L174">174</a>    <span class="kw">let</span> hash := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L175" href="#L175">175</a>    <span class="kw">let</span> d := <span class="ty">Descriptor</span> { ty: ty, plain_row: <span class="kw">false</span>, words: words, variants: <a href="#L140"><span class="fn">read_variants</span></a>(&amp;<span class="kw">mut</span> r), id: <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>() }
+<a class="ln" id="L176" href="#L176">176</a>    <span class="kw">if</span> <span class="fn">not</span>(<a href="../../../totes/repr/src/types.taut.html#L296"><span class="fn">load_descriptor</span></a>(&amp;<span class="kw">mut</span> ts, d, hash)) { <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L177" href="#L177">177</a>  }
+<a class="ln" id="L178" href="#L178">178</a>  <a href="../../../totes/repr/src/types.taut.html#L330"><span class="fn">classify_rows</span></a>(&amp;<span class="kw">mut</span> ts, <span class="num">0</span>)
+<a class="ln" id="L179" href="#L179">179</a>  <span class="kw">while</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) { <a href="../../../totes/repr/src/types.taut.html#L219"><span class="fn">add_capture_types</span></a>(&amp;<span class="kw">mut</span> ts, <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r)) }
+<a class="ln" id="L180" href="#L180">180</a>}
+<a class="ln" id="L181" href="#L181">181</a>
+<a class="ln" id="L182" href="#L182">182</a><span class="kw">fn</span> <span class="fn">write_slot</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">s</span>: <a href="../../../totes/repr/src/isa.taut.html#L30"><span class="ty">Slot</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L183" href="#L183">183</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, s.offset)
+<a class="ln" id="L184" href="#L184">184</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L99"><span class="fn">lookup</span></a>(&amp;ts, s.ty) { <span class="ty">Some</span>(id) =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, id), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L185" href="#L185">185</a>}
+<a class="ln" id="L186" href="#L186">186</a><span class="kw">fn</span> <span class="fn">read_slot</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L30"><span class="ty">Slot</span></a> ! {invalid_image} {
+<a class="ln" id="L187" href="#L187">187</a>  <span class="kw">let</span> offset := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L188" href="#L188">188</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L129"><span class="fn">at</span></a>(&amp;ts, <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)) {
+<a class="ln" id="L189" href="#L189">189</a>    <span class="ty">Some</span>(d) =&gt; <span class="ty">Slot</span> { offset: offset, width: d.words, ty: d.ty }
+<a class="ln" id="L190" href="#L190">190</a>    <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>()
+<a class="ln" id="L191" href="#L191">191</a>  }
+<a class="ln" id="L192" href="#L192">192</a>}
+<a class="ln" id="L193" href="#L193">193</a>
+<a class="ln" id="L194" href="#L194">194</a><span class="kw">fn</span> <span class="fn">quantity</span>(<span class="var">q</span>: <span class="ty">NQuant</span>): u64 {
+<a class="ln" id="L195" href="#L195">195</a>  <span class="kw">match</span> q { <span class="ty">NQZero</span> =&gt; <span class="num">0</span>, <span class="ty">NQOne</span> =&gt; <span class="num">1</span>, <span class="ty">NQMany</span> =&gt; <span class="num">2</span>, <span class="ty">NQAtMostOne</span> =&gt; <span class="num">3</span>, <span class="ty">NQDirect</span> =&gt; <span class="num">4</span> }
+<a class="ln" id="L196" href="#L196">196</a>}
+<a class="ln" id="L197" href="#L197">197</a><span class="kw">fn</span> <span class="fn">read_quantity</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">NQuant</span> ! {invalid_image} {
+<a class="ln" id="L198" href="#L198">198</a>  <span class="kw">match</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) { <span class="num">0</span> =&gt; <span class="ty">NQZero</span>, <span class="num">1</span> =&gt; <span class="ty">NQOne</span>, <span class="num">2</span> =&gt; <span class="ty">NQMany</span>, <span class="num">3</span> =&gt; <span class="ty">NQAtMostOne</span>, <span class="num">4</span> =&gt; <span class="ty">NQDirect</span>, other =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L199" href="#L199">199</a>}
+<a class="ln" id="L200" href="#L200">200</a><span class="kw">fn</span> <span class="fn">write_local</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">l</span>: <a href="../../../totes/repr/src/isa.taut.html#L31"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L201" href="#L201">201</a>  <span class="kw">match</span> l.name { <span class="ty">Some</span>(n) =&gt; { <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TK</span>(<span class="str">&quot;local-name&quot;</span>)); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, n) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L202" href="#L202">202</a>  <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TN</span>(l.id)); <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, l.slot)
+<a class="ln" id="L203" href="#L203">203</a>}
+<a class="ln" id="L204" href="#L204">204</a><span class="kw">fn</span> <span class="fn">read_local</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L31"><span class="ty">Local</span></a> ! {invalid_image} {
+<a class="ln" id="L205" href="#L205">205</a>  <span class="kw">let</span> name := <span class="kw">match</span> r.rest { <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;local-name&quot;</span>), tail) =&gt; { r.rest := tail; <span class="ty">Some</span>(<a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)) }, _ =&gt; <span class="ty">None</span> }
+<a class="ln" id="L206" href="#L206">206</a>  <span class="kw">let</span> id := <span class="fn">Nat::of_u64</span>(<a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L207" href="#L207">207</a>  <span class="ty">Local</span> { name: name, id: id, slot: <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts) }
+<a class="ln" id="L208" href="#L208">208</a>}
+<a class="ln" id="L209" href="#L209">209</a><span class="kw">fn</span> <span class="fn">write_site</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">site</span>: <a href="../../../totes/repr/src/isa.taut.html#L32"><span class="ty">Site</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L210" href="#L210">210</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, site.pc); <a href="#L254"><span class="fn">write_locals</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, site.bound)
+<a class="ln" id="L211" href="#L211">211</a>}
+<a class="ln" id="L212" href="#L212">212</a><span class="kw">fn</span> <span class="fn">read_site</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L32"><span class="ty">Site</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L213" href="#L213">213</a>  <span class="kw">let</span> pc := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L214" href="#L214">214</a>  <span class="ty">Site</span> { pc: pc, bound: <a href="#L264"><span class="fn">read_locals</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts) }
+<a class="ln" id="L215" href="#L215">215</a>}
+<a class="ln" id="L216" href="#L216">216</a><span class="kw">fn</span> <span class="fn">write_argument</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">a</span>: <a href="../../../totes/repr/src/isa.taut.html#L36"><span class="ty">Argument</span></a>): <span class="ty">Unit</span> { <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, a.src); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, a.words) }
+<a class="ln" id="L217" href="#L217">217</a><span class="kw">fn</span> <span class="fn">read_argument</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L36"><span class="ty">Argument</span></a> ! {invalid_image} {
+<a class="ln" id="L218" href="#L218">218</a>  <span class="kw">let</span> src := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L219" href="#L219">219</a>  <span class="ty">Argument</span> { src: src, words: <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) }
+<a class="ln" id="L220" href="#L220">220</a>}
+<a class="ln" id="L221" href="#L221">221</a><span class="kw">fn</span> <span class="fn">write_arm</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">a</span>: <a href="../../../totes/repr/src/isa.taut.html#L38"><span class="ty">HandlerArm</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L222" href="#L222">222</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, a.name)
+<a class="ln" id="L223" href="#L223">223</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">match</span> a.kind { <span class="ty">NArmDirect</span> =&gt; <span class="num">0</span>, <span class="ty">NArmAbort</span> =&gt; <span class="num">1</span>, <span class="ty">NArmSuspend</span> =&gt; <span class="num">2</span> })
+<a class="ln" id="L224" href="#L224">224</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, a.entry)
+<a class="ln" id="L225" href="#L225">225</a>  <a href="#L237"><span class="fn">write_slots</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, a.params)
+<a class="ln" id="L226" href="#L226">226</a>  <span class="kw">match</span> a.k { <span class="ty">None</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>), <span class="ty">Some</span>(id) =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TN</span>(id)) } }
+<a class="ln" id="L227" href="#L227">227</a>}
+<a class="ln" id="L228" href="#L228">228</a><span class="kw">fn</span> <span class="fn">read_arm</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L38"><span class="ty">HandlerArm</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L229" href="#L229">229</a>  <span class="kw">let</span> name := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L230" href="#L230">230</a>  <span class="kw">let</span> mode := <span class="kw">match</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) { <span class="num">0</span> =&gt; <span class="ty">NArmDirect</span>, <span class="num">1</span> =&gt; <span class="ty">NArmAbort</span>, <span class="num">2</span> =&gt; <span class="ty">NArmSuspend</span>, other =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L231" href="#L231">231</a>  <span class="kw">let</span> entry := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L232" href="#L232">232</a>  <span class="kw">let</span> params := <a href="#L247"><span class="fn">read_slots</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L233" href="#L233">233</a>  <span class="kw">let</span> k := <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">Some</span>(<span class="fn">Nat::of_u64</span>(<a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r))) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L234" href="#L234">234</a>  <span class="ty">HandlerArm</span> { name: name, kind: mode, entry: entry, params: params, k: k }
+<a class="ln" id="L235" href="#L235">235</a>}
+<a class="ln" id="L236" href="#L236">236</a>
+<a class="ln" id="L237" href="#L237">237</a><span class="kw">fn</span> <span class="fn">write_slots</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L30"><span class="ty">Slot</span></a>)): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L238" href="#L238">238</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L239" href="#L239">239</a>    <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L240" href="#L240">240</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L241" href="#L241">241</a>      <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>)
+<a class="ln" id="L242" href="#L242">242</a>      <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, x)
+<a class="ln" id="L243" href="#L243">243</a>      <a href="#L237"><span class="fn">write_slots</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, rest)
+<a class="ln" id="L244" href="#L244">244</a>    }
+<a class="ln" id="L245" href="#L245">245</a>  }
+<a class="ln" id="L246" href="#L246">246</a>}
+<a class="ln" id="L247" href="#L247">247</a><span class="kw">fn</span> <span class="fn">read_slots</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L30"><span class="ty">Slot</span></a>) ! {div, overflow, invalid_image} {
+<a class="ln" id="L248" href="#L248">248</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L249" href="#L249">249</a>    <span class="kw">let</span> x := <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L250" href="#L250">250</a>    <span class="ty">Cons</span>(x, <a href="#L247"><span class="fn">read_slots</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts))
+<a class="ln" id="L251" href="#L251">251</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L252" href="#L252">252</a>}
+<a class="ln" id="L253" href="#L253">253</a>
+<a class="ln" id="L254" href="#L254">254</a><span class="kw">fn</span> <span class="fn">write_locals</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L31"><span class="ty">Local</span></a>)): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L255" href="#L255">255</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L256" href="#L256">256</a>    <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L257" href="#L257">257</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L258" href="#L258">258</a>      <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>)
+<a class="ln" id="L259" href="#L259">259</a>      <a href="#L200"><span class="fn">write_local</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, x)
+<a class="ln" id="L260" href="#L260">260</a>      <a href="#L254"><span class="fn">write_locals</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, rest)
+<a class="ln" id="L261" href="#L261">261</a>    }
+<a class="ln" id="L262" href="#L262">262</a>  }
+<a class="ln" id="L263" href="#L263">263</a>}
+<a class="ln" id="L264" href="#L264">264</a><span class="kw">fn</span> <span class="fn">read_locals</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L31"><span class="ty">Local</span></a>) ! {div, overflow, invalid_image} {
+<a class="ln" id="L265" href="#L265">265</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L266" href="#L266">266</a>    <span class="kw">let</span> x := <a href="#L204"><span class="fn">read_local</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L267" href="#L267">267</a>    <span class="ty">Cons</span>(x, <a href="#L264"><span class="fn">read_locals</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts))
+<a class="ln" id="L268" href="#L268">268</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L269" href="#L269">269</a>}
+<a class="ln" id="L270" href="#L270">270</a>
+<a class="ln" id="L271" href="#L271">271</a><span class="kw">fn</span> <span class="fn">write_sites</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L32"><span class="ty">Site</span></a>)): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L272" href="#L272">272</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L273" href="#L273">273</a>    <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L274" href="#L274">274</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L275" href="#L275">275</a>      <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>)
+<a class="ln" id="L276" href="#L276">276</a>      <a href="#L209"><span class="fn">write_site</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, x)
+<a class="ln" id="L277" href="#L277">277</a>      <a href="#L271"><span class="fn">write_sites</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, rest)
+<a class="ln" id="L278" href="#L278">278</a>    }
+<a class="ln" id="L279" href="#L279">279</a>  }
+<a class="ln" id="L280" href="#L280">280</a>}
+<a class="ln" id="L281" href="#L281">281</a><span class="kw">fn</span> <span class="fn">read_sites</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L32"><span class="ty">Site</span></a>) ! {div, overflow, invalid_image} {
+<a class="ln" id="L282" href="#L282">282</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L283" href="#L283">283</a>    <span class="kw">let</span> x := <a href="#L212"><span class="fn">read_site</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L284" href="#L284">284</a>    <span class="ty">Cons</span>(x, <a href="#L281"><span class="fn">read_sites</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts))
+<a class="ln" id="L285" href="#L285">285</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L286" href="#L286">286</a>}
+<a class="ln" id="L287" href="#L287">287</a>
+<a class="ln" id="L288" href="#L288">288</a><span class="kw">fn</span> <span class="fn">write_arguments</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L36"><span class="ty">Argument</span></a>)): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L289" href="#L289">289</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L290" href="#L290">290</a>    <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L291" href="#L291">291</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L292" href="#L292">292</a>      <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>)
+<a class="ln" id="L293" href="#L293">293</a>      <a href="#L216"><span class="fn">write_argument</span></a>(&amp;<span class="kw">mut</span> w, x)
+<a class="ln" id="L294" href="#L294">294</a>      <a href="#L288"><span class="fn">write_arguments</span></a>(&amp;<span class="kw">mut</span> w, rest)
+<a class="ln" id="L295" href="#L295">295</a>    }
+<a class="ln" id="L296" href="#L296">296</a>  }
+<a class="ln" id="L297" href="#L297">297</a>}
+<a class="ln" id="L298" href="#L298">298</a><span class="kw">fn</span> <span class="fn">read_arguments</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L36"><span class="ty">Argument</span></a>) ! {div, overflow, invalid_image} {
+<a class="ln" id="L299" href="#L299">299</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L300" href="#L300">300</a>    <span class="kw">let</span> x := <a href="#L217"><span class="fn">read_argument</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L301" href="#L301">301</a>    <span class="ty">Cons</span>(x, <a href="#L298"><span class="fn">read_arguments</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L302" href="#L302">302</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L303" href="#L303">303</a>}
+<a class="ln" id="L304" href="#L304">304</a>
+<a class="ln" id="L305" href="#L305">305</a><span class="kw">fn</span> <span class="fn">write_arms</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L38"><span class="ty">HandlerArm</span></a>)): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L306" href="#L306">306</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L307" href="#L307">307</a>    <span class="ty">Nil</span> =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L308" href="#L308">308</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L309" href="#L309">309</a>      <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>)
+<a class="ln" id="L310" href="#L310">310</a>      <a href="#L221"><span class="fn">write_arm</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, x)
+<a class="ln" id="L311" href="#L311">311</a>      <a href="#L305"><span class="fn">write_arms</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, rest)
+<a class="ln" id="L312" href="#L312">312</a>    }
+<a class="ln" id="L313" href="#L313">313</a>  }
+<a class="ln" id="L314" href="#L314">314</a>}
+<a class="ln" id="L315" href="#L315">315</a><span class="kw">fn</span> <span class="fn">read_arms</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <span class="ty">List</span>(<a href="../../../totes/repr/src/isa.taut.html#L38"><span class="ty">HandlerArm</span></a>) ! {div, overflow, invalid_image} {
+<a class="ln" id="L316" href="#L316">316</a>  <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L317" href="#L317">317</a>    <span class="kw">let</span> x := <a href="#L228"><span class="fn">read_arm</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L318" href="#L318">318</a>    <span class="ty">Cons</span>(x, <a href="#L315"><span class="fn">read_arms</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts))
+<a class="ln" id="L319" href="#L319">319</a>  } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L320" href="#L320">320</a>}
+<a class="ln" id="L321" href="#L321">321</a>
+<a class="ln" id="L322" href="#L322">322</a><span class="kw">fn</span> <span class="fn">write_body</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">b</span>: <a href="../../../totes/repr/src/isa.taut.html#L33"><span class="ty">Body</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L323" href="#L323">323</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, b.entry); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, b.slots)
+<a class="ln" id="L324" href="#L324">324</a>  <a href="#L237"><span class="fn">write_slots</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, b.params); <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, b.result)
+<a class="ln" id="L325" href="#L325">325</a>  <a href="#L271"><span class="fn">write_sites</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, b.sites)
+<a class="ln" id="L326" href="#L326">326</a>}
+<a class="ln" id="L327" href="#L327">327</a><span class="kw">fn</span> <span class="fn">read_body</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L33"><span class="ty">Body</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L328" href="#L328">328</a>  <span class="kw">let</span> entry := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L329" href="#L329">329</a>  <span class="kw">let</span> words := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L330" href="#L330">330</a>  <span class="kw">let</span> params := <a href="#L247"><span class="fn">read_slots</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L331" href="#L331">331</a>  <span class="kw">let</span> result := <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L332" href="#L332">332</a>  <span class="ty">Body</span> { entry: entry, slots: words, params: params, result: result, sites: <a href="#L281"><span class="fn">read_sites</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts) }
+<a class="ln" id="L333" href="#L333">333</a>}
+<a class="ln" id="L334" href="#L334">334</a><span class="kw">fn</span> <span class="fn">write_effect</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">e</span>: <a href="../../../totes/repr/src/isa.taut.html#L37"><span class="ty">EffectSite</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L335" href="#L335">335</a>  <span class="kw">match</span> e.type_args { <span class="ty">Nil</span> =&gt; {}, _ =&gt; { <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TK</span>(<span class="str">&quot;type-args&quot;</span>)); <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, e.type_args) } }
+<a class="ln" id="L336" href="#L336">336</a>  <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, e.name); <a href="#L237"><span class="fn">write_slots</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, e.args)
+<a class="ln" id="L337" href="#L337">337</a>  <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, e.result); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <a href="#L194"><span class="fn">quantity</span></a>(e.quantity))
+<a class="ln" id="L338" href="#L338">338</a>}
+<a class="ln" id="L339" href="#L339">339</a><span class="kw">fn</span> <span class="fn">read_effect</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L37"><span class="ty">EffectSite</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L340" href="#L340">340</a>  <span class="kw">let</span> type_args := <span class="kw">match</span> r.rest { <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;type-args&quot;</span>), tail) =&gt; { r.rest := tail; <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r) }, _ =&gt; <span class="ty">Nil</span> }
+<a class="ln" id="L341" href="#L341">341</a>  <span class="kw">let</span> name := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L342" href="#L342">342</a>  <span class="kw">let</span> args := <a href="#L247"><span class="fn">read_slots</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L343" href="#L343">343</a>  <span class="kw">let</span> result := <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L344" href="#L344">344</a>  <span class="ty">EffectSite</span> { type_args: type_args, name: name, args: args, result: result, quantity: <a href="#L197"><span class="fn">read_quantity</span></a>(&amp;<span class="kw">mut</span> r) }
+<a class="ln" id="L345" href="#L345">345</a>}
+<a class="ln" id="L346" href="#L346">346</a><span class="kw">fn</span> <span class="fn">write_handler</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">table</span>: <a href="../../../totes/repr/src/isa.taut.html#L39"><span class="ty">HandlerTable</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L347" href="#L347">347</a>  <a href="#L305"><span class="fn">write_arms</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, table.arms); <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, table.result); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, table.join)
+<a class="ln" id="L348" href="#L348">348</a>}
+<a class="ln" id="L349" href="#L349">349</a><span class="kw">fn</span> <span class="fn">read_handler</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L39"><span class="ty">HandlerTable</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L350" href="#L350">350</a>  <span class="kw">let</span> arms := <a href="#L315"><span class="fn">read_arms</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L351" href="#L351">351</a>  <span class="kw">let</span> result := <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L352" href="#L352">352</a>  <span class="ty">HandlerTable</span> { arms: arms, result: result, join: <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) }
+<a class="ln" id="L353" href="#L353">353</a>}
+<a class="ln" id="L354" href="#L354">354</a><span class="kw">fn</span> <span class="fn">write_resume</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">s</span>: <a href="../../../totes/repr/src/isa.taut.html#L40"><span class="ty">ResumeSite</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L355" href="#L355">355</a>  <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TN</span>(s.k)); <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, s.argument); <a href="#L182"><span class="fn">write_slot</span></a>(&amp;<span class="kw">mut</span> w, &amp;ts, s.result)
+<a class="ln" id="L356" href="#L356">356</a>}
+<a class="ln" id="L357" href="#L357">357</a><span class="kw">fn</span> <span class="fn">read_resume</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L40"><span class="ty">ResumeSite</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L358" href="#L358">358</a>  <span class="kw">let</span> k := <span class="fn">Nat::of_u64</span>(<a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r))
+<a class="ln" id="L359" href="#L359">359</a>  <span class="kw">let</span> a := <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts)
+<a class="ln" id="L360" href="#L360">360</a>  <span class="ty">ResumeSite</span> { k: k, argument: a, result: <a href="#L186"><span class="fn">read_slot</span></a>(&amp;<span class="kw">mut</span> r, &amp;ts) }
+<a class="ln" id="L361" href="#L361">361</a>}
+<a class="ln" id="L362" href="#L362">362</a><span class="kw">fn</span> <span class="fn">write_call</span>(<span class="var">w</span>: &amp;<span class="kw">mut</span> <a href="#L12"><span class="ty">Writer</span></a>, <span class="var">c</span>: <a href="../../../totes/repr/src/isa.taut.html#L43"><span class="ty">CallSite</span></a>): <span class="ty">Unit</span> ! {div, overflow, invalid_image} {
+<a class="ln" id="L363" href="#L363">363</a>  <span class="kw">match</span> c.host { <span class="ty">Some</span>(id) =&gt; { <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TK</span>(<span class="str">&quot;host&quot;</span>)); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, id) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L364" href="#L364">364</a>  <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, c.independent); <a href="#L288"><span class="fn">write_arguments</span></a>(&amp;<span class="kw">mut</span> w, c.args)
+<a class="ln" id="L365" href="#L365">365</a>}
+<a class="ln" id="L366" href="#L366">366</a><span class="kw">fn</span> <span class="fn">read_call</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L13"><span class="ty">Reader</span></a>): <a href="../../../totes/repr/src/isa.taut.html#L43"><span class="ty">CallSite</span></a> ! {div, overflow, invalid_image} {
+<a class="ln" id="L367" href="#L367">367</a>  <span class="kw">let</span> host := <span class="kw">match</span> r.rest { <span class="ty">Cons</span>(<span class="ty">TK</span>(<span class="str">&quot;host&quot;</span>), tail) =&gt; { r.rest := tail; <span class="ty">Some</span>(<a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)) }, _ =&gt; <span class="ty">None</span> }
+<a class="ln" id="L368" href="#L368">368</a>  <span class="kw">let</span> independent := <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L369" href="#L369">369</a>  <span class="ty">CallSite</span> { independent: independent, args: <a href="#L298"><span class="fn">read_arguments</span></a>(&amp;<span class="kw">mut</span> r), host: host }
+<a class="ln" id="L370" href="#L370">370</a>}
+<a class="ln" id="L371" href="#L371">371</a>
+<a class="ln" id="L372" href="#L372">372</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">encode_image</span>(<span class="var">img</span>: &amp;<a href="../../../totes/repr/src/isa.taut.html#L45"><span class="ty">Image</span></a>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L373" href="#L373">373</a>  <span class="kw">handle</span> {
+<a class="ln" id="L374" href="#L374">374</a>    <span class="kw">var</span> w := <span class="ty">Writer</span> { rev: [<span class="ty">TN</span>(<span class="fn">Nat::of_u64</span>(img.version)), <span class="ty">TK</span>(<span class="str">&quot;thirsty-isa&quot;</span>)] }
+<a class="ln" id="L375" href="#L375">375</a>    <a href="#L148"><span class="fn">write_descriptors</span></a>(&amp;<span class="kw">mut</span> w, &amp;img.types)
+<a class="ln" id="L376" href="#L376">376</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.code))
+<a class="ln" id="L377" href="#L377">377</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L378" href="#L378">378</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.code) {
+<a class="ln" id="L379" href="#L379">379</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.code, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L380" href="#L380">380</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L381" href="#L381">381</a>    }
+<a class="ln" id="L382" href="#L382">382</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.texts))
+<a class="ln" id="L383" href="#L383">383</a>    i := <span class="num">0</span>
+<a class="ln" id="L384" href="#L384">384</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.texts) {
+<a class="ln" id="L385" href="#L385">385</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.texts, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L386" href="#L386">386</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L387" href="#L387">387</a>    }
+<a class="ln" id="L388" href="#L388">388</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.literals))
+<a class="ln" id="L389" href="#L389">389</a>    i := <span class="num">0</span>
+<a class="ln" id="L390" href="#L390">390</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.literals) {
+<a class="ln" id="L391" href="#L391">391</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.literals, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L16"><span class="fn">string</span></a>(&amp;<span class="kw">mut</span> w, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L392" href="#L392">392</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L393" href="#L393">393</a>    }
+<a class="ln" id="L394" href="#L394">394</a>    <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TK</span>(<span class="str">&quot;declarations&quot;</span>))
+<a class="ln" id="L395" href="#L395">395</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.declarations))
+<a class="ln" id="L396" href="#L396">396</a>    i := <span class="num">0</span>
+<a class="ln" id="L397" href="#L397">397</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.declarations) {
+<a class="ln" id="L398" href="#L398">398</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.declarations, i) {
+<a class="ln" id="L399" href="#L399">399</a>        <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>()
+<a class="ln" id="L400" href="#L400">400</a>        <span class="ty">Some</span>(o) =&gt; {
+<a class="ln" id="L401" href="#L401">401</a>          <a href="#L14"><span class="fn">emit</span></a>(&amp;<span class="kw">mut</span> w, <span class="ty">TN</span>(o.id)); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, o.name); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <a href="#L194"><span class="fn">quantity</span></a>(o.quantity))
+<a class="ln" id="L402" href="#L402">402</a>          <a href="#L68"><span class="fn">write_types</span></a>(&amp;<span class="kw">mut</span> w, o.args); <a href="#L37"><span class="fn">write_type</span></a>(&amp;<span class="kw">mut</span> w, o.result)
+<a class="ln" id="L403" href="#L403">403</a>        }
+<a class="ln" id="L404" href="#L404">404</a>      }
+<a class="ln" id="L405" href="#L405">405</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L406" href="#L406">406</a>    }
+<a class="ln" id="L407" href="#L407">407</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.raises))
+<a class="ln" id="L408" href="#L408">408</a>    i := <span class="num">0</span>
+<a class="ln" id="L409" href="#L409">409</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.raises) {
+<a class="ln" id="L410" href="#L410">410</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.raises, i) { <span class="ty">Some</span>(id) =&gt; <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, id), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L411" href="#L411">411</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L412" href="#L412">412</a>    }
+<a class="ln" id="L413" href="#L413">413</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.names))
+<a class="ln" id="L414" href="#L414">414</a>    i := <span class="num">0</span>
+<a class="ln" id="L415" href="#L415">415</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.names) {
+<a class="ln" id="L416" href="#L416">416</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.names, i) {
+<a class="ln" id="L417" href="#L417">417</a>        <span class="ty">Some</span>(<span class="ty">Some</span>(n)) =&gt; { <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">true</span>); <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, n) }
+<a class="ln" id="L418" href="#L418">418</a>        <span class="ty">Some</span>(<span class="ty">None</span>) =&gt; <a href="#L17"><span class="fn">flag</span></a>(&amp;<span class="kw">mut</span> w, <span class="kw">false</span>)
+<a class="ln" id="L419" href="#L419">419</a>        <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>()
+<a class="ln" id="L420" href="#L420">420</a>      }
+<a class="ln" id="L421" href="#L421">421</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L422" href="#L422">422</a>    }
+<a class="ln" id="L423" href="#L423">423</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.bodies))
+<a class="ln" id="L424" href="#L424">424</a>    i := <span class="num">0</span>
+<a class="ln" id="L425" href="#L425">425</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.bodies) {
+<a class="ln" id="L426" href="#L426">426</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.bodies, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L322"><span class="fn">write_body</span></a>(&amp;<span class="kw">mut</span> w, &amp;img.types, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L427" href="#L427">427</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L428" href="#L428">428</a>    }
+<a class="ln" id="L429" href="#L429">429</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.effects))
+<a class="ln" id="L430" href="#L430">430</a>    i := <span class="num">0</span>
+<a class="ln" id="L431" href="#L431">431</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.effects) {
+<a class="ln" id="L432" href="#L432">432</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.effects, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L334"><span class="fn">write_effect</span></a>(&amp;<span class="kw">mut</span> w, &amp;img.types, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L433" href="#L433">433</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L434" href="#L434">434</a>    }
+<a class="ln" id="L435" href="#L435">435</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.handlers))
+<a class="ln" id="L436" href="#L436">436</a>    i := <span class="num">0</span>
+<a class="ln" id="L437" href="#L437">437</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.handlers) {
+<a class="ln" id="L438" href="#L438">438</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.handlers, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L346"><span class="fn">write_handler</span></a>(&amp;<span class="kw">mut</span> w, &amp;img.types, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L439" href="#L439">439</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L440" href="#L440">440</a>    }
+<a class="ln" id="L441" href="#L441">441</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.resumes))
+<a class="ln" id="L442" href="#L442">442</a>    i := <span class="num">0</span>
+<a class="ln" id="L443" href="#L443">443</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.resumes) {
+<a class="ln" id="L444" href="#L444">444</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.resumes, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L354"><span class="fn">write_resume</span></a>(&amp;<span class="kw">mut</span> w, &amp;img.types, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L445" href="#L445">445</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L446" href="#L446">446</a>    }
+<a class="ln" id="L447" href="#L447">447</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.calls))
+<a class="ln" id="L448" href="#L448">448</a>    i := <span class="num">0</span>
+<a class="ln" id="L449" href="#L449">449</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.calls) {
+<a class="ln" id="L450" href="#L450">450</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.calls, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L362"><span class="fn">write_call</span></a>(&amp;<span class="kw">mut</span> w, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L451" href="#L451">451</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L452" href="#L452">452</a>    }
+<a class="ln" id="L453" href="#L453">453</a>    <a href="#L15"><span class="fn">number</span></a>(&amp;<span class="kw">mut</span> w, <span class="fn">Vec::len</span>(&amp;img.captures))
+<a class="ln" id="L454" href="#L454">454</a>    i := <span class="num">0</span>
+<a class="ln" id="L455" href="#L455">455</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;img.captures) {
+<a class="ln" id="L456" href="#L456">456</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;img.captures, i) { <span class="ty">Some</span>(x) =&gt; <a href="#L288"><span class="fn">write_arguments</span></a>(&amp;<span class="kw">mut</span> w, x), <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L457" href="#L457">457</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L458" href="#L458">458</a>    }
+<a class="ln" id="L459" href="#L459">459</a>    <span class="ty">Ok</span>(<span class="fn">render</span>(&amp;<span class="fn">List::reverse</span>(w.rev)))
+<a class="ln" id="L460" href="#L460">460</a>  } <span class="kw">with</span> { <span class="fn">invalid_image</span>() =&gt; <span class="ty">Err</span>(<span class="str">&quot;invalid ISA 3 image&quot;</span>) }
+<a class="ln" id="L461" href="#L461">461</a>}
+<a class="ln" id="L462" href="#L462">462</a>
+<a class="ln" id="L463" href="#L463">463</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">decode_image</span>(<span class="var">text</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="../../../totes/repr/src/isa.taut.html#L45"><span class="ty">Image</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L464" href="#L464">464</a>  <span class="kw">handle</span> {
+<a class="ln" id="L465" href="#L465">465</a>    <span class="kw">var</span> r := <span class="ty">Reader</span> { rest: <span class="kw">match</span> <span class="fn">read_tokens</span>(text) { <span class="ty">Some</span>(ts) =&gt; ts, <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() } }
+<a class="ln" id="L466" href="#L466">466</a>    <span class="kw">match</span> <a href="#L18"><span class="fn">next</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">TK</span>(<span class="str">&quot;thirsty-isa&quot;</span>) =&gt; {}, _ =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L467" href="#L467">467</a>    <span class="kw">if</span> <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r) != <span class="num">3</span> { <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L468" href="#L468">468</a>    <span class="kw">var</span> img := <a href="../../../totes/repr/src/isa.taut.html#L51"><span class="fn">image</span></a>()
+<a class="ln" id="L469" href="#L469">469</a>    <a href="#L170"><span class="fn">read_descriptors</span></a>(&amp;<span class="kw">mut</span> r, &amp;<span class="kw">mut</span> img.types)
+<a class="ln" id="L470" href="#L470">470</a>    <span class="kw">var</span> left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L471" href="#L471">471</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L472" href="#L472">472</a>      <span class="kw">let</span> value := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L473" href="#L473">473</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.code, value)
+<a class="ln" id="L474" href="#L474">474</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L475" href="#L475">475</a>    }
+<a class="ln" id="L476" href="#L476">476</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L477" href="#L477">477</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L478" href="#L478">478</a>      <span class="kw">let</span> value := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L479" href="#L479">479</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.texts, value)
+<a class="ln" id="L480" href="#L480">480</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L481" href="#L481">481</a>    }
+<a class="ln" id="L482" href="#L482">482</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L483" href="#L483">483</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L484" href="#L484">484</a>      <span class="kw">let</span> value := <a href="#L24"><span class="fn">read_string</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L485" href="#L485">485</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.literals, value)
+<a class="ln" id="L486" href="#L486">486</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L487" href="#L487">487</a>    }
+<a class="ln" id="L488" href="#L488">488</a>    <span class="kw">match</span> <a href="#L18"><span class="fn">next</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">TK</span>(<span class="str">&quot;declarations&quot;</span>) =&gt; {}, _ =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L489" href="#L489">489</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L490" href="#L490">490</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L491" href="#L491">491</a>      <span class="kw">let</span> id := <span class="kw">match</span> <a href="#L18"><span class="fn">next</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">TN</span>(n) =&gt; n, _ =&gt; <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L492" href="#L492">492</a>      <span class="kw">let</span> name := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L493" href="#L493">493</a>      <span class="kw">if</span> name &gt;= <span class="fn">Vec::len</span>(&amp;img.texts) { <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L494" href="#L494">494</a>      <span class="kw">let</span> q := <a href="#L197"><span class="fn">read_quantity</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L495" href="#L495">495</a>      <span class="kw">let</span> args := <a href="#L108"><span class="fn">read_types</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L496" href="#L496">496</a>      <span class="kw">let</span> ret := <a href="#L73"><span class="fn">read_type</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L497" href="#L497">497</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.declarations, <span class="ty">Operation</span> { id: id, name: name, quantity: q, args: args, result: ret })
+<a class="ln" id="L498" href="#L498">498</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L499" href="#L499">499</a>    }
+<a class="ln" id="L500" href="#L500">500</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L501" href="#L501">501</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L502" href="#L502">502</a>      <span class="kw">let</span> id := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L503" href="#L503">503</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.raises, id)
+<a class="ln" id="L504" href="#L504">504</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L505" href="#L505">505</a>    }
+<a class="ln" id="L506" href="#L506">506</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L507" href="#L507">507</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L508" href="#L508">508</a>      <span class="kw">let</span> name := <span class="kw">if</span> <a href="#L27"><span class="fn">read_flag</span></a>(&amp;<span class="kw">mut</span> r) {
+<a class="ln" id="L509" href="#L509">509</a>        <span class="kw">let</span> n := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L510" href="#L510">510</a>        <span class="kw">if</span> n &gt;= <span class="fn">Vec::len</span>(&amp;img.texts) { <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L511" href="#L511">511</a>        <span class="ty">Some</span>(n)
+<a class="ln" id="L512" href="#L512">512</a>      } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L513" href="#L513">513</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.names, name)
+<a class="ln" id="L514" href="#L514">514</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L515" href="#L515">515</a>    }
+<a class="ln" id="L516" href="#L516">516</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L517" href="#L517">517</a>    <span class="kw">if</span> left != <span class="fn">Vec::len</span>(&amp;img.names) { <span class="kw">perform</span> <span class="fn">invalid_image</span>() }
+<a class="ln" id="L518" href="#L518">518</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L519" href="#L519">519</a>      <span class="kw">let</span> value := <a href="#L327"><span class="fn">read_body</span></a>(&amp;<span class="kw">mut</span> r, &amp;img.types)
+<a class="ln" id="L520" href="#L520">520</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.bodies, value)
+<a class="ln" id="L521" href="#L521">521</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L522" href="#L522">522</a>    }
+<a class="ln" id="L523" href="#L523">523</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L524" href="#L524">524</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L525" href="#L525">525</a>      <span class="kw">let</span> value := <a href="#L339"><span class="fn">read_effect</span></a>(&amp;<span class="kw">mut</span> r, &amp;img.types)
+<a class="ln" id="L526" href="#L526">526</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.effects, value)
+<a class="ln" id="L527" href="#L527">527</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L528" href="#L528">528</a>    }
+<a class="ln" id="L529" href="#L529">529</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L530" href="#L530">530</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L531" href="#L531">531</a>      <span class="kw">let</span> value := <a href="#L349"><span class="fn">read_handler</span></a>(&amp;<span class="kw">mut</span> r, &amp;img.types)
+<a class="ln" id="L532" href="#L532">532</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.handlers, value)
+<a class="ln" id="L533" href="#L533">533</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L534" href="#L534">534</a>    }
+<a class="ln" id="L535" href="#L535">535</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L536" href="#L536">536</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L537" href="#L537">537</a>      <span class="kw">let</span> value := <a href="#L357"><span class="fn">read_resume</span></a>(&amp;<span class="kw">mut</span> r, &amp;img.types)
+<a class="ln" id="L538" href="#L538">538</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.resumes, value)
+<a class="ln" id="L539" href="#L539">539</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L540" href="#L540">540</a>    }
+<a class="ln" id="L541" href="#L541">541</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L542" href="#L542">542</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L543" href="#L543">543</a>      <span class="kw">let</span> value := <a href="#L366"><span class="fn">read_call</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L544" href="#L544">544</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.calls, value)
+<a class="ln" id="L545" href="#L545">545</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L546" href="#L546">546</a>    }
+<a class="ln" id="L547" href="#L547">547</a>    left := <a href="#L21"><span class="fn">read_number</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L548" href="#L548">548</a>    <span class="kw">while</span> left &gt; <span class="num">0</span> {
+<a class="ln" id="L549" href="#L549">549</a>      <span class="kw">let</span> value := <a href="#L298"><span class="fn">read_arguments</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L550" href="#L550">550</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> img.captures, value)
+<a class="ln" id="L551" href="#L551">551</a>      left := left - <span class="num">1</span>
+<a class="ln" id="L552" href="#L552">552</a>    }
+<a class="ln" id="L553" href="#L553">553</a>    <span class="kw">match</span> r.rest { <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(img), _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;trailing ISA 3 data&quot;</span>) }
+<a class="ln" id="L554" href="#L554">554</a>  } <span class="kw">with</span> { <span class="fn">invalid_image</span>() =&gt; <span class="ty">Err</span>(<span class="str">&quot;invalid ISA 3 image&quot;</span>) }
+<a class="ln" id="L555" href="#L555">555</a>}
+</code></pre>
+</html>

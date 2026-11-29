@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/normalize.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/normalize.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> nir::model { <span class="ty">NExpr</span>, <span class="ty">NKind</span>, <span class="ty">NTy</span>, <span class="ty">NLocal</span>, <span class="ty">NParam</span>, <span class="ty">NOpArm</span>, <span class="ty">NArm</span>, <span class="ty">NStmt</span>, <span class="ty">NBlock</span>, <span class="ty">NRepr</span>, <span class="ty">NUse</span> }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> nir::blocks { b_children, b_pat_binds, b_pats_binds }
+<a class="ln" id="L3" href="#L3">3</a>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// Include unused binders: they still have entries in a suspended frame.</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">after_id</span>(<span class="var">next</span>: <span class="ty">Nat</span>, <span class="var">id</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> { <span class="kw">if</span> next &gt; id { next } <span class="kw">else</span> { <span class="ty">Succ</span>(id) } }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">after_params</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NParam</span>), <span class="var">next</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> {
+<a class="ln" id="L7" href="#L7">7</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; next, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L6"><span class="fn">after_params</span></a>(rest, <a href="#L5"><span class="fn">after_id</span></a>(next, x.local.id)) }
+<a class="ln" id="L8" href="#L8">8</a>}
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">fn</span> <span class="fn">after_stmts</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NStmt</span>), <span class="var">next</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> {
+<a class="ln" id="L10" href="#L10">10</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; next, <span class="ty">Cons</span>(s, rest) =&gt; <a href="#L9"><span class="fn">after_stmts</span></a>(rest, <span class="kw">match</span> s {
+<a class="ln" id="L11" href="#L11">11</a>    <span class="ty">NLet</span>(l, _, _, _) =&gt; <a href="#L5"><span class="fn">after_id</span></a>(next, l.id)
+<a class="ln" id="L12" href="#L12">12</a>    <span class="ty">NVar</span>(l, _, _) =&gt; <a href="#L5"><span class="fn">after_id</span></a>(next, l.id)
+<a class="ln" id="L13" href="#L13">13</a>    _ =&gt; next
+<a class="ln" id="L14" href="#L14">14</a>  }) }
+<a class="ln" id="L15" href="#L15">15</a>}
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">fn</span> <span class="fn">after_arms</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NArm</span>), <span class="var">next</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; next, <span class="ty">Cons</span>(a, rest) =&gt; <a href="#L16"><span class="fn">after_arms</span></a>(rest, <a href="#L6"><span class="fn">after_params</span></a>(<span class="fn">b_pat_binds</span>(a.pat), next)) }
+<a class="ln" id="L18" href="#L18">18</a>}
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">after_op_arms</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NOpArm</span>), <span class="var">next</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; next, <span class="ty">Cons</span>(a, rest) =&gt; {
+<a class="ln" id="L21" href="#L21">21</a>    <span class="kw">let</span> params := <a href="#L6"><span class="fn">after_params</span></a>(<span class="fn">b_pats_binds</span>(a.pats), next)
+<a class="ln" id="L22" href="#L22">22</a>    <a href="#L19"><span class="fn">after_op_arms</span></a>(rest, <span class="kw">match</span> a.k { <span class="ty">None</span> =&gt; params, <span class="ty">Some</span>(k) =&gt; <a href="#L5"><span class="fn">after_id</span></a>(params, k.id) })
+<a class="ln" id="L23" href="#L23">23</a>  } }
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">mutual</span> {
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">after_binders</span>(<span class="var">e</span>: <span class="ty">NExpr</span>, <span class="var">next</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> ! {div} {
+<a class="ln" id="L27" href="#L27">27</a>    <span class="kw">let</span> n := <span class="kw">match</span> e.kind {
+<a class="ln" id="L28" href="#L28">28</a>      <span class="ty">NBlockOf</span>(b) =&gt; <a href="#L9"><span class="fn">after_stmts</span></a>(b.stmts, next)
+<a class="ln" id="L29" href="#L29">29</a>      <span class="ty">NMatchOf</span>(m) =&gt; <a href="#L16"><span class="fn">after_arms</span></a>(m.arms, next)
+<a class="ln" id="L30" href="#L30">30</a>      <span class="ty">NHandleOf</span>(h) =&gt; <a href="#L19"><span class="fn">after_op_arms</span></a>(h.arms, <span class="kw">match</span> h.ret {
+<a class="ln" id="L31" href="#L31">31</a>        <span class="ty">Some</span>(a) =&gt; <a href="#L6"><span class="fn">after_params</span></a>(<span class="fn">b_pat_binds</span>(a.pat), next), <span class="ty">None</span> =&gt; next
+<a class="ln" id="L32" href="#L32">32</a>      })
+<a class="ln" id="L33" href="#L33">33</a>      _ =&gt; next
+<a class="ln" id="L34" href="#L34">34</a>    }
+<a class="ln" id="L35" href="#L35">35</a>    <span class="kw">match</span> e.kind { <span class="ty">NClosureOf</span>(_) =&gt; n, _ =&gt; <a href="#L37"><span class="fn">after_children</span></a>(<span class="fn">b_children</span>(e, <span class="kw">true</span>), n) }
+<a class="ln" id="L36" href="#L36">36</a>  }
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">fn</span> <span class="fn">after_children</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NExpr</span>), <span class="var">next</span>: <span class="ty">Nat</span>): <span class="ty">Nat</span> ! {div} {
+<a class="ln" id="L38" href="#L38">38</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; next, <span class="ty">Cons</span>(e, rest) =&gt; <a href="#L37"><span class="fn">after_children</span></a>(rest, <a href="#L26"><span class="fn">after_binders</span></a>(e, next)) }
+<a class="ln" id="L39" href="#L39">39</a>  }
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">mutual</span> {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">fn</span> <span class="fn">has_call</span>(<span class="var">e</span>: <span class="ty">NExpr</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L43" href="#L43">43</a>    <span class="kw">match</span> e.kind {
+<a class="ln" id="L44" href="#L44">44</a>      <span class="ty">NCallOf</span>(_) =&gt; <span class="kw">true</span>
+<a class="ln" id="L45" href="#L45">45</a>      <span class="ty">NPerformOf</span>(_) =&gt; <span class="kw">true</span>
+<a class="ln" id="L46" href="#L46">46</a>      <span class="ty">NClosureOf</span>(_) =&gt; <span class="kw">false</span>
+<a class="ln" id="L47" href="#L47">47</a>      _ =&gt; <a href="#L50"><span class="fn">nested_call</span></a>(<span class="fn">b_children</span>(e, <span class="kw">true</span>))
+<a class="ln" id="L48" href="#L48">48</a>    }
+<a class="ln" id="L49" href="#L49">49</a>  }
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">nested_call</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NExpr</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L51" href="#L51">51</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(e, rest) =&gt; <a href="#L42"><span class="fn">has_call</span></a>(e) || <a href="#L50"><span class="fn">nested_call</span></a>(rest) }
+<a class="ln" id="L52" href="#L52">52</a>  }
+<a class="ln" id="L53" href="#L53">53</a>}
+<a class="ln" id="L54" href="#L54">54</a>
+<a class="ln" id="L55" href="#L55">55</a><span class="com">// Assign every eagerly evaluated operand a local before consuming any of</span>
+<a class="ln" id="L56" href="#L56">56</a><span class="com">// them. Conditional arms and closure bodies are compiled in their own scope.</span>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">bind_operands</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NExpr</span>), <span class="var">next</span>: &amp;<span class="kw">mut</span> <span class="ty">Nat</span>): <span class="ty">List</span>(<span class="ty">NStmt</span>) × <span class="ty">List</span>(<span class="ty">NExpr</span>) ! {div} {
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L59" href="#L59">59</a>    <span class="ty">Nil</span> =&gt; #(<span class="ty">Nil</span>, <span class="ty">Nil</span>)
+<a class="ln" id="L60" href="#L60">60</a>    <span class="ty">Cons</span>(e, rest) =&gt; {
+<a class="ln" id="L61" href="#L61">61</a>      <span class="kw">let</span> l := <span class="ty">NLocal</span> { name: <span class="str">&quot;anf&quot;</span>, id: next, repr: <span class="ty">NPlain</span> }
+<a class="ln" id="L62" href="#L62">62</a>      *next := <span class="ty">Succ</span>(next)
+<a class="ln" id="L63" href="#L63">63</a>      <span class="kw">let</span> tail := <a href="#L57"><span class="fn">bind_operands</span></a>(rest, &amp;<span class="kw">mut</span> next)
+<a class="ln" id="L64" href="#L64">64</a>      #(<span class="ty">Cons</span>(<span class="ty">NLet</span>(l, e.ty, e, <span class="kw">false</span>), tail.fst), <span class="ty">Cons</span>(<span class="ty">NExpr</span> { kind: <span class="ty">NRead</span>(l, <span class="ty">NMove</span>), ty: e.ty }, tail.snd))
+<a class="ln" id="L65" href="#L65">65</a>    }
+<a class="ln" id="L66" href="#L66">66</a>  }
+<a class="ln" id="L67" href="#L67">67</a>}
+</code></pre>
+</html>

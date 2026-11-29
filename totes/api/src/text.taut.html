@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/api/src/text.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/api/src/text.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Text helpers std does not have. The engine and the totes use these from</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// here instead of their own copies.</span>
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// Where `needle` first is in `t`, from byte `i` on.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">find_from</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">needle</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L8" href="#L8">8</a>  <span class="kw">if</span> i + <span class="fn">Text::len</span>(needle) &gt; <span class="fn">Text::len</span>(t) {
+<a class="ln" id="L9" href="#L9">9</a>    <span class="ty">None</span>
+<a class="ln" id="L10" href="#L10">10</a>  } <span class="kw">else</span> {
+<a class="ln" id="L11" href="#L11">11</a>    <span class="kw">if</span> <span class="fn">Text::slice_or_empty</span>(t, i, i + <span class="fn">Text::len</span>(needle)) == needle { <span class="ty">Some</span>(i) } <span class="kw">else</span> { <a href="#L7"><span class="fn">find_from</span></a>(t, needle, i + <span class="num">1</span>) }
+<a class="ln" id="L12" href="#L12">12</a>  }
+<a class="ln" id="L13" href="#L13">13</a>}
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// The number a run of decimal digits spells; `None` when `t` is not one.</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_dec</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="kw">if</span> <span class="fn">Text::len</span>(t) == <span class="num">0</span> { <span class="ty">None</span> } <span class="kw">else</span> { <a href="#L20"><span class="fn">parse_dec_from</span></a>(t, <span class="num">0</span>, <span class="num">0</span>) }
+<a class="ln" id="L18" href="#L18">18</a>}
+<a class="ln" id="L19" href="#L19">19</a>
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">fn</span> <span class="fn">parse_dec_from</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64, <span class="var">acc</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L21" href="#L21">21</a>  <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) {
+<a class="ln" id="L22" href="#L22">22</a>    <span class="ty">None</span> =&gt; <span class="ty">Some</span>(acc)
+<a class="ln" id="L23" href="#L23">23</a>    <span class="ty">Some</span>(b) =&gt; {
+<a class="ln" id="L24" href="#L24">24</a>      <span class="kw">let</span> c := <span class="fn">U64::of_u8</span>(b)
+<a class="ln" id="L25" href="#L25">25</a>      <span class="kw">if</span> c &gt;= <span class="num">48</span> &amp;&amp; c &lt;= <span class="num">57</span> { <a href="#L20"><span class="fn">parse_dec_from</span></a>(t, i + <span class="num">1</span>, acc * <span class="num">10</span> + (c - <span class="num">48</span>)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L26" href="#L26">26</a>    }
+<a class="ln" id="L27" href="#L27">27</a>  }
+<a class="ln" id="L28" href="#L28">28</a>}
+<a class="ln" id="L29" href="#L29">29</a>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// `parts` in order as one text. It joins neighbours pairwise, round by round,</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// so a save of any size is put together without a recursion as deep as the</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// text is long.</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">glue</span>(<span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">match</span> parts {
+<a class="ln" id="L35" href="#L35">35</a>    <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L36" href="#L36">36</a>    <span class="ty">Cons</span>(only, <span class="ty">Nil</span>) =&gt; only
+<a class="ln" id="L37" href="#L37">37</a>    _ =&gt; <a href="#L33"><span class="fn">glue</span></a>(<span class="fn">List::reverse</span>(<a href="#L41"><span class="fn">paired</span></a>(parts, <span class="ty">Nil</span>)))
+<a class="ln" id="L38" href="#L38">38</a>  }
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">fn</span> <span class="fn">paired</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">acc</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L43" href="#L43">43</a>    <span class="ty">Nil</span> =&gt; acc
+<a class="ln" id="L44" href="#L44">44</a>    <span class="ty">Cons</span>(a, <span class="ty">Nil</span>) =&gt; <span class="ty">Cons</span>(a, acc)
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">Cons</span>(a, <span class="ty">Cons</span>(b, rest)) =&gt; <a href="#L41"><span class="fn">paired</span></a>(rest, <span class="ty">Cons</span>(<span class="fn">concat</span>(a, b), acc))
+<a class="ln" id="L46" href="#L46">46</a>  }
+<a class="ln" id="L47" href="#L47">47</a>}
+<a class="ln" id="L48" href="#L48">48</a>
+<a class="ln" id="L49" href="#L49">49</a><span class="com">// `parts` with `sep` between each two.</span>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">glue_with</span>(<span class="var">sep</span>: <span class="ty">Text</span>, <span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">match</span> parts { <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Cons</span>(first, rest) =&gt; <a href="#L33"><span class="fn">glue</span></a>(<span class="ty">Cons</span>(first, <a href="#L54"><span class="fn">separated</span></a>(sep, rest, <span class="ty">Nil</span>))) }
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a>
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">separated</span>(<span class="var">sep</span>: <span class="ty">Text</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">acc</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="fn">List::reverse</span>(acc), <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L54"><span class="fn">separated</span></a>(sep, rest, <span class="ty">Cons</span>(x, <span class="ty">Cons</span>(sep, acc))) }
+<a class="ln" id="L56" href="#L56">56</a>}
+<a class="ln" id="L57" href="#L57">57</a>
+<a class="ln" id="L58" href="#L58">58</a><span class="com">// `t` cut at each `sep`, a separator of any length (std's `Text::split_on`</span>
+<a class="ln" id="L59" href="#L59">59</a><span class="com">// takes one byte): `split_text(&quot;a,,b&quot;, &quot;,&quot;)` is `[&quot;a&quot;, &quot;&quot;, &quot;b&quot;]`.</span>
+<a class="ln" id="L60" href="#L60">60</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">split_text</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">sep</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L61" href="#L61">61</a>  <span class="kw">match</span> <a href="#L7"><span class="fn">find_from</span></a>(t, sep, <span class="num">0</span>) {
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">None</span> =&gt; <span class="ty">Cons</span>(t, <span class="ty">Nil</span>)
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">Some</span>(i) =&gt; <span class="ty">Cons</span>(<span class="fn">Text::slice_or_empty</span>(t, <span class="num">0</span>, i), <a href="#L60"><span class="fn">split_text</span></a>(<span class="fn">Text::slice_or_empty</span>(t, i + <span class="fn">Text::len</span>(sep), <span class="fn">Text::len</span>(t)), sep))
+<a class="ln" id="L64" href="#L64">64</a>  }
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// Every `a` in `t` replaced by `b`.</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">replace</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">a</span>: <span class="ty">Text</span>, <span class="var">b</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div, overflow} {
+<a class="ln" id="L69" href="#L69">69</a>  <a href="#L50"><span class="fn">glue_with</span></a>(b, <a href="#L60"><span class="fn">split_text</span></a>(t, a))
+<a class="ln" id="L70" href="#L70">70</a>}
+</code></pre>
+</html>

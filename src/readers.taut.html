@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/readers.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/readers.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span>, field, field_at, list_items, option, ctor_name, as_i64, as_bool, as_float, as_text }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> api::entity_spec {
+<a class="ln" id="L9" href="#L9">9</a>  <span class="ty">ComponentInit</span>, <span class="ty">ComponentType</span>, <span class="ty">Declaration</span>, <span class="ty">EntitySpec</span>, <span class="ty">FieldUpdate</span>, <span class="ty">InitField</span>, <span class="ty">InitScalar</span>, <span class="ty">InitValue</span>,
+<a class="ln" id="L10" href="#L10">10</a>  <span class="ty">TemplateRef</span>, <span class="ty">TemplateSpec</span>, <span class="ty">UpdatePolicy</span>,
+<a class="ln" id="L11" href="#L11">11</a>}
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> api::worlds { <span class="ty">NamespaceDeclaration</span>, <span class="ty">PhaseSubscription</span>, <span class="ty">WorldDeclaration</span>, <span class="ty">WorldRead</span>, <span class="ty">WorldRegistration</span> }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> scheduler::declaration { <span class="ty">Period</span>, <span class="ty">PhaseRef</span>, <span class="ty">ScheduleDeclaration</span>, <span class="ty">SystemPlacement</span>, <span class="ty">SystemRef</span>, <span class="ty">SystemTree</span> }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;registration.taut&quot;</span> { <span class="ty">LocatedRegistration</span> }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;entities.taut&quot;</span> { <span class="ty">LocatedDeclaration</span> }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// What the registration and declaration entries return, read where the run</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// left it (repr::view). The values are never converted: a registration holds</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// function values. Every reader takes the heap, the descriptors of the</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// generation that ran the entry, and a handle; what it returns owns nothing</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// of the heap, so the run area can be rewound after it.</span>
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub(open)</span> <span class="kw">effect</span> <span class="fn">install_error</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">checked</span>&lt;<span class="ty">A</span>&gt;(<span class="var">r</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {install_error} {
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">match</span> r { <span class="ty">Ok</span>(x) =&gt; x, <span class="ty">Err</span>(e) =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(e) }
+<a class="ln" id="L27" href="#L27">27</a>}
+<a class="ln" id="L28" href="#L28">28</a>
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">named</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Handle</span> ! {install_error, div, overflow} {
+<a class="ln" id="L30" href="#L30">30</a>  <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">field</span>(&amp;h, &amp;ts, x, name))
+<a class="ln" id="L31" href="#L31">31</a>}
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">positional</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>, <span class="var">index</span>: u64): <span class="ty">Handle</span> ! {install_error, div, overflow} {
+<a class="ln" id="L33" href="#L33">33</a>  <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">field_at</span>(&amp;h, &amp;ts, x, index))
+<a class="ln" id="L34" href="#L34">34</a>}
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">variant_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Text</span> ! {install_error, div, overflow} {
+<a class="ln" id="L36" href="#L36">36</a>  <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">ctor_name</span>(&amp;h, &amp;ts, x))
+<a class="ln" id="L37" href="#L37">37</a>}
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">text_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Text</span> ! {install_error, div, overflow} { <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">as_text</span>(&amp;h, x)) }
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">flag_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Bool</span> ! {install_error, div, overflow} { <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">as_bool</span>(&amp;h, x)) }
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">items_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">List</span>(<span class="ty">Handle</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L41" href="#L41">41</a>  <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">list_items</span>(&amp;h, &amp;ts, x))
+<a class="ln" id="L42" href="#L42">42</a>}
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">optional</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Option</span>(<span class="ty">Handle</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L44" href="#L44">44</a>  <a href="#L25"><span class="fn">checked</span></a>(<span class="fn">option</span>(&amp;h, &amp;ts, x))
+<a class="ln" id="L45" href="#L45">45</a>}
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">fn</span> <span class="fn">texts</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(<a href="#L38"><span class="fn">text_of</span></a>(&amp;h, x), <a href="#L46"><span class="fn">texts</span></a>(&amp;h, rest)) }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">texts_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">List</span>(<span class="ty">Text</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L50" href="#L50">50</a>  <a href="#L46"><span class="fn">texts</span></a>(&amp;h, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, x))
+<a class="ln" id="L51" href="#L51">51</a>}
+<a class="ln" id="L52" href="#L52">52</a>
+<a class="ln" id="L53" href="#L53">53</a><span class="com">// The field `part` of a registration (src/compiler.taut `CompiledEntry`): an</span>
+<a class="ln" id="L54" href="#L54">54</a><span class="com">// `Option` field gives its content, or nothing for `None`.</span>
+<a class="ln" id="L55" href="#L55">55</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">part_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">v</span>: <span class="ty">Handle</span>, <span class="var">part</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Handle</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">if</span> part == <span class="str">&quot;&quot;</span> { <span class="ty">Some</span>(v) } <span class="kw">else</span> {
+<a class="ln" id="L57" href="#L57">57</a>    <span class="kw">let</span> p := <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, v, part)
+<a class="ln" id="L58" href="#L58">58</a>    <span class="kw">match</span> p.ty { <span class="ty">NOption</span>(_) =&gt; <a href="#L43"><span class="fn">optional</span></a>(&amp;h, &amp;ts, p), _ =&gt; <span class="ty">Some</span>(p) }
+<a class="ln" id="L59" href="#L59">59</a>  }
+<a class="ln" id="L60" href="#L60">60</a>}
+<a class="ln" id="L61" href="#L61">61</a>
+<a class="ln" id="L62" href="#L62">62</a><span class="com">// ---- worlds and namespaces ---------------------------------------------------</span>
+<a class="ln" id="L63" href="#L63">63</a>
+<a class="ln" id="L64" href="#L64">64</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">world_declaration</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">WorldDeclaration</span> ! {install_error, div, overflow} {
+<a class="ln" id="L65" href="#L65">65</a>  <span class="ty">WorldDeclaration</span> {
+<a class="ln" id="L66" href="#L66">66</a>    id: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;id&quot;</span>)), saved: <a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;saved&quot;</span>)),
+<a class="ln" id="L67" href="#L67">67</a>    free: <a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;free&quot;</span>)), paused: <a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;paused&quot;</span>)),
+<a class="ln" id="L68" href="#L68">68</a>  }
+<a class="ln" id="L69" href="#L69">69</a>}
+<a class="ln" id="L70" href="#L70">70</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">namespace_declaration</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">NamespaceDeclaration</span> ! {install_error, div, overflow} {
+<a class="ln" id="L71" href="#L71">71</a>  <span class="ty">NamespaceDeclaration</span> {
+<a class="ln" id="L72" href="#L72">72</a>    world: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;world&quot;</span>)), id: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;id&quot;</span>)),
+<a class="ln" id="L73" href="#L73">73</a>    primary: <a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;primary&quot;</span>)), active: <a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;active&quot;</span>)),
+<a class="ln" id="L74" href="#L74">74</a>  }
+<a class="ln" id="L75" href="#L75">75</a>}
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">world_registration</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">WorldRegistration</span> ! {install_error, div, overflow} {
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">let</span> name := <a href="#L35"><span class="fn">variant_of</span></a>(&amp;h, &amp;ts, x)
+<a class="ln" id="L78" href="#L78">78</a>  <span class="kw">if</span> name == <span class="str">&quot;RegisteredWorld&quot;</span> { <span class="ty">RegisteredWorld</span>(<a href="#L64"><span class="fn">world_declaration</span></a>(&amp;h, &amp;ts, <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>))) } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;RegisteredNamespace&quot;</span> {
+<a class="ln" id="L79" href="#L79">79</a>    <span class="ty">RegisteredNamespace</span>(<a href="#L70"><span class="fn">namespace_declaration</span></a>(&amp;h, &amp;ts, <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>)))
+<a class="ln" id="L80" href="#L80">80</a>  } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;invalid world registration in &quot;</span>, package)) }
+<a class="ln" id="L81" href="#L81">81</a>}
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">world_registrations</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<a href="../src/registration.taut.html#L15"><span class="ty">LocatedRegistration</span></a>) ! {install_error, div, overflow} {
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L84" href="#L84">84</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L85" href="#L85">85</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(<span class="ty">LocatedRegistration</span> { package: package, registration: <a href="#L76"><span class="fn">world_registration</span></a>(&amp;h, &amp;ts, package, x) }, <a href="#L82"><span class="fn">world_registrations</span></a>(&amp;h, &amp;ts, package, rest))
+<a class="ln" id="L86" href="#L86">86</a>  }
+<a class="ln" id="L87" href="#L87">87</a>}
+<a class="ln" id="L88" href="#L88">88</a><span class="com">// The registrations of a worlds entry by its `item`: a list of</span>
+<a class="ln" id="L89" href="#L89">89</a><span class="com">// `WorldRegistration`, one of them, or a declaration given as the variant</span>
+<a class="ln" id="L90" href="#L90">90</a><span class="com">// `item` names.</span>
+<a class="ln" id="L91" href="#L91">91</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">registrations_of</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">item</span>: <span class="ty">Text</span>, <span class="var">v</span>: <span class="ty">Handle</span>): <span class="ty">List</span>(<a href="../src/registration.taut.html#L15"><span class="ty">LocatedRegistration</span></a>) ! {install_error, div, overflow} {
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">if</span> item == <span class="str">&quot;&quot;</span> { <a href="#L82"><span class="fn">world_registrations</span></a>(&amp;h, &amp;ts, package, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, v)) } <span class="kw">else</span> <span class="kw">if</span> item == <span class="str">&quot;one&quot;</span> { <a href="#L82"><span class="fn">world_registrations</span></a>(&amp;h, &amp;ts, package, [v]) } <span class="kw">else</span> <span class="kw">if</span> item == <span class="str">&quot;RegisteredWorld&quot;</span> {
+<a class="ln" id="L93" href="#L93">93</a>    [<span class="ty">LocatedRegistration</span> { package: package, registration: <span class="ty">RegisteredWorld</span>(<a href="#L64"><span class="fn">world_declaration</span></a>(&amp;h, &amp;ts, v)) }]
+<a class="ln" id="L94" href="#L94">94</a>  } <span class="kw">else</span> <span class="kw">if</span> item == <span class="str">&quot;RegisteredNamespace&quot;</span> {
+<a class="ln" id="L95" href="#L95">95</a>    [<span class="ty">LocatedRegistration</span> { package: package, registration: <span class="ty">RegisteredNamespace</span>(<a href="#L70"><span class="fn">namespace_declaration</span></a>(&amp;h, &amp;ts, v)) }]
+<a class="ln" id="L96" href="#L96">96</a>  } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;invalid world registration in &quot;</span>, package)) }
+<a class="ln" id="L97" href="#L97">97</a>}
+<a class="ln" id="L98" href="#L98">98</a>
+<a class="ln" id="L99" href="#L99">99</a><span class="com">// ---- components, reads, subscriptions, placements ----------------------------</span>
+<a class="ln" id="L100" href="#L100">100</a>
+<a class="ln" id="L101" href="#L101">101</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">component_types</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">ComponentType</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L102" href="#L102">102</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L103" href="#L103">103</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L104" href="#L104">104</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(
+<a class="ln" id="L105" href="#L105">105</a>      <span class="ty">ComponentType</span> { id: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;id&quot;</span>)), type_name: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;type_name&quot;</span>)) },
+<a class="ln" id="L106" href="#L106">106</a>      <a href="#L101"><span class="fn">component_types</span></a>(&amp;h, &amp;ts, rest)
+<a class="ln" id="L107" href="#L107">107</a>    )
+<a class="ln" id="L108" href="#L108">108</a>  }
+<a class="ln" id="L109" href="#L109">109</a>}
+<a class="ln" id="L110" href="#L110">110</a>
+<a class="ln" id="L111" href="#L111">111</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">world_reads</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">WorldRead</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L112" href="#L112">112</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L113" href="#L113">113</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L114" href="#L114">114</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(
+<a class="ln" id="L115" href="#L115">115</a>      <span class="ty">WorldRead</span> { world: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;world&quot;</span>)), name: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;name&quot;</span>)) },
+<a class="ln" id="L116" href="#L116">116</a>      <a href="#L111"><span class="fn">world_reads</span></a>(&amp;h, &amp;ts, rest)
+<a class="ln" id="L117" href="#L117">117</a>    )
+<a class="ln" id="L118" href="#L118">118</a>  }
+<a class="ln" id="L119" href="#L119">119</a>}
+<a class="ln" id="L120" href="#L120">120</a>
+<a class="ln" id="L121" href="#L121">121</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">phase_subscription</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">PhaseSubscription</span> ! {install_error, div, overflow} {
+<a class="ln" id="L122" href="#L122">122</a>  <span class="ty">PhaseSubscription</span> {
+<a class="ln" id="L123" href="#L123">123</a>    world: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;world&quot;</span>)), phase: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;phase&quot;</span>)),
+<a class="ln" id="L124" href="#L124">124</a>    while_paused: <a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;while_paused&quot;</span>)),
+<a class="ln" id="L125" href="#L125">125</a>  }
+<a class="ln" id="L126" href="#L126">126</a>}
+<a class="ln" id="L127" href="#L127">127</a>
+<a class="ln" id="L128" href="#L128">128</a><span class="com">// One `NamespaceTarget` of a placement.</span>
+<a class="ln" id="L129" href="#L129">129</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Target</span> { <span class="ty">OnPrimary</span>, <span class="ty">OnNamed</span>(<span class="ty">Text</span>), <span class="ty">OnWorld</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L130" href="#L130">130</a>
+<a class="ln" id="L131" href="#L131">131</a><span class="kw">fn</span> <span class="fn">targets</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<a href="#L129"><span class="ty">Target</span></a>) ! {install_error, div, overflow} {
+<a class="ln" id="L132" href="#L132">132</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L133" href="#L133">133</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L134" href="#L134">134</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L135" href="#L135">135</a>      <span class="kw">let</span> name := <a href="#L35"><span class="fn">variant_of</span></a>(&amp;h, &amp;ts, x)
+<a class="ln" id="L136" href="#L136">136</a>      <span class="kw">let</span> one := <span class="kw">if</span> name == <span class="str">&quot;Primary&quot;</span> { <a href="#L129"><span class="ty">OnPrimary</span></a> } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Named&quot;</span> { <a href="#L129"><span class="ty">OnNamed</span></a>(<a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>))) } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;InWorld&quot;</span> {
+<a class="ln" id="L137" href="#L137">137</a>        <a href="#L129"><span class="ty">OnWorld</span></a>(<a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>)))
+<a class="ln" id="L138" href="#L138">138</a>      } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="str">&quot;invalid namespace target&quot;</span>) }
+<a class="ln" id="L139" href="#L139">139</a>      <span class="ty">Cons</span>(one, <a href="#L131"><span class="fn">targets</span></a>(&amp;h, &amp;ts, rest))
+<a class="ln" id="L140" href="#L140">140</a>    }
+<a class="ln" id="L141" href="#L141">141</a>  }
+<a class="ln" id="L142" href="#L142">142</a>}
+<a class="ln" id="L143" href="#L143">143</a><span class="com">// The targets of a `Placement`.</span>
+<a class="ln" id="L144" href="#L144">144</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">placement_targets</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">List</span>(<a href="#L129"><span class="ty">Target</span></a>) ! {install_error, div, overflow} {
+<a class="ln" id="L145" href="#L145">145</a>  <a href="#L131"><span class="fn">targets</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;namespaces&quot;</span>)))
+<a class="ln" id="L146" href="#L146">146</a>}
+<a class="ln" id="L147" href="#L147">147</a>
+<a class="ln" id="L148" href="#L148">148</a><span class="com">// ---- schedule ----------------------------------------------------------------</span>
+<a class="ln" id="L149" href="#L149">149</a>
+<a class="ln" id="L150" href="#L150">150</a><span class="kw">fn</span> <span class="fn">reference</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Text</span> ! {install_error, div, overflow} { <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;name&quot;</span>)) }
+<a class="ln" id="L151" href="#L151">151</a>
+<a class="ln" id="L152" href="#L152">152</a><span class="kw">fn</span> <span class="fn">period_field</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(i64) ! {install_error, div, overflow} {
+<a class="ln" id="L153" href="#L153">153</a>  <span class="kw">match</span> <a href="#L43"><span class="fn">optional</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, name)) { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(v) =&gt; <span class="ty">Some</span>(<a href="#L25"><span class="fn">checked</span></a>(<span class="fn">as_i64</span>(&amp;h, v))) }
+<a class="ln" id="L154" href="#L154">154</a>}
+<a class="ln" id="L155" href="#L155">155</a><span class="kw">fn</span> <span class="fn">period</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Period</span> ! {install_error, div, overflow} {
+<a class="ln" id="L156" href="#L156">156</a>  <span class="ty">Period</span> { every: <a href="#L152"><span class="fn">period_field</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;every&quot;</span>), offset: <a href="#L152"><span class="fn">period_field</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;offset&quot;</span>) }
+<a class="ln" id="L157" href="#L157">157</a>}
+<a class="ln" id="L158" href="#L158">158</a>
+<a class="ln" id="L159" href="#L159">159</a><span class="kw">mutual</span> {
+<a class="ln" id="L160" href="#L160">160</a>  <span class="kw">fn</span> <span class="fn">tree</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">SystemTree</span> ! {install_error, div, overflow} {
+<a class="ln" id="L161" href="#L161">161</a>    <span class="kw">let</span> name := <a href="#L35"><span class="fn">variant_of</span></a>(&amp;h, &amp;ts, x)
+<a class="ln" id="L162" href="#L162">162</a>    <span class="kw">let</span> body := <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>)
+<a class="ln" id="L163" href="#L163">163</a>    <span class="kw">let</span> timing := <a href="#L155"><span class="fn">period</span></a>(&amp;h, &amp;ts, <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">1</span>))
+<a class="ln" id="L164" href="#L164">164</a>    <span class="kw">if</span> name == <span class="str">&quot;SystemTarget&quot;</span> { <span class="ty">SystemTree::SystemTarget</span>(<span class="ty">SystemRef</span> { name: <a href="#L150"><span class="fn">reference</span></a>(&amp;h, &amp;ts, body) }, timing) } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;SystemSequence&quot;</span> {
+<a class="ln" id="L165" href="#L165">165</a>      <span class="ty">SystemTree::SystemSequence</span>(<a href="#L170"><span class="fn">trees</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, body)), timing)
+<a class="ln" id="L166" href="#L166">166</a>    } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;SystemParallel&quot;</span> { <span class="ty">SystemTree::SystemParallel</span>(<a href="#L170"><span class="fn">trees</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, body)), timing) } <span class="kw">else</span> {
+<a class="ln" id="L167" href="#L167">167</a>      <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown schedule tree constructor: &quot;</span>, name))
+<a class="ln" id="L168" href="#L168">168</a>    }
+<a class="ln" id="L169" href="#L169">169</a>  }
+<a class="ln" id="L170" href="#L170">170</a>  <span class="kw">fn</span> <span class="fn">trees</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">SystemTree</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L171" href="#L171">171</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(<a href="#L160"><span class="fn">tree</span></a>(&amp;h, &amp;ts, x), <a href="#L170"><span class="fn">trees</span></a>(&amp;h, &amp;ts, rest)) }
+<a class="ln" id="L172" href="#L172">172</a>  }
+<a class="ln" id="L173" href="#L173">173</a>}
+<a class="ln" id="L174" href="#L174">174</a>
+<a class="ln" id="L175" href="#L175">175</a><span class="kw">fn</span> <span class="fn">phases</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">PhaseRef</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L176" href="#L176">176</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(<span class="ty">PhaseRef</span> { name: <a href="#L150"><span class="fn">reference</span></a>(&amp;h, &amp;ts, x) }, <a href="#L175"><span class="fn">phases</span></a>(&amp;h, &amp;ts, rest)) }
+<a class="ln" id="L177" href="#L177">177</a>}
+<a class="ln" id="L178" href="#L178">178</a><span class="kw">fn</span> <span class="fn">system_placements</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">SystemPlacement</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L179" href="#L179">179</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L180" href="#L180">180</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L181" href="#L181">181</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(
+<a class="ln" id="L182" href="#L182">182</a>      <span class="ty">SystemPlacement</span> { phase: <span class="ty">PhaseRef</span> { name: <a href="#L150"><span class="fn">reference</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;phase&quot;</span>)) }, body: <a href="#L160"><span class="fn">tree</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;body&quot;</span>)) },
+<a class="ln" id="L183" href="#L183">183</a>      <a href="#L178"><span class="fn">system_placements</span></a>(&amp;h, &amp;ts, rest)
+<a class="ln" id="L184" href="#L184">184</a>    )
+<a class="ln" id="L185" href="#L185">185</a>  }
+<a class="ln" id="L186" href="#L186">186</a>}
+<a class="ln" id="L187" href="#L187">187</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">schedule_declaration</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">ScheduleDeclaration</span> ! {install_error, div, overflow} {
+<a class="ln" id="L188" href="#L188">188</a>  <span class="ty">ScheduleDeclaration</span> {
+<a class="ln" id="L189" href="#L189">189</a>    phases: <a href="#L175"><span class="fn">phases</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;phases&quot;</span>))),
+<a class="ln" id="L190" href="#L190">190</a>    systems: <a href="#L178"><span class="fn">system_placements</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;systems&quot;</span>))),
+<a class="ln" id="L191" href="#L191">191</a>  }
+<a class="ln" id="L192" href="#L192">192</a>}
+<a class="ln" id="L193" href="#L193">193</a>
+<a class="ln" id="L194" href="#L194">194</a><span class="com">// ---- entity and template declarations ------------------------------------------</span>
+<a class="ln" id="L195" href="#L195">195</a>
+<a class="ln" id="L196" href="#L196">196</a><span class="kw">fn</span> <span class="fn">has_separator</span>(<span class="var">id</span>: <span class="ty">Text</span>, <span class="var">index</span>: u64): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L197" href="#L197">197</a>  <span class="kw">let</span> next := <span class="kw">handle</span> { index + <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; index }
+<a class="ln" id="L198" href="#L198">198</a>  <span class="kw">if</span> next &gt;= <span class="fn">Text::len</span>(id) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L199" href="#L199">199</a>    <span class="kw">match</span> #(<span class="fn">Text::byte</span>(id, index), <span class="fn">Text::byte</span>(id, next)) {
+<a class="ln" id="L200" href="#L200">200</a>      #(<span class="ty">Some</span>(<span class="num">58</span>), <span class="ty">Some</span>(<span class="num">58</span>)) =&gt; <span class="kw">true</span>
+<a class="ln" id="L201" href="#L201">201</a>      _ =&gt; <a href="#L196"><span class="fn">has_separator</span></a>(id, next)
+<a class="ln" id="L202" href="#L202">202</a>    }
+<a class="ln" id="L203" href="#L203">203</a>  }
+<a class="ln" id="L204" href="#L204">204</a>}
+<a class="ln" id="L205" href="#L205">205</a>
+<a class="ln" id="L206" href="#L206">206</a><span class="kw">fn</span> <span class="fn">qualified</span>(<span class="var">package</span>: <span class="ty">Text</span>, <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {install_error, div} {
+<a class="ln" id="L207" href="#L207">207</a>  <span class="kw">if</span> id == <span class="str">&quot;&quot;</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="str">&quot;empty registration ID&quot;</span>) } <span class="kw">else</span> <span class="kw">if</span> <a href="#L196"><span class="fn">has_separator</span></a>(id, <span class="num">0</span>) { id } <span class="kw">else</span> {
+<a class="ln" id="L208" href="#L208">208</a>    <span class="kw">let</span> end := <span class="fn">Text::len</span>(package)
+<a class="ln" id="L209" href="#L209">209</a>    <span class="kw">let</span> start := <span class="kw">handle</span> { end - <span class="num">9</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="num">0</span> }
+<a class="ln" id="L210" href="#L210">210</a>    <span class="kw">let</span> origin := <span class="kw">match</span> <span class="fn">Text::slice</span>(package, start, end) {
+<a class="ln" id="L211" href="#L211">211</a>      <span class="ty">Some</span>(suffix) =&gt; <span class="kw">if</span> suffix == <span class="str">&quot;.entities&quot;</span> || suffix == <span class="str">&quot;-entities&quot;</span> {
+<a class="ln" id="L212" href="#L212">212</a>        <span class="kw">match</span> <span class="fn">Text::slice</span>(package, <span class="num">0</span>, start) { <span class="ty">Some</span>(o) =&gt; o, <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="str">&quot;invalid declaring package&quot;</span>) }
+<a class="ln" id="L213" href="#L213">213</a>      } <span class="kw">else</span> { package }
+<a class="ln" id="L214" href="#L214">214</a>      <span class="ty">None</span> =&gt; package
+<a class="ln" id="L215" href="#L215">215</a>    }
+<a class="ln" id="L216" href="#L216">216</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [origin, <span class="str">&quot;::&quot;</span>, id])
+<a class="ln" id="L217" href="#L217">217</a>  }
+<a class="ln" id="L218" href="#L218">218</a>}
+<a class="ln" id="L219" href="#L219">219</a>
+<a class="ln" id="L220" href="#L220">220</a><span class="kw">fn</span> <span class="fn">policy</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">UpdatePolicy</span> ! {install_error, div, overflow} {
+<a class="ln" id="L221" href="#L221">221</a>  <span class="kw">let</span> name := <a href="#L35"><span class="fn">variant_of</span></a>(&amp;h, &amp;ts, x)
+<a class="ln" id="L222" href="#L222">222</a>  <span class="kw">if</span> name == <span class="str">&quot;Force&quot;</span> { <span class="ty">Force</span> } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;NeverUpdate&quot;</span> { <span class="ty">NeverUpdate</span> } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;KeepDirty&quot;</span> { <span class="ty">KeepDirty</span> } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="str">&quot;unknown update policy&quot;</span>) }
+<a class="ln" id="L223" href="#L223">223</a>}
+<a class="ln" id="L224" href="#L224">224</a>
+<a class="ln" id="L225" href="#L225">225</a><span class="kw">fn</span> <span class="fn">optional_text</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L226" href="#L226">226</a>  <span class="kw">match</span> <a href="#L43"><span class="fn">optional</span></a>(&amp;h, &amp;ts, x) { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(v) =&gt; <span class="ty">Some</span>(<a href="#L38"><span class="fn">text_of</span></a>(&amp;h, v)) }
+<a class="ln" id="L227" href="#L227">227</a>}
+<a class="ln" id="L228" href="#L228">228</a>
+<a class="ln" id="L229" href="#L229">229</a><span class="com">// A declared field's value is an `api::entity_spec::InitScalar` the content</span>
+<a class="ln" id="L230" href="#L230">230</a><span class="com">// built: in the heap it is a value of the content's enum, read by its</span>
+<a class="ln" id="L231" href="#L231">231</a><span class="com">// constructors. A field the declaration cannot give is rejected here with</span>
+<a class="ln" id="L232" href="#L232">232</a><span class="com">// the reason `@component!` wrote.</span>
+<a class="ln" id="L233" href="#L233">233</a><span class="kw">fn</span> <span class="fn">declared_scalar</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">InitScalar</span> ! {install_error, div, overflow} {
+<a class="ln" id="L234" href="#L234">234</a>  <span class="kw">let</span> tag := <a href="#L35"><span class="fn">variant_of</span></a>(&amp;h, &amp;ts, x)
+<a class="ln" id="L235" href="#L235">235</a>  <span class="kw">let</span> argument := <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>)
+<a class="ln" id="L236" href="#L236">236</a>  <span class="kw">if</span> tag == <span class="str">&quot;InitInt&quot;</span> { <span class="ty">InitInt</span>(<a href="#L25"><span class="fn">checked</span></a>(<span class="fn">as_i64</span>(&amp;h, argument))) } <span class="kw">else</span> <span class="kw">if</span> tag == <span class="str">&quot;InitBool&quot;</span> { <span class="ty">InitBool</span>(<a href="#L39"><span class="fn">flag_of</span></a>(&amp;h, argument)) } <span class="kw">else</span> <span class="kw">if</span> tag == <span class="str">&quot;InitFloat&quot;</span> {
+<a class="ln" id="L237" href="#L237">237</a>    <span class="ty">InitFloat</span>(<a href="#L25"><span class="fn">checked</span></a>(<span class="fn">as_float</span>(&amp;h, argument)))
+<a class="ln" id="L238" href="#L238">238</a>  } <span class="kw">else</span> <span class="kw">if</span> tag == <span class="str">&quot;InitText&quot;</span> { <span class="ty">InitText</span>(<a href="#L38"><span class="fn">text_of</span></a>(&amp;h, argument)) } <span class="kw">else</span> <span class="kw">if</span> tag == <span class="str">&quot;InitUnstored&quot;</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<a href="#L38"><span class="fn">text_of</span></a>(&amp;h, argument)) } <span class="kw">else</span> {
+<a class="ln" id="L239" href="#L239">239</a>    <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;an initializer field value that is never stored: &quot;</span>, tag))
+<a class="ln" id="L240" href="#L240">240</a>  }
+<a class="ln" id="L241" href="#L241">241</a>}
+<a class="ln" id="L242" href="#L242">242</a>
+<a class="ln" id="L243" href="#L243">243</a><span class="kw">fn</span> <span class="fn">init_fields</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">InitField</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L244" href="#L244">244</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L245" href="#L245">245</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L246" href="#L246">246</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(
+<a class="ln" id="L247" href="#L247">247</a>      <span class="ty">InitField</span> { name: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;name&quot;</span>)), value: <a href="#L233"><span class="fn">declared_scalar</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;value&quot;</span>)) },
+<a class="ln" id="L248" href="#L248">248</a>      <a href="#L243"><span class="fn">init_fields</span></a>(&amp;h, &amp;ts, rest)
+<a class="ln" id="L249" href="#L249">249</a>    )
+<a class="ln" id="L250" href="#L250">250</a>  }
+<a class="ln" id="L251" href="#L251">251</a>}
+<a class="ln" id="L252" href="#L252">252</a>
+<a class="ln" id="L253" href="#L253">253</a><span class="kw">fn</span> <span class="fn">field_updates</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">FieldUpdate</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L254" href="#L254">254</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L255" href="#L255">255</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L256" href="#L256">256</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(
+<a class="ln" id="L257" href="#L257">257</a>      <span class="ty">FieldUpdate</span> { name: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;name&quot;</span>)), update: <a href="#L220"><span class="fn">policy</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;update&quot;</span>)) },
+<a class="ln" id="L258" href="#L258">258</a>      <a href="#L253"><span class="fn">field_updates</span></a>(&amp;h, &amp;ts, rest)
+<a class="ln" id="L259" href="#L259">259</a>    )
+<a class="ln" id="L260" href="#L260">260</a>  }
+<a class="ln" id="L261" href="#L261">261</a>}
+<a class="ln" id="L262" href="#L262">262</a>
+<a class="ln" id="L263" href="#L263">263</a><span class="kw">fn</span> <span class="fn">components</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">ComponentInit</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L264" href="#L264">264</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L265" href="#L265">265</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L266" href="#L266">266</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L267" href="#L267">267</a>      <span class="kw">let</span> data := <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;value&quot;</span>)
+<a class="ln" id="L268" href="#L268">268</a>      <span class="kw">let</span> component := <span class="ty">ComponentInit</span> {
+<a class="ln" id="L269" href="#L269">269</a>        id: <a href="#L206"><span class="fn">qualified</span></a>(package, <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;id&quot;</span>))),
+<a class="ln" id="L270" href="#L270">270</a>        type_name: <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;type_name&quot;</span>)),
+<a class="ln" id="L271" href="#L271">271</a>        value: <span class="ty">InitValue</span> {
+<a class="ln" id="L272" href="#L272">272</a>          variant: <a href="#L225"><span class="fn">optional_text</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, data, <span class="str">&quot;variant&quot;</span>)),
+<a class="ln" id="L273" href="#L273">273</a>          fields: <a href="#L243"><span class="fn">init_fields</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, data, <span class="str">&quot;fields&quot;</span>))),
+<a class="ln" id="L274" href="#L274">274</a>        },
+<a class="ln" id="L275" href="#L275">275</a>        update: <a href="#L220"><span class="fn">policy</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;update&quot;</span>)),
+<a class="ln" id="L276" href="#L276">276</a>        field_updates: <a href="#L253"><span class="fn">field_updates</span></a>(&amp;h, &amp;ts, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;field_updates&quot;</span>))),
+<a class="ln" id="L277" href="#L277">277</a>      }
+<a class="ln" id="L278" href="#L278">278</a>      <span class="ty">Cons</span>(component, <a href="#L263"><span class="fn">components</span></a>(&amp;h, &amp;ts, package, rest))
+<a class="ln" id="L279" href="#L279">279</a>    }
+<a class="ln" id="L280" href="#L280">280</a>  }
+<a class="ln" id="L281" href="#L281">281</a>}
+<a class="ln" id="L282" href="#L282">282</a>
+<a class="ln" id="L283" href="#L283">283</a><span class="kw">fn</span> <span class="fn">template_ref</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">TemplateRef</span> ! {install_error, div, overflow} {
+<a class="ln" id="L284" href="#L284">284</a>  <span class="ty">TemplateRef</span> { id: <a href="#L206"><span class="fn">qualified</span></a>(package, <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;id&quot;</span>))) }
+<a class="ln" id="L285" href="#L285">285</a>}
+<a class="ln" id="L286" href="#L286">286</a><span class="kw">fn</span> <span class="fn">inherits</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<span class="ty">TemplateRef</span>) ! {install_error, div, overflow} {
+<a class="ln" id="L287" href="#L287">287</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="ty">Cons</span>(<a href="#L283"><span class="fn">template_ref</span></a>(&amp;h, &amp;ts, package, x), <a href="#L286"><span class="fn">inherits</span></a>(&amp;h, &amp;ts, package, rest)) }
+<a class="ln" id="L288" href="#L288">288</a>}
+<a class="ln" id="L289" href="#L289">289</a><span class="kw">fn</span> <span class="fn">template</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">TemplateSpec</span> ! {install_error, div, overflow} {
+<a class="ln" id="L290" href="#L290">290</a>  <span class="ty">TemplateSpec</span> {
+<a class="ln" id="L291" href="#L291">291</a>    inherits: <a href="#L286"><span class="fn">inherits</span></a>(&amp;h, &amp;ts, package, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;inherits&quot;</span>))),
+<a class="ln" id="L292" href="#L292">292</a>    components: <a href="#L263"><span class="fn">components</span></a>(&amp;h, &amp;ts, package, <a href="#L40"><span class="fn">items_of</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;components&quot;</span>))),
+<a class="ln" id="L293" href="#L293">293</a>  }
+<a class="ln" id="L294" href="#L294">294</a>}
+<a class="ln" id="L295" href="#L295">295</a>
+<a class="ln" id="L296" href="#L296">296</a><span class="kw">fn</span> <span class="fn">declarations</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">List</span>(<a href="../src/entities.taut.html#L13"><span class="ty">LocatedDeclaration</span></a>) ! {install_error, div, overflow} {
+<a class="ln" id="L297" href="#L297">297</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L298" href="#L298">298</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L299" href="#L299">299</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L300" href="#L300">300</a>      <span class="kw">let</span> name := <a href="#L35"><span class="fn">variant_of</span></a>(&amp;h, &amp;ts, x)
+<a class="ln" id="L301" href="#L301">301</a>      <span class="kw">let</span> head := <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">0</span>)
+<a class="ln" id="L302" href="#L302">302</a>      <span class="kw">let</span> body := <a href="#L32"><span class="fn">positional</span></a>(&amp;h, &amp;ts, x, <span class="num">1</span>)
+<a class="ln" id="L303" href="#L303">303</a>      <span class="kw">let</span> declaration := <span class="kw">if</span> name == <span class="str">&quot;DeclaredTemplate&quot;</span> {
+<a class="ln" id="L304" href="#L304">304</a>        <span class="ty">DeclaredTemplate</span>(<a href="#L283"><span class="fn">template_ref</span></a>(&amp;h, &amp;ts, package, head), <a href="#L289"><span class="fn">template</span></a>(&amp;h, &amp;ts, package, body))
+<a class="ln" id="L305" href="#L305">305</a>      } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;DeclaredEntity&quot;</span> {
+<a class="ln" id="L306" href="#L306">306</a>        <span class="ty">DeclaredEntity</span>(
+<a class="ln" id="L307" href="#L307">307</a>          <a href="#L206"><span class="fn">qualified</span></a>(package, <a href="#L38"><span class="fn">text_of</span></a>(&amp;h, head)),
+<a class="ln" id="L308" href="#L308">308</a>          <span class="ty">EntitySpec</span> { definition: <a href="#L289"><span class="fn">template</span></a>(&amp;h, &amp;ts, package, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, body, <span class="str">&quot;definition&quot;</span>)), update: <a href="#L220"><span class="fn">policy</span></a>(&amp;h, &amp;ts, <a href="#L29"><span class="fn">named</span></a>(&amp;h, &amp;ts, body, <span class="str">&quot;update&quot;</span>)) }
+<a class="ln" id="L309" href="#L309">309</a>        )
+<a class="ln" id="L310" href="#L310">310</a>      } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="str">&quot;expected an entity or template registration&quot;</span>) }
+<a class="ln" id="L311" href="#L311">311</a>      <span class="ty">Cons</span>(<span class="ty">LocatedDeclaration</span> { package: package, declaration: declaration }, <a href="#L296"><span class="fn">declarations</span></a>(&amp;h, &amp;ts, package, rest))
+<a class="ln" id="L312" href="#L312">312</a>    }
+<a class="ln" id="L313" href="#L313">313</a>  }
+<a class="ln" id="L314" href="#L314">314</a>}
+<a class="ln" id="L315" href="#L315">315</a>
+<a class="ln" id="L316" href="#L316">316</a><span class="com">// The declarations of an entities entry; a failure names the entry.</span>
+<a class="ln" id="L317" href="#L317">317</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">decode_declarations</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="../src/entities.taut.html#L13"><span class="ty">LocatedDeclaration</span></a>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L318" href="#L318">318</a>  <span class="kw">handle</span> { <span class="ty">Ok</span>(<a href="#L296"><span class="fn">declarations</span></a>(&amp;h, &amp;ts, package, xs)) } <span class="kw">with</span> {
+<a class="ln" id="L319" href="#L319">319</a>    <span class="fn">install_error</span>(reason) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [package, <span class="str">&quot;::entities::declarations: &quot;</span>, reason]))
+<a class="ln" id="L320" href="#L320">320</a>  }
+<a class="ln" id="L321" href="#L321">321</a>}
+</code></pre>
+</html>

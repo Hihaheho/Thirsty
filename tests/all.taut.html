@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>tests/all.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / tests/all.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The root suite: one file, so that `tauto test tests` elaborates the engine</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// once (per run of a file, twice: to list the tests and to run them) instead</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// of once per file of tests, and the Rust backend builds one crate. Each file</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// of `cases/` keeps its tests and gives them as `&lt;file&gt;_tests()`; a test is</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// named `all.taut::&lt;file&gt;.taut::&lt;name&gt;`. Run from thirsty/ (see</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// docs/users-guide/running.md 「テスト」).</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;../cases/cache.taut&quot;</span> { cache_tests }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;../cases/before.taut&quot;</span> { before_tests }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;../cases/cellsfire.taut&quot;</span> { cellsfire_tests }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../cases/dice.taut&quot;</span> { dice_tests }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../cases/events.taut&quot;</span> { events_tests }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;../cases/frames.taut&quot;</span> { frames_tests }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;../cases/get.taut&quot;</span> { get_tests }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;../cases/rowforms.taut&quot;</span> { rowforms_tests }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;../cases/install.taut&quot;</span> { install_tests }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;../cases/lookup.taut&quot;</span> { lookup_tests }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;../cases/macros.taut&quot;</span> { macros_tests }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;../cases/namespaces.taut&quot;</span> { namespaces_tests }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> <span class="str">&quot;../cases/paused.taut&quot;</span> { paused_tests }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> <span class="str">&quot;../cases/persist.taut&quot;</span> { persist_tests }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">import</span> <span class="str">&quot;../cases/placing.taut&quot;</span> { placing_tests }
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">import</span> <span class="str">&quot;../cases/play.taut&quot;</span> { play_tests }
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">import</span> <span class="str">&quot;../cases/potions.taut&quot;</span> { potions_tests }
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">import</span> <span class="str">&quot;../cases/project.taut&quot;</span> { project_tests }
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">import</span> <span class="str">&quot;../cases/registration.taut&quot;</span> { registration_tests }
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">import</span> <span class="str">&quot;../cases/reload.taut&quot;</span> { reload_tests }
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">import</span> <span class="str">&quot;../cases/reloading.taut&quot;</span> { reloading_tests }
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">import</span> <span class="str">&quot;../cases/reset.taut&quot;</span> { reset_tests }
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">import</span> <span class="str">&quot;../cases/roundtrip.taut&quot;</span> { roundtrip_tests }
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">import</span> <span class="str">&quot;../cases/rowspec.taut&quot;</span> { rowspec_tests }
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">import</span> <span class="str">&quot;../cases/runs.taut&quot;</span> { runs_tests }
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">import</span> <span class="str">&quot;../cases/sharing.taut&quot;</span> { sharing_tests }
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">import</span> <span class="str">&quot;../cases/spawning.taut&quot;</span> { spawning_tests }
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">import</span> <span class="str">&quot;../cases/storable.taut&quot;</span> { storable_tests }
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">import</span> <span class="str">&quot;../cases/sync.taut&quot;</span> { sync_tests }
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">import</span> <span class="str">&quot;../cases/ticks.taut&quot;</span> { ticks_tests }
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">import</span> <span class="str">&quot;../cases/trace.taut&quot;</span> { trace_tests }
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">import</span> <span class="str">&quot;../cases/values.taut&quot;</span> { values_tests }
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">import</span> <span class="str">&quot;../cases/worlds.taut&quot;</span> { worlds_tests }
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><a href="../cases/cache.taut.html#L230"><span class="fn">cache_tests</span></a>()
+<a class="ln" id="L42" href="#L42">42</a><a href="../cases/before.taut.html#L92"><span class="fn">before_tests</span></a>()
+<a class="ln" id="L43" href="#L43">43</a><a href="../cases/cellsfire.taut.html#L174"><span class="fn">cellsfire_tests</span></a>()
+<a class="ln" id="L44" href="#L44">44</a><a href="../cases/dice.taut.html#L80"><span class="fn">dice_tests</span></a>()
+<a class="ln" id="L45" href="#L45">45</a><a href="../cases/events.taut.html#L95"><span class="fn">events_tests</span></a>()
+<a class="ln" id="L46" href="#L46">46</a><a href="../cases/frames.taut.html#L238"><span class="fn">frames_tests</span></a>()
+<a class="ln" id="L47" href="#L47">47</a><a href="../cases/get.taut.html#L96"><span class="fn">get_tests</span></a>()
+<a class="ln" id="L48" href="#L48">48</a><a href="../cases/rowforms.taut.html#L180"><span class="fn">rowforms_tests</span></a>()
+<a class="ln" id="L49" href="#L49">49</a><a href="../cases/install.taut.html#L198"><span class="fn">install_tests</span></a>()
+<a class="ln" id="L50" href="#L50">50</a><a href="../cases/lookup.taut.html#L81"><span class="fn">lookup_tests</span></a>()
+<a class="ln" id="L51" href="#L51">51</a><a href="../cases/macros.taut.html#L56"><span class="fn">macros_tests</span></a>()
+<a class="ln" id="L52" href="#L52">52</a><a href="../cases/namespaces.taut.html#L167"><span class="fn">namespaces_tests</span></a>()
+<a class="ln" id="L53" href="#L53">53</a><a href="../cases/paused.taut.html#L171"><span class="fn">paused_tests</span></a>()
+<a class="ln" id="L54" href="#L54">54</a><a href="../cases/persist.taut.html#L181"><span class="fn">persist_tests</span></a>()
+<a class="ln" id="L55" href="#L55">55</a><a href="../cases/placing.taut.html#L117"><span class="fn">placing_tests</span></a>()
+<a class="ln" id="L56" href="#L56">56</a><a href="../cases/play.taut.html#L232"><span class="fn">play_tests</span></a>()
+<a class="ln" id="L57" href="#L57">57</a><a href="../cases/potions.taut.html#L132"><span class="fn">potions_tests</span></a>()
+<a class="ln" id="L58" href="#L58">58</a><a href="../cases/project.taut.html#L84"><span class="fn">project_tests</span></a>()
+<a class="ln" id="L59" href="#L59">59</a><a href="../cases/registration.taut.html#L79"><span class="fn">registration_tests</span></a>()
+<a class="ln" id="L60" href="#L60">60</a><a href="../cases/reload.taut.html#L154"><span class="fn">reload_tests</span></a>()
+<a class="ln" id="L61" href="#L61">61</a><a href="../cases/reloading.taut.html#L147"><span class="fn">reloading_tests</span></a>()
+<a class="ln" id="L62" href="#L62">62</a><a href="../cases/reset.taut.html#L123"><span class="fn">reset_tests</span></a>()
+<a class="ln" id="L63" href="#L63">63</a><a href="../cases/roundtrip.taut.html#L267"><span class="fn">roundtrip_tests</span></a>()
+<a class="ln" id="L64" href="#L64">64</a><a href="../cases/rowspec.taut.html#L289"><span class="fn">rowspec_tests</span></a>()
+<a class="ln" id="L65" href="#L65">65</a><a href="../cases/runs.taut.html#L198"><span class="fn">runs_tests</span></a>()
+<a class="ln" id="L66" href="#L66">66</a><a href="../cases/sharing.taut.html#L158"><span class="fn">sharing_tests</span></a>()
+<a class="ln" id="L67" href="#L67">67</a><a href="../cases/spawning.taut.html#L125"><span class="fn">spawning_tests</span></a>()
+<a class="ln" id="L68" href="#L68">68</a><a href="../cases/storable.taut.html#L52"><span class="fn">storable_tests</span></a>()
+<a class="ln" id="L69" href="#L69">69</a><a href="../cases/sync.taut.html#L102"><span class="fn">sync_tests</span></a>()
+<a class="ln" id="L70" href="#L70">70</a><a href="../cases/ticks.taut.html#L142"><span class="fn">ticks_tests</span></a>()
+<a class="ln" id="L71" href="#L71">71</a><a href="../cases/trace.taut.html#L134"><span class="fn">trace_tests</span></a>()
+<a class="ln" id="L72" href="#L72">72</a><a href="../cases/values.taut.html#L67"><span class="fn">values_tests</span></a>()
+<a class="ln" id="L73" href="#L73">73</a><a href="../cases/worlds.taut.html#L373"><span class="fn">worlds_tests</span></a>()
+<a class="ln" id="L74" href="#L74">74</a>
+<a class="ln" id="L75" href="#L75">75</a><span class="com">// `tauto test` runs a file only when its own text performs `test`.</span>
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;the cases of cases/ are performed above&quot;</span>, () =&gt; { <span class="fn">expect</span>(<span class="kw">true</span>, <span class="str">&quot;&quot;</span>) })
+</code></pre>
+</html>

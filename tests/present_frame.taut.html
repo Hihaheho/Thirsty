@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>tests/present_frame.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / tests/present_frame.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// `present_frame` end to end (worlds.md 「描画はコンテンツ」): cells with its</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// view MODs (`render.mods`: the game's render MOD and cells' look). After</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// a tick of main the host takes one frame, from the render world, with one</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// square per cell of the first random board (cells/board); taking again gives</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// nothing. Run from</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// thirsty/ with permission to invoke the compiler.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> repr::host { generation_image }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> frames::frame { decode_frame }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;../src/render.taut&quot;</span> { frame_values, release_frames }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;../src/run.taut&quot;</span> { host_key }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;../src/observe.taut&quot;</span> { <span class="ty">ObservedComponent</span>, <span class="ty">ObservedEntity</span>, <span class="ty">ObservedNamespace</span>, <span class="ty">ObservedState</span>, observe_world }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { parse_project, render_settings, with_packages }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> <span class="str">&quot;../cases/harness.taut&quot;</span> { started, stepped }
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed} {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L26" href="#L26">26</a>}
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
+<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L30" href="#L30">30</a>} {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">handle</span> {
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">let</span> source := <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;cells/Thirsty.eure&quot;</span>)
+<a class="ln" id="L33" href="#L33">33</a>    <span class="kw">let</span> plain := <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(source))
+<a class="ln" id="L34" href="#L34">34</a>    <span class="kw">let</span> project := <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(plain, <span class="fn">List::append</span>(plain.packages, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L87"><span class="fn">render_settings</span></a>(source)).mods))
+<a class="ln" id="L35" href="#L35">35</a>    <a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L632"><span class="fn">compile_content</span></a>(<span class="str">&quot;cells&quot;</span>, project.packages))))
+<a class="ln" id="L36" href="#L36">36</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L37" href="#L37">37</a>}
+<a class="ln" id="L38" href="#L38">38</a>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// What the host takes after a tick: per world that presented, its ID and the</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="com">// number of rectangles of its frame as the pipeline `rects` decodes it. The</span>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// engine keeps nothing of it afterwards.</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">fn</span> <span class="fn">taken</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Nat</span>) ! {scenario_failed, div, overflow} {
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">let</span> kept := e.frames
+<a class="ln" id="L44" href="#L44">44</a>  e.frames := <span class="ty">Nil</span>
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">match</span> <span class="fn">generation_image</span>(&amp;e.host, e.generation.id) {
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;the generation in use has no image&quot;</span>)
+<a class="ln" id="L47" href="#L47">47</a>    <span class="ty">Some</span>(img) =&gt; {
+<a class="ln" id="L48" href="#L48">48</a>      <span class="kw">var</span> seen: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Nat</span>) := <span class="ty">Nil</span>
+<a class="ln" id="L49" href="#L49">49</a>      <span class="kw">var</span> rest := <a href="../src/render.taut.html#L52"><span class="fn">frame_values</span></a>(&amp;kept)
+<a class="ln" id="L50" href="#L50">50</a>      <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L51" href="#L51">51</a>      <span class="kw">while</span> more {
+<a class="ln" id="L52" href="#L52">52</a>        <span class="kw">match</span> rest {
+<a class="ln" id="L53" href="#L53">53</a>          <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L54" href="#L54">54</a>          <span class="ty">Cons</span>(f, tail) =&gt; {
+<a class="ln" id="L55" href="#L55">55</a>            <span class="kw">let</span> rects := <span class="kw">match</span> <span class="fn">decode_frame</span>(&amp;e.heap, &amp;img.types, f.snd) { <span class="ty">Ok</span>(frame) =&gt; <span class="fn">List::length</span>(frame.rects), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(m) }
+<a class="ln" id="L56" href="#L56">56</a>            seen := <span class="ty">Cons</span>(#(f.fst, rects), seen)
+<a class="ln" id="L57" href="#L57">57</a>            rest := tail
+<a class="ln" id="L58" href="#L58">58</a>          }
+<a class="ln" id="L59" href="#L59">59</a>        }
+<a class="ln" id="L60" href="#L60">60</a>      }
+<a class="ln" id="L61" href="#L61">61</a>      <span class="kw">if</span> <span class="fn">not</span>(<a href="../src/render.taut.html#L86"><span class="fn">release_frames</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;<span class="kw">mut</span> e.pool, &amp;img.types, kept)) { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;a presented frame could not be freed&quot;</span>) }
+<a class="ln" id="L62" href="#L62">62</a>      <span class="fn">List::reverse</span>(seen)
+<a class="ln" id="L63" href="#L63">63</a>    }
+<a class="ln" id="L64" href="#L64">64</a>  }
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// One tick, and the host takes what was presented.</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">fn</span> <span class="fn">tick</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="kw">var</span> x := <a href="#L24"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e))
+<a class="ln" id="L70" href="#L70">70</a>  <span class="kw">let</span> gone := <a href="#L42"><span class="fn">taken</span></a>(&amp;<span class="kw">mut</span> x)
+<a class="ln" id="L71" href="#L71">71</a>  x
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;the render world hands one frame per main tick to the host&quot;</span>, () =&gt; {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">let</span> outcome := <span class="kw">handle</span> {
+<a class="ln" id="L76" href="#L76">76</a>    <span class="kw">var</span> e := <a href="#L24"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L28"><span class="fn">boot</span></a>()))
+<a class="ln" id="L77" href="#L77">77</a>    <span class="kw">let</span> first := <a href="#L42"><span class="fn">taken</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L78" href="#L78">78</a>    <span class="kw">let</span> again := <a href="#L42"><span class="fn">taken</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L79" href="#L79">79</a>    <span class="kw">match</span> first {
+<a class="ln" id="L80" href="#L80">80</a>      <span class="ty">Cons</span>(#(world, rects), <span class="ty">Nil</span>) =&gt; {
+<a class="ln" id="L81" href="#L81">81</a>        <span class="fn">expect</span>(world == <span class="str">&quot;render::view&quot;</span>, <span class="str">&quot;from the render world&quot;</span>)
+<a class="ln" id="L82" href="#L82">82</a>        <span class="fn">expect</span>(<span class="fn">Nat::eq</span>(rects, <span class="num">296</span>), <span class="str">&quot;one square per cell of the first board (cells/board)&quot;</span>)
+<a class="ln" id="L83" href="#L83">83</a>        <span class="fn">expect</span>(<span class="kw">match</span> again { <span class="ty">Nil</span> =&gt; <span class="kw">true</span>, _ =&gt; <span class="kw">false</span> }, <span class="str">&quot;taken once&quot;</span>)
+<a class="ln" id="L84" href="#L84">84</a>      }
+<a class="ln" id="L85" href="#L85">85</a>      _ =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;exactly one frame&quot;</span>)
+<a class="ln" id="L86" href="#L86">86</a>    }
+<a class="ln" id="L87" href="#L87">87</a>    <span class="str">&quot;&quot;</span>
+<a class="ln" id="L88" href="#L88">88</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; reason }
+<a class="ln" id="L89" href="#L89">89</a>  <span class="fn">expect</span>(outcome == <span class="str">&quot;&quot;</span>, outcome)
+<a class="ln" id="L90" href="#L90">90</a>})
+<a class="ln" id="L91" href="#L91">91</a>
+<a class="ln" id="L92" href="#L92">92</a><span class="com">// The R key, the way the host feeds it (src/run.taut `host_key`): a `Key` in</span>
+<a class="ln" id="L93" href="#L93">93</a><span class="com">// the render world's inbox. The render world reads it after main's tick and</span>
+<a class="ln" id="L94" href="#L94">94</a><span class="com">// sends main a NewBoard; main lays the second board on its next tick</span>
+<a class="ln" id="L95" href="#L95">95</a><span class="com">// (board/systems, State BoardClock.boards).</span>
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">fn</span> <span class="fn">boards</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">n</span>: &amp;<span class="ty">ObservedNamespace</span>) =&gt; n.name == <span class="str">&quot;world::cells&quot;</span>, &amp;<a href="../src/observe.taut.html#L87"><span class="fn">observe_world</span></a>(e)) {
+<a class="ln" id="L98" href="#L98">98</a>    <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;no world::cells&quot;</span>)
+<a class="ln" id="L99" href="#L99">99</a>    <span class="ty">Cons</span>(ns, _) =&gt; <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">p</span>: &amp;<span class="ty">ObservedState</span>) =&gt; p.owner == <span class="str">&quot;board.systems::new_board&quot;</span> &amp;&amp; p.ty == <span class="str">&quot;BoardClock&quot;</span>, &amp;ns.states) {
+<a class="ln" id="L100" href="#L100">100</a>      <span class="ty">Cons</span>(p, _) =&gt; <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">f</span>: &amp;<span class="ty">InitField</span>) =&gt; f.name == <span class="str">&quot;boards&quot;</span>, &amp;p.value.fields) {
+<a class="ln" id="L101" href="#L101">101</a>        <span class="ty">Cons</span>(f, _) =&gt; <span class="kw">match</span> f.value { <span class="ty">InitInt</span>(n) =&gt; n, _ =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;boards is no integer&quot;</span>) }
+<a class="ln" id="L102" href="#L102">102</a>        <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;no boards field&quot;</span>)
+<a class="ln" id="L103" href="#L103">103</a>      }
+<a class="ln" id="L104" href="#L104">104</a>      <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;no BoardClock&quot;</span>)
+<a class="ln" id="L105" href="#L105">105</a>    }
+<a class="ln" id="L106" href="#L106">106</a>  }
+<a class="ln" id="L107" href="#L107">107</a>}
+<a class="ln" id="L108" href="#L108">108</a>
+<a class="ln" id="L109" href="#L109">109</a><span class="kw">fn</span> <span class="fn">key</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">code</span>: <span class="ty">Text</span>, <span class="var">pressed</span>: <span class="ty">Bool</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L110" href="#L110">110</a>  <span class="kw">var</span> x := e
+<a class="ln" id="L111" href="#L111">111</a>  <span class="kw">handle</span> { <a href="../src/run.taut.html#L239"><span class="fn">host_key</span></a>(&amp;<span class="kw">mut</span> x, code, pressed) } <span class="kw">with</span> { <span class="fn">divzero</span>() =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;division by zero&quot;</span>) }
+<a class="ln" id="L112" href="#L112">112</a>  x
+<a class="ln" id="L113" href="#L113">113</a>}
+<a class="ln" id="L114" href="#L114">114</a>
+<a class="ln" id="L115" href="#L115">115</a><span class="com">// Three ticks: the key arrives at the render world's next boundary, `look`</span>
+<a class="ln" id="L116" href="#L116">116</a><span class="com">// (fired by main's Fire in the tick after) reads it and sends NewBoard, and</span>
+<a class="ln" id="L117" href="#L117">117</a><span class="com">// main takes it at its following boundary.</span>
+<a class="ln" id="L118" href="#L118">118</a><span class="kw">fn</span> <span class="fn">three</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {scenario_failed, div, overflow} { <a href="#L68"><span class="fn">tick</span></a>(<a href="#L68"><span class="fn">tick</span></a>(<a href="#L68"><span class="fn">tick</span></a>(e))) }
+<a class="ln" id="L119" href="#L119">119</a>
+<a class="ln" id="L120" href="#L120">120</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;pressing R lays a new board within three ticks; releasing or other keys do not&quot;</span>, () =&gt; {
+<a class="ln" id="L121" href="#L121">121</a>  <span class="kw">let</span> outcome := <span class="kw">handle</span> {
+<a class="ln" id="L122" href="#L122">122</a>    <span class="kw">let</span> one := <a href="#L68"><span class="fn">tick</span></a>(<a href="#L28"><span class="fn">boot</span></a>())
+<a class="ln" id="L123" href="#L123">123</a>    <span class="fn">expect</span>(<a href="#L96"><span class="fn">boards</span></a>(&amp;one) == <span class="num">1</span>, <span class="str">&quot;the first board&quot;</span>)
+<a class="ln" id="L124" href="#L124">124</a>    <span class="com">// A release and another key change nothing.</span>
+<a class="ln" id="L125" href="#L125">125</a>    <span class="kw">let</span> quiet := <a href="#L118"><span class="fn">three</span></a>(<a href="#L109"><span class="fn">key</span></a>(<a href="#L109"><span class="fn">key</span></a>(one, <span class="str">&quot;Code(KeyR)&quot;</span>, <span class="kw">false</span>), <span class="str">&quot;Code(KeyX)&quot;</span>, <span class="kw">true</span>))
+<a class="ln" id="L126" href="#L126">126</a>    <span class="fn">expect</span>(<a href="#L96"><span class="fn">boards</span></a>(&amp;quiet) == <span class="num">1</span>, <span class="str">&quot;no board from a release or another key&quot;</span>)
+<a class="ln" id="L127" href="#L127">127</a>    <span class="kw">let</span> after := <a href="#L118"><span class="fn">three</span></a>(<a href="#L109"><span class="fn">key</span></a>(quiet, <span class="str">&quot;Code(KeyR)&quot;</span>, <span class="kw">true</span>))
+<a class="ln" id="L128" href="#L128">128</a>    <span class="fn">expect</span>(<a href="#L96"><span class="fn">boards</span></a>(&amp;after) == <span class="num">2</span>, <span class="str">&quot;R laid the second board&quot;</span>)
+<a class="ln" id="L129" href="#L129">129</a>    <span class="str">&quot;&quot;</span>
+<a class="ln" id="L130" href="#L130">130</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; reason }
+<a class="ln" id="L131" href="#L131">131</a>  <span class="fn">expect</span>(outcome == <span class="str">&quot;&quot;</span>, outcome)
+<a class="ln" id="L132" href="#L132">132</a>})
+<a class="ln" id="L133" href="#L133">133</a>
+<a class="ln" id="L134" href="#L134">134</a><span class="com">// The F key takes the same way as R: the view sends main an Ignite, and the</span>
+<a class="ln" id="L135" href="#L135">135</a><span class="com">// fire MOD (cells/fire/systems `burn`) lights a random wood cell. The sparks</span>
+<a class="ln" id="L136" href="#L136">136</a><span class="com">// of a new board come only 20 ticks after it, so before that nothing burns</span>
+<a class="ln" id="L137" href="#L137">137</a><span class="com">// unless F was pressed.</span>
+<a class="ln" id="L138" href="#L138">138</a><span class="kw">fn</span> <span class="fn">burning_in</span>(<span class="var">cs</span>: <span class="ty">List</span>(<a href="../src/observe.taut.html#L21"><span class="ty">ObservedComponent</span></a>)): i64 {
+<a class="ln" id="L139" href="#L139">139</a>  <span class="kw">match</span> cs { <span class="ty">Nil</span> =&gt; <span class="num">0</span>, <span class="ty">Cons</span>(c, rest) =&gt; <span class="kw">if</span> c.name == <span class="str">&quot;fire::burning&quot;</span> { <span class="num">1</span> } <span class="kw">else</span> { <a href="#L138"><span class="fn">burning_in</span></a>(rest) } }
+<a class="ln" id="L140" href="#L140">140</a>}
+<a class="ln" id="L141" href="#L141">141</a><span class="kw">fn</span> <span class="fn">burning_of</span>(<span class="var">es</span>: <span class="ty">List</span>(<a href="../src/observe.taut.html#L23"><span class="ty">ObservedEntity</span></a>)): i64 ! {overflow} {
+<a class="ln" id="L142" href="#L142">142</a>  <span class="kw">match</span> es { <span class="ty">Nil</span> =&gt; <span class="num">0</span>, <span class="ty">Cons</span>(e, rest) =&gt; <a href="#L138"><span class="fn">burning_in</span></a>(e.components) + <a href="#L141"><span class="fn">burning_of</span></a>(rest) }
+<a class="ln" id="L143" href="#L143">143</a>}
+<a class="ln" id="L144" href="#L144">144</a><span class="kw">fn</span> <span class="fn">burning</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L145" href="#L145">145</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">n</span>: &amp;<span class="ty">ObservedNamespace</span>) =&gt; n.name == <span class="str">&quot;world::cells&quot;</span>, &amp;<a href="../src/observe.taut.html#L87"><span class="fn">observe_world</span></a>(e)) {
+<a class="ln" id="L146" href="#L146">146</a>    <span class="ty">Cons</span>(ns, _) =&gt; <a href="#L141"><span class="fn">burning_of</span></a>(ns.entities)
+<a class="ln" id="L147" href="#L147">147</a>    <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;no world::cells&quot;</span>)
+<a class="ln" id="L148" href="#L148">148</a>  }
+<a class="ln" id="L149" href="#L149">149</a>}
+<a class="ln" id="L150" href="#L150">150</a>
+<a class="ln" id="L151" href="#L151">151</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;pressing F lights a wood cell within three ticks; other keys do not&quot;</span>, () =&gt; {
+<a class="ln" id="L152" href="#L152">152</a>  <span class="kw">let</span> outcome := <span class="kw">handle</span> {
+<a class="ln" id="L153" href="#L153">153</a>    <span class="kw">let</span> one := <a href="#L68"><span class="fn">tick</span></a>(<a href="#L28"><span class="fn">boot</span></a>())
+<a class="ln" id="L154" href="#L154">154</a>    <span class="kw">let</span> quiet := <a href="#L118"><span class="fn">three</span></a>(<a href="#L109"><span class="fn">key</span></a>(one, <span class="str">&quot;Code(KeyF)&quot;</span>, <span class="kw">false</span>))
+<a class="ln" id="L155" href="#L155">155</a>    <span class="fn">expect</span>(<a href="#L144"><span class="fn">burning</span></a>(&amp;quiet) == <span class="num">0</span>, <span class="str">&quot;nothing burns before the sparks without F&quot;</span>)
+<a class="ln" id="L156" href="#L156">156</a>    <span class="kw">let</span> lit := <a href="#L118"><span class="fn">three</span></a>(<a href="#L109"><span class="fn">key</span></a>(quiet, <span class="str">&quot;Code(KeyF)&quot;</span>, <span class="kw">true</span>))
+<a class="ln" id="L157" href="#L157">157</a>    <span class="fn">expect</span>(<a href="#L144"><span class="fn">burning</span></a>(&amp;lit) &gt;= <span class="num">1</span>, <span class="str">&quot;F lit a cell&quot;</span>)
+<a class="ln" id="L158" href="#L158">158</a>    <span class="str">&quot;&quot;</span>
+<a class="ln" id="L159" href="#L159">159</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; reason }
+<a class="ln" id="L160" href="#L160">160</a>  <span class="fn">expect</span>(outcome == <span class="str">&quot;&quot;</span>, outcome)
+<a class="ln" id="L161" href="#L161">161</a>})
+</code></pre>
+</html>

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/chunk.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/chunk.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;value.taut&quot;</span> { <span class="ty">Value</span>, <span class="ty">Layout</span>, word_at }
+<a class="ln" id="L3" href="#L3">3</a>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// One column of one page: 64 rows. Committed chunks never change; a commit</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// opens a copy (`Open`), writes it and freezes it into a new chunk.</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">//</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// Row `slot` of a column of layout `l` lies at `slot * stride(l)`:</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// [ version | the row words | the address of its blob (boxed layouts) ].</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// A blob address has the top bit set and names (segment, position) inside</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// this chunk's own segments, never anything outside the chunk; 0 means the</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// value has no blob. A segment holds blobs as [ length | words ].</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Segment</span> { words: &amp;rc <span class="ty">Vec</span>(u64) }
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// `segments` is oldest first (parallel.md §1); a blob address counts</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// segments from the oldest (0), so a commit appends its new segment and</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// every older address stays valid. At most `segment_cap()` of them.</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Chunk</span> { stamp: u64, present: u64, words: &amp;rc <span class="ty">Vec</span>(u64), segments: &amp;rc <span class="ty">Vec</span>(<a href="#L12"><span class="ty">Segment</span></a>) }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Row</span> { version: u64, value: <a href="../../../totes/store2/src/value.taut.html#L10"><span class="ty">Value</span></a> }
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// An open chunk gathers the boxes written since it was opened in `fresh`;</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// the segments of the chunk it copies (`base_chunk` below, `nseg` of them)</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// stay there and are passed again to read and freeze it. Its words are</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// the chunk's own (`base`, shared) until the first row is written</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// (`copied`): a commit that only takes rows away (a despawn, a move out)</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// changes the present bits and copies no word.</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Open</span> { present: u64, base: &amp;rc <span class="ty">Vec</span>(u64), copied: <span class="ty">Bool</span>, words: <span class="ty">Vec</span>(u64), nseg: u64, fresh: <span class="ty">Vec</span>(u64) }
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">fn</span> <span class="fn">open_word</span>(<span class="var">o</span>: &amp;<a href="#L24"><span class="ty">Open</span></a>, <span class="var">i</span>: u64): u64 { <span class="kw">if</span> o.copied { <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;o.words, i) } <span class="kw">else</span> { <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;o.base, i) } }
+<a class="ln" id="L26" href="#L26">26</a>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">tag</span>(): u64 { <span class="num">9223372036854775808</span> }
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// At most this many segments per chunk, and at least half of the segment</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// words live, after a commit (parallel.md §1).</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">segment_cap</span>(): u64 { <span class="num">16</span> }
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">stride</span>(<span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>): u64 ! {overflow} { <span class="num">1</span> + l.words + <span class="kw">if</span> l.boxed { <span class="num">1</span> } <span class="kw">else</span> { <span class="num">0</span> } }
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">bit</span>(<span class="var">slot</span>: u64): u64 ! {overflow} { <span class="fn">U64::shl</span>(<span class="num">1</span>, slot) }
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">has</span>(<span class="var">present</span>: u64, <span class="var">slot</span>: u64): <span class="ty">Bool</span> ! {overflow} { <span class="fn">U64::and</span>(present, <a href="#L32"><span class="fn">bit</span></a>(slot)) != <span class="num">0</span> }
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">fn</span> <span class="fn">address</span>(<span class="var">seg</span>: u64, <span class="var">pos</span>: u64): u64 ! {overflow} { <a href="#L27"><span class="fn">tag</span></a>() + <span class="fn">U64::shl</span>(seg, <span class="num">32</span>) + pos }
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">fn</span> <span class="fn">seg_of</span>(<span class="var">a</span>: u64): u64 ! {overflow} { <span class="fn">U64::shr</span>(a - <a href="#L27"><span class="fn">tag</span></a>(), <span class="num">32</span>) }
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">fn</span> <span class="fn">pos_of</span>(<span class="var">a</span>: u64): u64 ! {overflow} { <span class="fn">U64::and</span>(a, <span class="num">4294967295</span>) }
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">zeros</span>(<span class="var">n</span>: u64): <span class="ty">Vec</span>(u64) ! {div, overflow} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">var</span> v: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L41" href="#L41">41</a>  <span class="kw">while</span> i &lt; n { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> v, <span class="num">0</span>); i := i + <span class="num">1</span> }
+<a class="ln" id="L42" href="#L42">42</a>  v
+<a class="ln" id="L43" href="#L43">43</a>}
+<a class="ln" id="L44" href="#L44">44</a><span class="com">// Every word copy of the store goes through here (an element loop).</span>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_into</span>(<span class="var">dst</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u64), <span class="var">src</span>: &amp;<span class="ty">Vec</span>(u64), <span class="var">start</span>: u64, <span class="var">count</span>: u64): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">while</span> i &lt; count { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> dst, <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;src, start + i)); i := i + <span class="num">1</span> }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a><span class="kw">fn</span> <span class="fn">copy_all</span>(<span class="var">src</span>: &amp;<span class="ty">Vec</span>(u64)): <span class="ty">Vec</span>(u64) ! {div, overflow} {
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">var</span> v: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L51" href="#L51">51</a>  <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> v, &amp;src, <span class="num">0</span>, <span class="fn">Vec::len</span>(&amp;src))
+<a class="ln" id="L52" href="#L52">52</a>  v
+<a class="ln" id="L53" href="#L53">53</a>}
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">put</span>(<span class="var">v</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u64), <span class="var">i</span>: u64, <span class="var">x</span>: u64): <span class="ty">Unit</span> { <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> v, i) { <span class="ty">Some</span>(w) =&gt; { *w := x }, <span class="ty">None</span> =&gt; {} } }
+<a class="ln" id="L55" href="#L55">55</a>
+<a class="ln" id="L56" href="#L56">56</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">empty_chunk</span>(<span class="var">stamp</span>: u64, <span class="var">width</span>: u64): <a href="#L16"><span class="ty">Chunk</span></a> ! {div, overflow} {
+<a class="ln" id="L57" href="#L57">57</a>  <span class="ty">Chunk</span> { stamp: stamp, present: <span class="num">0</span>, words: &amp;rc <a href="#L38"><span class="fn">zeros</span></a>(<span class="num">64</span> * width), segments: &amp;rc <span class="fn">Vec::new</span>() }
+<a class="ln" id="L58" href="#L58">58</a>}
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fresh_open</span>(<span class="var">width</span>: u64): <a href="#L24"><span class="ty">Open</span></a> ! {div, overflow} {
+<a class="ln" id="L60" href="#L60">60</a>  <span class="ty">Open</span> { present: <span class="num">0</span>, base: &amp;rc <span class="fn">Vec::new</span>(), copied: <span class="kw">true</span>, words: <a href="#L38"><span class="fn">zeros</span></a>(<span class="num">64</span> * width), nseg: <span class="num">0</span>, fresh: <span class="fn">Vec::new</span>() }
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a><span class="com">// A chunk opened for writing: its words are copied (the one copy a commit</span>
+<a class="ln" id="L63" href="#L63">63</a><span class="com">// makes of it) at the first row written; its segments stay shared.</span>
+<a class="ln" id="L64" href="#L64">64</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">open_chunk</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>): <a href="#L24"><span class="ty">Open</span></a> ! {div, overflow} {
+<a class="ln" id="L65" href="#L65">65</a>  <span class="ty">Open</span> { present: c.present, base: c.words, copied: <span class="kw">false</span>, words: <span class="fn">Vec::new</span>(), nseg: <span class="fn">Vec::len</span>(&amp;c.segments), fresh: <span class="fn">Vec::new</span>() }
+<a class="ln" id="L66" href="#L66">66</a>}
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// The version word of row `slot` of an open chunk.</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">open_version</span>(<span class="var">o</span>: &amp;<a href="#L24"><span class="ty">Open</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64): <span class="ty">Option</span>(u64) ! {overflow} {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="kw">if</span> <a href="#L33"><span class="fn">has</span></a>(o.present, slot) { <span class="ty">Some</span>(<a href="#L25"><span class="fn">open_word</span></a>(&amp;o, slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l))) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L70" href="#L70">70</a>}
+<a class="ln" id="L71" href="#L71">71</a>
+<a class="ln" id="L72" href="#L72">72</a><span class="com">// Segment `k` (from the oldest) of the `n` segments.</span>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">seg_at</span>(<span class="var">segs</span>: &amp;<span class="ty">Vec</span>(<a href="#L12"><span class="ty">Segment</span></a>), <span class="var">n</span>: u64, <span class="var">k</span>: u64): <span class="ty">Option</span>(<a href="#L12"><span class="ty">Segment</span></a>) ! {overflow} { <span class="kw">if</span> k &gt;= n { <span class="ty">None</span> } <span class="kw">else</span> { <span class="fn">Vec::get</span>(&amp;segs, k) } }
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">fn</span> <span class="fn">blob_in</span>(<span class="var">segs</span>: &amp;<span class="ty">Vec</span>(<a href="#L12"><span class="ty">Segment</span></a>), <span class="var">a</span>: u64): <span class="ty">Vec</span>(u64) ! {div, overflow} {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">var</span> out: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L76" href="#L76">76</a>  <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;segs, <a href="#L35"><span class="fn">seg_of</span></a>(a)) {
+<a class="ln" id="L77" href="#L77">77</a>    <span class="ty">Some</span>(s) =&gt; { <span class="kw">let</span> p := <a href="#L36"><span class="fn">pos_of</span></a>(a); <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> out, &amp;s.words, p + <span class="num">1</span>, <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;s.words, p)) }
+<a class="ln" id="L78" href="#L78">78</a>    <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>  out
+<a class="ln" id="L81" href="#L81">81</a>}
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">row_from</span>(<span class="var">words</span>: &amp;<span class="ty">Vec</span>(u64), <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">base</span>: u64, <span class="var">blob</span>: <span class="ty">Vec</span>(u64)): <a href="#L17"><span class="ty">Row</span></a> ! {div, overflow} {
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">var</span> ws: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L84" href="#L84">84</a>  <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> ws, &amp;words, base + <span class="num">1</span>, l.words)
+<a class="ln" id="L85" href="#L85">85</a>  <span class="ty">Row</span> { version: <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;words, base), value: <span class="ty">Value</span> { words: &amp;rc ws, blob: &amp;rc blob } }
+<a class="ln" id="L86" href="#L86">86</a>}
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">chunk_row</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64): <span class="ty">Option</span>(<a href="#L17"><span class="ty">Row</span></a>) ! {div, overflow} {
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L33"><span class="fn">has</span></a>(c.present, slot)) { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L89" href="#L89">89</a>    <span class="kw">let</span> base := slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l)
+<a class="ln" id="L90" href="#L90">90</a>    <span class="kw">let</span> blob := <span class="kw">if</span> l.boxed { <span class="kw">let</span> a := <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, base + <span class="num">1</span> + l.words); <span class="kw">if</span> a == <span class="num">0</span> { <span class="fn">Vec::new</span>() } <span class="kw">else</span> { <a href="#L74"><span class="fn">blob_in</span></a>(&amp;c.segments, a) } } <span class="kw">else</span> { <span class="fn">Vec::new</span>() }
+<a class="ln" id="L91" href="#L91">91</a>    <span class="ty">Some</span>(<a href="#L82"><span class="fn">row_from</span></a>(&amp;c.words, &amp;l, base, blob))
+<a class="ln" id="L92" href="#L92">92</a>  }
+<a class="ln" id="L93" href="#L93">93</a>}
+<a class="ln" id="L94" href="#L94">94</a><span class="com">// As `chunk_row`, with `none` (one shared empty vector) as the blob of a row</span>
+<a class="ln" id="L95" href="#L95">95</a><span class="com">// that has none: a query reads many rows and need not allocate one each.</span>
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">chunk_row_sharing</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64, <span class="var">none</span>: &amp;rc <span class="ty">Vec</span>(u64)): <span class="ty">Option</span>(<a href="#L17"><span class="ty">Row</span></a>) ! {div, overflow} {
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L33"><span class="fn">has</span></a>(c.present, slot)) { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L98" href="#L98">98</a>    <span class="kw">let</span> base := slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l)
+<a class="ln" id="L99" href="#L99">99</a>    <span class="kw">let</span> a := <span class="kw">if</span> l.boxed { <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, base + <span class="num">1</span> + l.words) } <span class="kw">else</span> { <span class="num">0</span> }
+<a class="ln" id="L100" href="#L100">100</a>    <span class="kw">var</span> ws: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L101" href="#L101">101</a>    <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> ws, &amp;c.words, base + <span class="num">1</span>, l.words)
+<a class="ln" id="L102" href="#L102">102</a>    <span class="kw">let</span> blob := <span class="kw">if</span> a == <span class="num">0</span> { none } <span class="kw">else</span> { &amp;rc <a href="#L74"><span class="fn">blob_in</span></a>(&amp;c.segments, a) }
+<a class="ln" id="L103" href="#L103">103</a>    <span class="ty">Some</span>(<span class="ty">Row</span> { version: <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, base), value: <span class="ty">Value</span> { words: &amp;rc ws, blob: blob } })
+<a class="ln" id="L104" href="#L104">104</a>  }
+<a class="ln" id="L105" href="#L105">105</a>}
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">chunk_version</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L107" href="#L107">107</a>  <span class="kw">if</span> <a href="#L33"><span class="fn">has</span></a>(c.present, slot) { <span class="ty">Some</span>(<a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l))) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L108" href="#L108">108</a>}
+<a class="ln" id="L109" href="#L109">109</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">open_row</span>(<span class="var">o</span>: &amp;<a href="#L24"><span class="ty">Open</span></a>, <span class="var">base_chunk</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64): <span class="ty">Option</span>(<a href="#L17"><span class="ty">Row</span></a>) ! {div, overflow} {
+<a class="ln" id="L110" href="#L110">110</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L33"><span class="fn">has</span></a>(o.present, slot)) { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L111" href="#L111">111</a>    <span class="kw">let</span> base := slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l)
+<a class="ln" id="L112" href="#L112">112</a>    <span class="kw">let</span> a := <span class="kw">if</span> l.boxed { <a href="#L25"><span class="fn">open_word</span></a>(&amp;o, base + <span class="num">1</span> + l.words) } <span class="kw">else</span> { <span class="num">0</span> }
+<a class="ln" id="L113" href="#L113">113</a>    <span class="kw">let</span> blob := <span class="kw">if</span> a == <span class="num">0</span> { <span class="fn">Vec::new</span>() } <span class="kw">else</span> <span class="kw">if</span> <a href="#L35"><span class="fn">seg_of</span></a>(a) == o.nseg {
+<a class="ln" id="L114" href="#L114">114</a>      <span class="kw">var</span> out: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L115" href="#L115">115</a>      <span class="kw">let</span> p := <a href="#L36"><span class="fn">pos_of</span></a>(a)
+<a class="ln" id="L116" href="#L116">116</a>      <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> out, &amp;o.fresh, p + <span class="num">1</span>, <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;o.fresh, p))
+<a class="ln" id="L117" href="#L117">117</a>      out
+<a class="ln" id="L118" href="#L118">118</a>    } <span class="kw">else</span> { <a href="#L74"><span class="fn">blob_in</span></a>(&amp;base_chunk.segments, a) }
+<a class="ln" id="L119" href="#L119">119</a>    <span class="ty">Some</span>(<span class="kw">if</span> o.copied { <a href="#L82"><span class="fn">row_from</span></a>(&amp;o.words, &amp;l, base, blob) } <span class="kw">else</span> { <a href="#L82"><span class="fn">row_from</span></a>(&amp;o.base, &amp;l, base, blob) })
+<a class="ln" id="L120" href="#L120">120</a>  }
+<a class="ln" id="L121" href="#L121">121</a>}
+<a class="ln" id="L122" href="#L122">122</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">open_put</span>(<span class="var">o</span>: &amp;<span class="kw">mut</span> <a href="#L24"><span class="ty">Open</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64, <span class="var">version</span>: u64, <span class="var">v</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L10"><span class="ty">Value</span></a>): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L123" href="#L123">123</a>  <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;v.words) != l.words { <span class="ty">Err</span>(<span class="str">&quot;value has the wrong number of row words&quot;</span>) } <span class="kw">else</span> <span class="kw">if</span> <span class="fn">not</span>(l.boxed) &amp;&amp; <span class="fn">Vec::len</span>(&amp;v.blob) != <span class="num">0</span> { <span class="ty">Err</span>(<span class="str">&quot;a plain value carries boxes&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L124" href="#L124">124</a>    <span class="kw">if</span> <span class="fn">not</span>(o.copied) { <span class="kw">let</span> b := o.base; <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> o.words, &amp;b, <span class="num">0</span>, <span class="fn">Vec::len</span>(&amp;b)); o.copied := <span class="kw">true</span> }
+<a class="ln" id="L125" href="#L125">125</a>    <span class="kw">let</span> base := slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l)
+<a class="ln" id="L126" href="#L126">126</a>    <a href="#L54"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> o.words, base, version)
+<a class="ln" id="L127" href="#L127">127</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L128" href="#L128">128</a>    <span class="kw">while</span> i &lt; l.words { <a href="#L54"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> o.words, base + <span class="num">1</span> + i, <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;v.words, i)); i := i + <span class="num">1</span> }
+<a class="ln" id="L129" href="#L129">129</a>    <span class="kw">if</span> l.boxed {
+<a class="ln" id="L130" href="#L130">130</a>      <span class="kw">let</span> n := <span class="fn">Vec::len</span>(&amp;v.blob)
+<a class="ln" id="L131" href="#L131">131</a>      <span class="kw">if</span> n == <span class="num">0</span> { <a href="#L54"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> o.words, base + <span class="num">1</span> + l.words, <span class="num">0</span>) } <span class="kw">else</span> {
+<a class="ln" id="L132" href="#L132">132</a>        <span class="kw">let</span> pos := <span class="fn">Vec::len</span>(&amp;o.fresh)
+<a class="ln" id="L133" href="#L133">133</a>        <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> o.fresh, n)
+<a class="ln" id="L134" href="#L134">134</a>        <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> o.fresh, &amp;v.blob, <span class="num">0</span>, n)
+<a class="ln" id="L135" href="#L135">135</a>        <a href="#L54"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> o.words, base + <span class="num">1</span> + l.words, <a href="#L34"><span class="fn">address</span></a>(o.nseg, pos))
+<a class="ln" id="L136" href="#L136">136</a>      }
+<a class="ln" id="L137" href="#L137">137</a>    }
+<a class="ln" id="L138" href="#L138">138</a>    o.present := <span class="fn">U64::or</span>(o.present, <a href="#L32"><span class="fn">bit</span></a>(slot))
+<a class="ln" id="L139" href="#L139">139</a>    <span class="ty">Ok</span>(())
+<a class="ln" id="L140" href="#L140">140</a>  }
+<a class="ln" id="L141" href="#L141">141</a>}
+<a class="ln" id="L142" href="#L142">142</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">open_clear</span>(<span class="var">o</span>: &amp;<span class="kw">mut</span> <a href="#L24"><span class="ty">Open</span></a>, <span class="var">slot</span>: u64): <span class="ty">Unit</span> ! {overflow} {
+<a class="ln" id="L143" href="#L143">143</a>  o.present := <span class="fn">U64::and</span>(o.present, <span class="fn">U64::xor</span>(<span class="num">18446744073709551615</span>, <a href="#L32"><span class="fn">bit</span></a>(slot)))
+<a class="ln" id="L144" href="#L144">144</a>}
+<a class="ln" id="L145" href="#L145">145</a>
+<a class="ln" id="L146" href="#L146">146</a><span class="kw">fn</span> <span class="fn">segment_words</span>(<span class="var">segs</span>: &amp;<span class="ty">Vec</span>(<a href="#L12"><span class="ty">Segment</span></a>)): u64 ! {div, overflow} {
+<a class="ln" id="L147" href="#L147">147</a>  <span class="kw">var</span> n: u64 := <span class="num">0</span>
+<a class="ln" id="L148" href="#L148">148</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L149" href="#L149">149</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;segs) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;segs, i) { <span class="ty">Some</span>(s) =&gt; { n := n + <span class="fn">Vec::len</span>(&amp;s.words) }, <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L150" href="#L150">150</a>  n
+<a class="ln" id="L151" href="#L151">151</a>}
+<a class="ln" id="L152" href="#L152">152</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">live_box_words</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>): u64 ! {div, overflow} {
+<a class="ln" id="L153" href="#L153">153</a>  <span class="kw">if</span> <span class="fn">not</span>(l.boxed) { <span class="num">0</span> } <span class="kw">else</span> {
+<a class="ln" id="L154" href="#L154">154</a>    <span class="kw">let</span> k := <span class="fn">Vec::len</span>(&amp;c.segments)
+<a class="ln" id="L155" href="#L155">155</a>    <span class="kw">var</span> n: u64 := <span class="num">0</span>
+<a class="ln" id="L156" href="#L156">156</a>    <span class="kw">var</span> slot: u64 := <span class="num">0</span>
+<a class="ln" id="L157" href="#L157">157</a>    <span class="kw">while</span> slot &lt; <span class="num">64</span> {
+<a class="ln" id="L158" href="#L158">158</a>      <span class="kw">if</span> <a href="#L33"><span class="fn">has</span></a>(c.present, slot) {
+<a class="ln" id="L159" href="#L159">159</a>        <span class="kw">let</span> a := <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l) + <span class="num">1</span> + l.words)
+<a class="ln" id="L160" href="#L160">160</a>        <span class="kw">if</span> a != <span class="num">0</span> { <span class="kw">match</span> <a href="#L73"><span class="fn">seg_at</span></a>(&amp;c.segments, k, <a href="#L35"><span class="fn">seg_of</span></a>(a)) { <span class="ty">Some</span>(s) =&gt; { n := n + <span class="num">1</span> + <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;s.words, <a href="#L36"><span class="fn">pos_of</span></a>(a)) }, <span class="ty">None</span> =&gt; {} } }
+<a class="ln" id="L161" href="#L161">161</a>      }
+<a class="ln" id="L162" href="#L162">162</a>      slot := slot + <span class="num">1</span>
+<a class="ln" id="L163" href="#L163">163</a>    }
+<a class="ln" id="L164" href="#L164">164</a>    n
+<a class="ln" id="L165" href="#L165">165</a>  }
+<a class="ln" id="L166" href="#L166">166</a>}
+<a class="ln" id="L167" href="#L167">167</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">box_words</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>): u64 ! {div, overflow} { <a href="#L146"><span class="fn">segment_words</span></a>(&amp;c.segments) }
+<a class="ln" id="L168" href="#L168">168</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">segment_count</span>(<span class="var">c</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>): u64 ! {overflow} { <span class="fn">Vec::len</span>(&amp;c.segments) }
+<a class="ln" id="L169" href="#L169">169</a>
+<a class="ln" id="L170" href="#L170">170</a><span class="com">// Live blobs of a chunk into one new segment.</span>
+<a class="ln" id="L171" href="#L171">171</a><span class="kw">fn</span> <span class="fn">repacked</span>(<span class="var">c</span>: <a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>): <a href="#L16"><span class="ty">Chunk</span></a> ! {div, overflow} {
+<a class="ln" id="L172" href="#L172">172</a>  <span class="kw">let</span> k := <span class="fn">Vec::len</span>(&amp;c.segments)
+<a class="ln" id="L173" href="#L173">173</a>  <span class="kw">var</span> words := <a href="#L49"><span class="fn">copy_all</span></a>(&amp;c.words)
+<a class="ln" id="L174" href="#L174">174</a>  <span class="kw">var</span> seg: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L175" href="#L175">175</a>  <span class="kw">var</span> slot: u64 := <span class="num">0</span>
+<a class="ln" id="L176" href="#L176">176</a>  <span class="kw">while</span> slot &lt; <span class="num">64</span> {
+<a class="ln" id="L177" href="#L177">177</a>    <span class="kw">let</span> at := slot * <a href="#L31"><span class="fn">stride</span></a>(&amp;l) + <span class="num">1</span> + l.words
+<a class="ln" id="L178" href="#L178">178</a>    <span class="kw">let</span> a := <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;words, at)
+<a class="ln" id="L179" href="#L179">179</a>    <span class="kw">if</span> <a href="#L33"><span class="fn">has</span></a>(c.present, slot) &amp;&amp; a != <span class="num">0</span> {
+<a class="ln" id="L180" href="#L180">180</a>      <span class="kw">match</span> <a href="#L73"><span class="fn">seg_at</span></a>(&amp;c.segments, k, <a href="#L35"><span class="fn">seg_of</span></a>(a)) {
+<a class="ln" id="L181" href="#L181">181</a>        <span class="ty">Some</span>(s) =&gt; {
+<a class="ln" id="L182" href="#L182">182</a>          <span class="kw">let</span> p := <a href="#L36"><span class="fn">pos_of</span></a>(a)
+<a class="ln" id="L183" href="#L183">183</a>          <span class="kw">let</span> n := <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;s.words, p)
+<a class="ln" id="L184" href="#L184">184</a>          <span class="kw">let</span> pos := <span class="fn">Vec::len</span>(&amp;seg)
+<a class="ln" id="L185" href="#L185">185</a>          <a href="#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> seg, &amp;s.words, p, n + <span class="num">1</span>)
+<a class="ln" id="L186" href="#L186">186</a>          <a href="#L54"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> words, at, <a href="#L34"><span class="fn">address</span></a>(<span class="num">0</span>, pos))
+<a class="ln" id="L187" href="#L187">187</a>        }
+<a class="ln" id="L188" href="#L188">188</a>        <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L189" href="#L189">189</a>      }
+<a class="ln" id="L190" href="#L190">190</a>    } <span class="kw">else</span> { <a href="#L54"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> words, at, <span class="num">0</span>) }
+<a class="ln" id="L191" href="#L191">191</a>    slot := slot + <span class="num">1</span>
+<a class="ln" id="L192" href="#L192">192</a>  }
+<a class="ln" id="L193" href="#L193">193</a>  <span class="kw">var</span> segs: <span class="ty">Vec</span>(<a href="#L12"><span class="ty">Segment</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L194" href="#L194">194</a>  <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;seg) &gt; <span class="num">0</span> { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> segs, <span class="ty">Segment</span> { words: &amp;rc seg }) }
+<a class="ln" id="L195" href="#L195">195</a>  <span class="ty">Chunk</span> { stamp: c.stamp, present: c.present, words: &amp;rc words, segments: &amp;rc segs }
+<a class="ln" id="L196" href="#L196">196</a>}
+<a class="ln" id="L197" href="#L197">197</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">freeze</span>(<span class="var">o</span>: <a href="#L24"><span class="ty">Open</span></a>, <span class="var">base_chunk</span>: &amp;<a href="#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">stamp</span>: u64): <a href="#L16"><span class="ty">Chunk</span></a> ! {div, overflow} {
+<a class="ln" id="L198" href="#L198">198</a>  <span class="kw">let</span> c := <span class="kw">match</span> o { <span class="ty">Open</span> { present: present, base: kept, copied: copied, words: words, nseg: nseg, fresh: fresh } =&gt; {
+<a class="ln" id="L199" href="#L199">199</a>    <span class="com">// The new segment goes after the ones the chunk had (shared).</span>
+<a class="ln" id="L200" href="#L200">200</a>    <span class="kw">let</span> segs := <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;fresh) &gt; <span class="num">0</span> {
+<a class="ln" id="L201" href="#L201">201</a>      <span class="kw">var</span> v: <span class="ty">Vec</span>(<a href="#L12"><span class="ty">Segment</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L202" href="#L202">202</a>      <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L203" href="#L203">203</a>      <span class="kw">while</span> i &lt; nseg { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;base_chunk.segments, i) { <span class="ty">Some</span>(s) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> v, s), <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L204" href="#L204">204</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> v, <span class="ty">Segment</span> { words: &amp;rc fresh })
+<a class="ln" id="L205" href="#L205">205</a>      &amp;rc v
+<a class="ln" id="L206" href="#L206">206</a>    } <span class="kw">else</span> { base_chunk.segments }
+<a class="ln" id="L207" href="#L207">207</a>    <span class="ty">Chunk</span> { stamp: stamp, present: present, words: <span class="kw">if</span> copied { &amp;rc words } <span class="kw">else</span> { kept }, segments: segs }
+<a class="ln" id="L208" href="#L208">208</a>  } }
+<a class="ln" id="L209" href="#L209">209</a>  <span class="kw">if</span> <span class="fn">not</span>(l.boxed) { c } <span class="kw">else</span> {
+<a class="ln" id="L210" href="#L210">210</a>    <span class="kw">let</span> total := <a href="#L167"><span class="fn">box_words</span></a>(&amp;c)
+<a class="ln" id="L211" href="#L211">211</a>    <span class="kw">let</span> live := <a href="#L152"><span class="fn">live_box_words</span></a>(&amp;c, &amp;l)
+<a class="ln" id="L212" href="#L212">212</a>    <span class="kw">if</span> <a href="#L168"><span class="fn">segment_count</span></a>(&amp;c) &gt; <a href="#L30"><span class="fn">segment_cap</span></a>() || live * <span class="num">2</span> &lt; total { <a href="#L171"><span class="fn">repacked</span></a>(c, &amp;l) } <span class="kw">else</span> { c }
+<a class="ln" id="L213" href="#L213">213</a>  }
+<a class="ln" id="L214" href="#L214">214</a>}
+<a class="ln" id="L215" href="#L215">215</a>
+</code></pre>
+</html>

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/project.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/project.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text { <span class="ty">Text</span> }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;io.taut&quot;</span> { read }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> std::builtin::host { fs_read, stop }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> std::data { <span class="ty">Option</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> eure::eure { parse }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> eure::value { <span class="ty">Node</span>, as_items, as_nat, as_text, at }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;registration.taut&quot;</span> { <span class="ty">WorldNamespace</span> }
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Project</span> {
+<a class="ln" id="L13" href="#L13">13</a>  names: <span class="ty">List</span>(<span class="ty">Text</span>),
+<a class="ln" id="L14" href="#L14">14</a>  <span class="com">// The slot of the primary namespace of `main` in `names`.</span>
+<a class="ln" id="L15" href="#L15">15</a>  primary: <span class="ty">Nat</span>,
+<a class="ln" id="L16" href="#L16">16</a>  tick_duration_ms: <span class="ty">Nat</span>,
+<a class="ln" id="L17" href="#L17">17</a>  <span class="com">// `simulation.free-steps-per-tick`: how many steps each free-running world</span>
+<a class="ln" id="L18" href="#L18">18</a>  <span class="com">// makes after each tick of main (default 1; concurrency.md 「今の実装」).</span>
+<a class="ln" id="L19" href="#L19">19</a>  free_steps: <span class="ty">Nat</span>,
+<a class="ln" id="L20" href="#L20">20</a>  default_phase: <span class="ty">Text</span>,
+<a class="ln" id="L21" href="#L21">21</a>  packages: <span class="ty">List</span>(<span class="ty">Text</span>),
+<a class="ln" id="L22" href="#L22">22</a>}
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">lookup</span>(<span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">slot</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(<a href="../src/registration.taut.html#L12"><span class="ty">WorldNamespace</span></a>) {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">match</span> names {
+<a class="ln" id="L26" href="#L26">26</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L27" href="#L27">27</a>    <span class="ty">Cons</span>(head, tail) =&gt; <span class="kw">if</span> <span class="fn">Text::eq</span>(head, name) {
+<a class="ln" id="L28" href="#L28">28</a>      <span class="ty">Some</span>(<span class="ty">WorldNamespace</span> { slot: slot })
+<a class="ln" id="L29" href="#L29">29</a>    } <span class="kw">else</span> { <a href="#L24"><span class="fn">lookup</span></a>(tail, name, <span class="ty">Succ</span>(slot)) }
+<a class="ln" id="L30" href="#L30">30</a>  }
+<a class="ln" id="L31" href="#L31">31</a>}
+<a class="ln" id="L32" href="#L32">32</a>
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">resolve_namespace</span>(<span class="var">project</span>: &amp;<a href="#L12"><span class="ty">Project</span></a>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="../src/registration.taut.html#L12"><span class="ty">WorldNamespace</span></a>) {
+<a class="ln" id="L34" href="#L34">34</a>  <a href="#L24"><span class="fn">lookup</span></a>(project.names, name, <span class="ty">Zero</span>)
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">fn</span> <span class="fn">valid_package_parts</span>(<span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">match</span> parts {
+<a class="ln" id="L39" href="#L39">39</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L40" href="#L40">40</a>    <span class="ty">Cons</span>(part, rest) =&gt; part != <span class="str">&quot;&quot;</span> &amp;&amp; part != <span class="str">&quot;.&quot;</span> &amp;&amp; part != <span class="str">&quot;..&quot;</span> &amp;&amp; <a href="#L37"><span class="fn">valid_package_parts</span></a>(rest)
+<a class="ln" id="L41" href="#L41">41</a>  }
+<a class="ln" id="L42" href="#L42">42</a>}
+<a class="ln" id="L43" href="#L43">43</a>
+<a class="ln" id="L44" href="#L44">44</a><span class="kw">fn</span> <span class="fn">mod_paths</span>(<span class="var">items</span>: <span class="ty">List</span>(<span class="ty">Node</span>), <span class="var">seen</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Text</span>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">match</span> items {
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(seen))
+<a class="ln" id="L47" href="#L47">47</a>    <span class="ty">Cons</span>(item, tail) =&gt; <span class="kw">match</span> <span class="fn">as_text</span>(item) {
+<a class="ln" id="L48" href="#L48">48</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;content.mods entries must be strings&quot;</span>)
+<a class="ln" id="L49" href="#L49">49</a>      <span class="ty">Some</span>(path) =&gt; <span class="kw">if</span> <a href="#L37"><span class="fn">valid_package_parts</span></a>(<span class="fn">Text::split_on</span>(path, <span class="num">47</span>)) {
+<a class="ln" id="L50" href="#L50">50</a>        <span class="kw">if</span> <span class="fn">List::any</span>((previous) =&gt; previous == path, &amp;seen) {
+<a class="ln" id="L51" href="#L51">51</a>          <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;duplicate MOD: &quot;</span>, path]))
+<a class="ln" id="L52" href="#L52">52</a>        } <span class="kw">else</span> { <a href="#L44"><span class="fn">mod_paths</span></a>(tail, <span class="ty">Cons</span>(path, seen)) }
+<a class="ln" id="L53" href="#L53">53</a>      } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;a MOD must be a relative project path: &quot;</span>, path])) }
+<a class="ln" id="L54" href="#L54">54</a>    }
+<a class="ln" id="L55" href="#L55">55</a>  }
+<a class="ln" id="L56" href="#L56">56</a>}
+<a class="ln" id="L57" href="#L57">57</a>
+<a class="ln" id="L58" href="#L58">58</a><span class="com">// `content.mods` lists the MODs (eure.md 「content」). They end up in</span>
+<a class="ln" id="L59" href="#L59">59</a><span class="com">// `packages`; after compiling, `with_packages` replaces the list with the</span>
+<a class="ln" id="L60" href="#L60">60</a><span class="com">// member packages. The namespace pool comes from the registered declarations;</span>
+<a class="ln" id="L61" href="#L61">61</a><span class="com">// the engine fills `names` and `primary` with `with_namespaces`.</span>
+<a class="ln" id="L62" href="#L62">62</a><span class="kw">fn</span> <span class="fn">configured_world</span>(<span class="var">doc</span>: <span class="ty">Node</span>, <span class="var">duration</span>: <span class="ty">Nat</span>, <span class="var">free</span>: <span class="ty">Nat</span>, <span class="var">phase</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L12"><span class="ty">Project</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L63" href="#L63">63</a>  <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;content&quot;</span>, <span class="str">&quot;mods&quot;</span>]) {
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Some</span>(node) =&gt; <span class="kw">match</span> <span class="fn">as_items</span>(node) {
+<a class="ln" id="L65" href="#L65">65</a>      <span class="ty">Some</span>(<span class="ty">Cons</span>(first, rest)) =&gt; <span class="kw">match</span> <a href="#L44"><span class="fn">mod_paths</span></a>(<span class="ty">Cons</span>(first, rest), <span class="ty">Nil</span>) {
+<a class="ln" id="L66" href="#L66">66</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L67" href="#L67">67</a>        <span class="ty">Ok</span>(mods) =&gt; <span class="ty">Ok</span>(<span class="ty">Project</span> {
+<a class="ln" id="L68" href="#L68">68</a>          names: <span class="ty">Nil</span>, primary: <span class="ty">Zero</span>, tick_duration_ms: duration, free_steps: free, default_phase: phase, packages: mods,
+<a class="ln" id="L69" href="#L69">69</a>        })
+<a class="ln" id="L70" href="#L70">70</a>      }
+<a class="ln" id="L71" href="#L71">71</a>      _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;content.mods must be a nonempty array&quot;</span>)
+<a class="ln" id="L72" href="#L72">72</a>    }
+<a class="ln" id="L73" href="#L73">73</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;content&quot;</span>, <span class="str">&quot;packages&quot;</span>]) {
+<a class="ln" id="L74" href="#L74">74</a>      <span class="ty">Some</span>(_) =&gt; <span class="ty">Err</span>(<span class="str">&quot;content.packages is no longer read: list the MODs in content.mods (eure.md 「content」)&quot;</span>)
+<a class="ln" id="L75" href="#L75">75</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;content.mods must be a nonempty array&quot;</span>)
+<a class="ln" id="L76" href="#L76">76</a>    }
+<a class="ln" id="L77" href="#L77">77</a>  }
+<a class="ln" id="L78" href="#L78">78</a>}
+<a class="ln" id="L79" href="#L79">79</a>
+<a class="ln" id="L80" href="#L80">80</a><span class="com">// The `render` section (eure.md 「render」, rendering.md): `pipeline` names</span>
+<a class="ln" id="L81" href="#L81">81</a><span class="com">// the rendering pipeline plugin that draws the game (none: the game runs</span>
+<a class="ln" id="L82" href="#L82">82</a><span class="com">// headless), `mods` the MODs that build its frames. The mods are loaded</span>
+<a class="ln" id="L83" href="#L83">83</a><span class="com">// after `content.mods` only when the run draws (window or `--frames`), so a</span>
+<a class="ln" id="L84" href="#L84">84</a><span class="com">// headless run compiles and shows exactly the game. Absent means none.</span>
+<a class="ln" id="L85" href="#L85">85</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Render</span> { pipeline: <span class="ty">Option</span>(<span class="ty">Text</span>), mods: <span class="ty">List</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L86" href="#L86">86</a>
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">render_settings</span>(<span class="var">source</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L85"><span class="ty">Render</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">match</span> <span class="fn">parse</span>(source) {
+<a class="ln" id="L89" href="#L89">89</a>    <span class="ty">Err</span>(#(_, reason)) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;invalid Eure: &quot;</span>, reason]))
+<a class="ln" id="L90" href="#L90">90</a>    <span class="ty">Ok</span>(doc) =&gt; <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;content&quot;</span>, <span class="str">&quot;view-mods&quot;</span>]) {
+<a class="ln" id="L91" href="#L91">91</a>      <span class="ty">Some</span>(_) =&gt; <span class="ty">Err</span>(<span class="str">&quot;content.view-mods is no longer read: name the pipeline and the MODs that build its frames in the render section (render.pipeline, render.mods; docs/users-guide/rendering.md)&quot;</span>)
+<a class="ln" id="L92" href="#L92">92</a>      <span class="ty">None</span> =&gt; {
+<a class="ln" id="L93" href="#L93">93</a>        <span class="kw">let</span> pipeline := <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;render&quot;</span>, <span class="str">&quot;pipeline&quot;</span>]) {
+<a class="ln" id="L94" href="#L94">94</a>          <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">None</span>)
+<a class="ln" id="L95" href="#L95">95</a>          <span class="ty">Some</span>(node) =&gt; <span class="kw">match</span> <span class="fn">as_text</span>(node) { <span class="ty">Some</span>(name) =&gt; <span class="ty">Ok</span>(<span class="ty">Some</span>(name)), <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;render.pipeline must be a string&quot;</span>) }
+<a class="ln" id="L96" href="#L96">96</a>        }
+<a class="ln" id="L97" href="#L97">97</a>        <span class="kw">match</span> pipeline {
+<a class="ln" id="L98" href="#L98">98</a>          <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L99" href="#L99">99</a>          <span class="ty">Ok</span>(name) =&gt; <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;render&quot;</span>, <span class="str">&quot;mods&quot;</span>]) {
+<a class="ln" id="L100" href="#L100">100</a>            <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Render</span> { pipeline: name, mods: <span class="ty">Nil</span> })
+<a class="ln" id="L101" href="#L101">101</a>            <span class="ty">Some</span>(node) =&gt; <span class="kw">match</span> <span class="fn">as_items</span>(node) {
+<a class="ln" id="L102" href="#L102">102</a>              <span class="ty">Some</span>(items) =&gt; <span class="kw">match</span> <a href="#L44"><span class="fn">mod_paths</span></a>(items, <span class="ty">Nil</span>) { <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason), <span class="ty">Ok</span>(mods) =&gt; <span class="ty">Ok</span>(<span class="ty">Render</span> { pipeline: name, mods: mods }) }
+<a class="ln" id="L103" href="#L103">103</a>              <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;render.mods must be an array&quot;</span>)
+<a class="ln" id="L104" href="#L104">104</a>            }
+<a class="ln" id="L105" href="#L105">105</a>          }
+<a class="ln" id="L106" href="#L106">106</a>        }
+<a class="ln" id="L107" href="#L107">107</a>      }
+<a class="ln" id="L108" href="#L108">108</a>    }
+<a class="ln" id="L109" href="#L109">109</a>  }
+<a class="ln" id="L110" href="#L110">110</a>}
+<a class="ln" id="L111" href="#L111">111</a>
+<a class="ln" id="L112" href="#L112">112</a><span class="com">// The project whose content is these packages (the members of its MODs).</span>
+<a class="ln" id="L113" href="#L113">113</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">with_packages</span>(<span class="var">p</span>: <a href="#L12"><span class="ty">Project</span></a>, <span class="var">packages</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <a href="#L12"><span class="ty">Project</span></a> {
+<a class="ln" id="L114" href="#L114">114</a>  <span class="ty">Project</span> { names: p.names, primary: p.primary, tick_duration_ms: p.tick_duration_ms, free_steps: p.free_steps, default_phase: p.default_phase, packages: packages }
+<a class="ln" id="L115" href="#L115">115</a>}
+<a class="ln" id="L116" href="#L116">116</a>
+<a class="ln" id="L117" href="#L117">117</a><span class="com">// The project with the namespace pool of the main world. `primary` is a slot of `names`.</span>
+<a class="ln" id="L118" href="#L118">118</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">with_namespaces</span>(<span class="var">p</span>: <a href="#L12"><span class="ty">Project</span></a>, <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">primary</span>: <span class="ty">Nat</span>): <span class="ty">Result</span>(<a href="#L12"><span class="ty">Project</span></a>, <span class="ty">Text</span>) {
+<a class="ln" id="L119" href="#L119">119</a>  <span class="kw">if</span> primary &lt; <span class="fn">List::length</span>(names) {
+<a class="ln" id="L120" href="#L120">120</a>    <span class="ty">Ok</span>(<span class="ty">Project</span> { names: names, primary: primary, tick_duration_ms: p.tick_duration_ms, free_steps: p.free_steps, default_phase: p.default_phase, packages: p.packages })
+<a class="ln" id="L121" href="#L121">121</a>  } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="str">&quot;primary namespace slot outside the registered pool&quot;</span>) }
+<a class="ln" id="L122" href="#L122">122</a>}
+<a class="ln" id="L123" href="#L123">123</a>
+<a class="ln" id="L124" href="#L124">124</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_project</span>(<span class="var">source</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<a href="#L12"><span class="ty">Project</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L125" href="#L125">125</a>  <span class="kw">match</span> <span class="fn">parse</span>(source) {
+<a class="ln" id="L126" href="#L126">126</a>    <span class="ty">Err</span>(#(_, reason)) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;invalid Eure: &quot;</span>, reason]))
+<a class="ln" id="L127" href="#L127">127</a>    <span class="ty">Ok</span>(doc) =&gt; {
+<a class="ln" id="L128" href="#L128">128</a>      <span class="kw">let</span> duration := <span class="fn">Option::bind</span>(<span class="fn">at</span>(doc, [<span class="str">&quot;simulation&quot;</span>, <span class="str">&quot;tick-duration-ms&quot;</span>]), as_nat)
+<a class="ln" id="L129" href="#L129">129</a>      <span class="kw">let</span> phase := <span class="fn">Option::bind</span>(<span class="fn">at</span>(doc, [<span class="str">&quot;defaults&quot;</span>, <span class="str">&quot;schedule&quot;</span>, <span class="str">&quot;phase&quot;</span>]), as_text)
+<a class="ln" id="L130" href="#L130">130</a>      <span class="kw">match</span> duration {
+<a class="ln" id="L131" href="#L131">131</a>        <span class="ty">Some</span>(<span class="ty">Succ</span>(ms)) =&gt; <span class="kw">match</span> phase {
+<a class="ln" id="L132" href="#L132">132</a>          <span class="ty">Some</span>(p) =&gt; <span class="kw">if</span> <span class="fn">Text::eq</span>(p, <span class="str">&quot;&quot;</span>) { <span class="ty">Err</span>(<span class="str">&quot;defaults.schedule.phase is empty&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L133" href="#L133">133</a>            <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;namespaces&quot;</span>]) {
+<a class="ln" id="L134" href="#L134">134</a>              <span class="ty">Some</span>(_) =&gt; <span class="ty">Err</span>(<span class="str">&quot;the namespaces section is no longer read: declare namespaces in a tote with @namespace!(#(Main::world, \&quot;feature::name\&quot;, primary)) (docs/design/worlds.md)&quot;</span>)
+<a class="ln" id="L135" href="#L135">135</a>              <span class="ty">None</span> =&gt; <span class="kw">match</span> <span class="fn">at</span>(doc, [<span class="str">&quot;simulation&quot;</span>, <span class="str">&quot;free-steps-per-tick&quot;</span>]) {
+<a class="ln" id="L136" href="#L136">136</a>                <span class="ty">None</span> =&gt; <a href="#L62"><span class="fn">configured_world</span></a>(doc, <span class="ty">Succ</span>(ms), <span class="ty">Succ</span>(<span class="ty">Zero</span>), p)
+<a class="ln" id="L137" href="#L137">137</a>                <span class="ty">Some</span>(node) =&gt; <span class="kw">match</span> <span class="fn">as_nat</span>(node) {
+<a class="ln" id="L138" href="#L138">138</a>                  <span class="ty">Some</span>(<span class="ty">Succ</span>(n)) =&gt; <a href="#L62"><span class="fn">configured_world</span></a>(doc, <span class="ty">Succ</span>(ms), <span class="ty">Succ</span>(n), p)
+<a class="ln" id="L139" href="#L139">139</a>                  _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;simulation.free-steps-per-tick must be a positive integer&quot;</span>)
+<a class="ln" id="L140" href="#L140">140</a>                }
+<a class="ln" id="L141" href="#L141">141</a>              }
+<a class="ln" id="L142" href="#L142">142</a>            }
+<a class="ln" id="L143" href="#L143">143</a>          }
+<a class="ln" id="L144" href="#L144">144</a>          <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;defaults.schedule.phase must name a phase&quot;</span>)
+<a class="ln" id="L145" href="#L145">145</a>        }
+<a class="ln" id="L146" href="#L146">146</a>        _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;simulation.tick-duration-ms must be a positive integer&quot;</span>)
+<a class="ln" id="L147" href="#L147">147</a>      }
+<a class="ln" id="L148" href="#L148">148</a>    }
+<a class="ln" id="L149" href="#L149">149</a>  }
+<a class="ln" id="L150" href="#L150">150</a>}
+<a class="ln" id="L151" href="#L151">151</a>
+<a class="ln" id="L152" href="#L152">152</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">load_project</span>(<span class="var">root</span>: <span class="ty">Text</span>): <a href="#L12"><span class="ty">Project</span></a> ! {fs_read, stop, div, overflow} {
+<a class="ln" id="L153" href="#L153">153</a>  <span class="kw">let</span> path := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/Thirsty.eure&quot;</span>])
+<a class="ln" id="L154" href="#L154">154</a>  <span class="kw">match</span> <a href="#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(path)) {
+<a class="ln" id="L155" href="#L155">155</a>    <span class="ty">Ok</span>(project) =&gt; project
+<a class="ln" id="L156" href="#L156">156</a>    <span class="ty">Err</span>(e) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;: &quot;</span>, e]))
+<a class="ln" id="L157" href="#L157">157</a>  }
+<a class="ln" id="L158" href="#L158">158</a>}
+</code></pre>
+</html>

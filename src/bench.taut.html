@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/bench.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/bench.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { argv, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, monotonic_clock, print, proc_run, stdout, stop }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::text { parse_dec }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;compiler.taut&quot;</span> { compile_content }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;engine.taut&quot;</span> { <span class="ty">Engine</span>, new_engine }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;io.taut&quot;</span> { list_dir, make_dir, read, write }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;observe.taut&quot;</span> { <span class="ty">ObservedComponent</span>, <span class="ty">ObservedEntity</span>, <span class="ty">ObservedNamespace</span>, observe_world }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;play.taut&quot;</span> { advance }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;project.taut&quot;</span> { parse_project }
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// Runs cells at several sizes and reports time per tick.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">//</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// Built once on the Rust backend, then run (docs/users-guide/running.md):</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">//   tauto build --yes --release --backend rust src/bench.taut</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">//   target/tauto/run-&lt;hash&gt;/target/release/bench THIRSTY_DIR WORK_DIR TICKS SIZE...</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">//</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// THIRSTY_DIR is this directory. For each SIZE the cells project is copied</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// to WORK_DIR/cells-SIZE with field/entities/src/size.taut set to SIZE</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// generated cells, on top of the eleven authored ones. The copy keeps its</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// relative tote paths (a project must name `../totes/api`), so WORK_DIR must</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// hold `totes`, a link to THIRSTY_DIR/totes, made once by hand. WORK_DIR is</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// under THIRSTY_DIR/target (ignored by Git), for example from this directory:</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">//   mkdir -p target/bench &amp;&amp; ln -s $PWD/totes target/bench/totes</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">//   target/tauto/run-&lt;hash&gt;/target/release/bench $PWD $PWD/target/bench 5 8 33 108</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// The engine is built once per size (the compile is reported apart from the</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// ticks), then TICKS ticks run.</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">//</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// Besides the time of every tick the report gives the engine's own counts</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// per tick: interpreter instructions, runs started or resumed, host</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// operations answered and commits published. Where the time of a tick goes</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// (interpreter, each host operation, commit, …) is what `thirsty GAME</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// --profile` reports (docs/users-guide/running.md 「profile」).</span>
+<a class="ln" id="L35" href="#L35">35</a>
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">fn</span> <span class="fn">elapsed</span>(<span class="var">since</span>: i64): i64 ! {monotonic_clock, overflow} { <span class="kw">perform</span> <span class="fn">monotonic_clock</span>() - since }
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">us</span>(<span class="var">ns</span>: i64): <span class="ty">Text</span> { <span class="kw">handle</span> { <span class="fn">Text::of_i64</span>(<span class="fn">div</span>(ns, <span class="num">1000</span>)) } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="str">&quot;?&quot;</span>, <span class="fn">divzero</span>() =&gt; <span class="str">&quot;?&quot;</span> } }
+<a class="ln" id="L39" href="#L39">39</a>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">fn</span> <span class="fn">copy_tree</span>(<span class="var">source</span>: <span class="ty">Text</span>, <span class="var">to</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {fs_list_dir, fs_read, fs_write, fs_create_dir, fs_stat, stop, div, overflow} {
+<a class="ln" id="L41" href="#L41">41</a>  <a href="../src/io.taut.html#L41"><span class="fn">make_dir</span></a>(to)
+<a class="ln" id="L42" href="#L42">42</a>  <span class="fn">each</span>(<a href="../src/io.taut.html#L17"><span class="fn">list_dir</span></a>(source), (<span class="var">name</span>: <span class="ty">Text</span>) =&gt; {
+<a class="ln" id="L43" href="#L43">43</a>    <span class="kw">let</span> src := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [source, <span class="str">&quot;/&quot;</span>, name])
+<a class="ln" id="L44" href="#L44">44</a>    <span class="kw">let</span> dst := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [to, <span class="str">&quot;/&quot;</span>, name])
+<a class="ln" id="L45" href="#L45">45</a>    <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_stat</span>(src) {
+<a class="ln" id="L46" href="#L46">46</a>      <span class="ty">Ok</span>(<span class="ty">Some</span>(stat)) =&gt; <span class="kw">match</span> stat.kind {
+<a class="ln" id="L47" href="#L47">47</a>        <span class="ty">IsDir</span> =&gt; <span class="kw">if</span> name != <span class="str">&quot;target&quot;</span> { <a href="#L40"><span class="fn">copy_tree</span></a>(src, dst) }
+<a class="ln" id="L48" href="#L48">48</a>        <span class="ty">IsFile</span> =&gt; <span class="kw">if</span> <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.taut&quot;</span>) || <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;.eure&quot;</span>) {
+<a class="ln" id="L49" href="#L49">49</a>          <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(dst, <a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(src))
+<a class="ln" id="L50" href="#L50">50</a>        }
+<a class="ln" id="L51" href="#L51">51</a>        <span class="ty">IsOther</span> =&gt; #()
+<a class="ln" id="L52" href="#L52">52</a>      }
+<a class="ln" id="L53" href="#L53">53</a>      _ =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(<span class="fn">concat</span>(<span class="str">&quot;cannot stat &quot;</span>, src))
+<a class="ln" id="L54" href="#L54">54</a>    }
+<a class="ln" id="L55" href="#L55">55</a>  })
+<a class="ln" id="L56" href="#L56">56</a>}
+<a class="ln" id="L57" href="#L57">57</a>
+<a class="ln" id="L58" href="#L58">58</a><span class="kw">fn</span> <span class="fn">field</span>(<span class="var">project</span>: <span class="ty">Text</span>, <span class="var">size</span>: i64): <span class="ty">Unit</span> ! {fs_write, stop, div} {
+<a class="ln" id="L59" href="#L59">59</a>  <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(project, <span class="str">&quot;/field/entities/src/size.taut&quot;</span>),
+<a class="ln" id="L60" href="#L60">60</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;// Written by src/bench.taut.\npub fn field_size(): i64 { &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; }\n&quot;</span>]))
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">built</span>(<span class="var">dir</span>: <span class="ty">Text</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {fs_read, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, fs_list_dir, fs_read_link, proc_run, stop, div, overflow, divzero} {
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">match</span> <a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/Thirsty.eure&quot;</span>))) {
+<a class="ln" id="L65" href="#L65">65</a>    <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
+<a class="ln" id="L66" href="#L66">66</a>    <span class="ty">Ok</span>(project) =&gt; <span class="kw">match</span> <a href="../src/compiler.taut.html#L632"><span class="fn">compile_content</span></a>(dir, project.packages) {
+<a class="ln" id="L67" href="#L67">67</a>      <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
+<a class="ln" id="L68" href="#L68">68</a>      <span class="ty">Ok</span>(compiled) =&gt; <span class="kw">match</span> <a href="../src/engine.taut.html#L675"><span class="fn">new_engine</span></a>(project, compiled) {
+<a class="ln" id="L69" href="#L69">69</a>        <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
+<a class="ln" id="L70" href="#L70">70</a>        <span class="ty">Ok</span>(engine) =&gt; engine
+<a class="ln" id="L71" href="#L71">71</a>      }
+<a class="ln" id="L72" href="#L72">72</a>    }
+<a class="ln" id="L73" href="#L73">73</a>  }
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a>
+<a class="ln" id="L76" href="#L76">76</a><span class="com">// `left` ticks, the time of each added to `times` (newest first).</span>
+<a class="ln" id="L77" href="#L77">77</a><span class="kw">fn</span> <span class="fn">run_for</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">left</span>: i64, <span class="var">times</span>: <span class="ty">List</span>(i64)): <span class="ty">List</span>(i64) ! {monotonic_clock, stop, div, overflow, divzero} {
+<a class="ln" id="L78" href="#L78">78</a>  <span class="kw">if</span> left &lt;= <span class="num">0</span> { <span class="fn">List::reverse</span>(times) } <span class="kw">else</span> {
+<a class="ln" id="L79" href="#L79">79</a>    <span class="kw">let</span> start := <span class="kw">perform</span> <span class="fn">monotonic_clock</span>()
+<a class="ln" id="L80" href="#L80">80</a>    <span class="kw">match</span> <a href="../src/play.taut.html#L721"><span class="fn">advance</span></a>(&amp;<span class="kw">mut</span> e) {
+<a class="ln" id="L81" href="#L81">81</a>      <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(reason)
+<a class="ln" id="L82" href="#L82">82</a>      <span class="ty">Ok</span>(_) =&gt; <a href="#L77"><span class="fn">run_for</span></a>(&amp;<span class="kw">mut</span> e, left - <span class="num">1</span>, <span class="ty">Cons</span>(<a href="#L36"><span class="fn">elapsed</span></a>(start), times))
+<a class="ln" id="L83" href="#L83">83</a>    }
+<a class="ln" id="L84" href="#L84">84</a>  }
+<a class="ln" id="L85" href="#L85">85</a>}
+<a class="ln" id="L86" href="#L86">86</a>
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">fn</span> <span class="fn">has_component</span>(<span class="var">cs</span>: &amp;<span class="ty">List</span>(<a href="../src/observe.taut.html#L21"><span class="ty">ObservedComponent</span></a>), <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">match</span> cs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(c, rest) =&gt; c.name == id || <a href="#L87"><span class="fn">has_component</span></a>(rest, id) }
+<a class="ln" id="L89" href="#L89">89</a>}
+<a class="ln" id="L90" href="#L90">90</a><span class="kw">fn</span> <span class="fn">with_component</span>(<span class="var">es</span>: &amp;<span class="ty">List</span>(<a href="../src/observe.taut.html#L23"><span class="ty">ObservedEntity</span></a>), <span class="var">id</span>: <span class="ty">Text</span>, <span class="var">n</span>: i64): i64 ! {overflow} {
+<a class="ln" id="L91" href="#L91">91</a>  <span class="kw">match</span> es { <span class="ty">Nil</span> =&gt; n, <span class="ty">Cons</span>(e, rest) =&gt; <a href="#L90"><span class="fn">with_component</span></a>(rest, id, <span class="kw">if</span> <a href="#L87"><span class="fn">has_component</span></a>(&amp;e.components, id) { n + <span class="num">1</span> } <span class="kw">else</span> { n }) }
+<a class="ln" id="L92" href="#L92">92</a>}
+<a class="ln" id="L93" href="#L93">93</a><span class="com">// How many entities of main's primary namespace have component `id`.</span>
+<a class="ln" id="L94" href="#L94">94</a><span class="kw">fn</span> <span class="fn">entities_with</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">id</span>: <span class="ty">Text</span>): i64 ! {div, overflow} {
+<a class="ln" id="L95" href="#L95">95</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">ns</span>: &amp;<span class="ty">ObservedNamespace</span>) =&gt; ns.primary, &amp;<a href="../src/observe.taut.html#L87"><span class="fn">observe_world</span></a>(e)) {
+<a class="ln" id="L96" href="#L96">96</a>    <span class="ty">Cons</span>(ns, _) =&gt; <a href="#L90"><span class="fn">with_component</span></a>(&amp;ns.entities, id, <span class="num">0</span>)
+<a class="ln" id="L97" href="#L97">97</a>    <span class="ty">Nil</span> =&gt; <span class="num">0</span>
+<a class="ln" id="L98" href="#L98">98</a>  }
+<a class="ln" id="L99" href="#L99">99</a>}
+<a class="ln" id="L100" href="#L100">100</a>
+<a class="ln" id="L101" href="#L101">101</a><span class="kw">fn</span> <span class="fn">sum</span>(<span class="var">xs</span>: <span class="ty">List</span>(i64), <span class="var">n</span>: i64): i64 ! {overflow} {
+<a class="ln" id="L102" href="#L102">102</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; n, <span class="ty">Cons</span>(x, t) =&gt; <a href="#L101"><span class="fn">sum</span></a>(t, n + x) }
+<a class="ln" id="L103" href="#L103">103</a>}
+<a class="ln" id="L104" href="#L104">104</a>
+<a class="ln" id="L105" href="#L105">105</a><span class="kw">fn</span> <span class="fn">per</span>(<span class="var">total</span>: i64, <span class="var">n</span>: i64): i64 ! {divzero} { <span class="kw">if</span> n == <span class="num">0</span> { <span class="num">0</span> } <span class="kw">else</span> { <span class="fn">div</span>(total, n) } }
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">fn</span> <span class="fn">per_tick</span>(<span class="var">count</span>: u64, <span class="var">ticks</span>: i64): <span class="ty">Text</span> ! {divzero, overflow} { <span class="fn">Text::of_i64</span>(<a href="#L105"><span class="fn">per</span></a>(<span class="fn">I64::of_u64</span>(count), ticks)) }
+<a class="ln" id="L107" href="#L107">107</a>
+<a class="ln" id="L108" href="#L108">108</a><span class="kw">fn</span> <span class="fn">line</span>(<span class="var">parts</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {stdout, div} { <span class="fn">print</span>(<span class="fn">concat</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, parts), <span class="str">&quot;\n&quot;</span>)) }
+<a class="ln" id="L109" href="#L109">109</a>
+<a class="ln" id="L110" href="#L110">110</a><span class="kw">fn</span> <span class="fn">measure</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">size</span>: i64): <span class="ty">Unit</span> ! {
+<a class="ln" id="L111" href="#L111">111</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L112" href="#L112">112</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
+<a class="ln" id="L113" href="#L113">113</a>} {
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">let</span> dir := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [work, <span class="str">&quot;/cells-&quot;</span>, <span class="fn">Text::of_i64</span>(size)])
+<a class="ln" id="L115" href="#L115">115</a>  <a href="#L40"><span class="fn">copy_tree</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/cells&quot;</span>), dir)
+<a class="ln" id="L116" href="#L116">116</a>  <a href="#L58"><span class="fn">field</span></a>(dir, size)
+<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">let</span> c0 := <span class="kw">perform</span> <span class="fn">monotonic_clock</span>()
+<a class="ln" id="L118" href="#L118">118</a>  <span class="kw">var</span> e := <a href="#L63"><span class="fn">built</span></a>(dir)
+<a class="ln" id="L119" href="#L119">119</a>  <span class="kw">let</span> compile := <a href="#L36"><span class="fn">elapsed</span></a>(c0)
+<a class="ln" id="L120" href="#L120">120</a>  <span class="kw">let</span> times := <a href="#L77"><span class="fn">run_for</span></a>(&amp;<span class="kw">mut</span> e, ticks, <span class="ty">Nil</span>)
+<a class="ln" id="L121" href="#L121">121</a>  <a href="#L108"><span class="fn">line</span></a>([<span class="str">&quot;size &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; entities &quot;</span>, <span class="fn">Text::of_i64</span>(<a href="#L94"><span class="fn">entities_with</span></a>(&amp;e, <span class="str">&quot;world::position&quot;</span>)),
+<a class="ln" id="L122" href="#L122">122</a>    <span class="str">&quot; compile_ms &quot;</span>, <span class="fn">Text::of_i64</span>(<span class="fn">div</span>(compile, <span class="num">1000000</span>)), <span class="str">&quot; ticks &quot;</span>, <span class="fn">Text::of_i64</span>(ticks)])
+<a class="ln" id="L123" href="#L123">123</a>  <a href="#L108"><span class="fn">line</span></a>([<span class="str">&quot;  tick_us &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; &quot;</span>, <span class="fn">List::map</span>((<span class="var">t</span>: i64) =&gt; <a href="#L38"><span class="fn">us</span></a>(t), times)), <span class="str">&quot; mean &quot;</span>, <a href="#L38"><span class="fn">us</span></a>(<a href="#L105"><span class="fn">per</span></a>(<a href="#L101"><span class="fn">sum</span></a>(times, <span class="num">0</span>), ticks))])
+<a class="ln" id="L124" href="#L124">124</a>  <a href="#L108"><span class="fn">line</span></a>([<span class="str">&quot;  per_tick instructions &quot;</span>, <a href="#L106"><span class="fn">per_tick</span></a>(e.ops, ticks), <span class="str">&quot; runs &quot;</span>, <a href="#L106"><span class="fn">per_tick</span></a>(e.runs, ticks),
+<a class="ln" id="L125" href="#L125">125</a>    <span class="str">&quot; host_operations &quot;</span>, <a href="#L106"><span class="fn">per_tick</span></a>(e.asks, ticks), <span class="str">&quot; commits &quot;</span>, <a href="#L106"><span class="fn">per_tick</span></a>(e.commits, ticks)])
+<a class="ln" id="L126" href="#L126">126</a>}
+<a class="ln" id="L127" href="#L127">127</a>
+<a class="ln" id="L128" href="#L128">128</a><span class="kw">fn</span> <span class="fn">sizes</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(i64) ! {stop, div} {
+<a class="ln" id="L129" href="#L129">129</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L130" href="#L130">130</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L131" href="#L131">131</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">match</span> <span class="kw">handle</span> { <span class="fn">parse_dec</span>(t) } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="ty">None</span> } {
+<a class="ln" id="L132" href="#L132">132</a>      <span class="ty">Some</span>(n) =&gt; <span class="ty">Cons</span>(<span class="fn">I64::of_u64</span>(n), <a href="#L128"><span class="fn">sizes</span></a>(rest))
+<a class="ln" id="L133" href="#L133">133</a>      <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(<span class="fn">concat</span>(<span class="str">&quot;not a size: &quot;</span>, t))
+<a class="ln" id="L134" href="#L134">134</a>    }
+<a class="ln" id="L135" href="#L135">135</a>  }
+<a class="ln" id="L136" href="#L136">136</a>}
+<a class="ln" id="L137" href="#L137">137</a>
+<a class="ln" id="L138" href="#L138">138</a><span class="kw">fn</span> <span class="fn">measure_all</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">xs</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {
+<a class="ln" id="L139" href="#L139">139</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L140" href="#L140">140</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
+<a class="ln" id="L141" href="#L141">141</a>} {
+<a class="ln" id="L142" href="#L142">142</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(size, rest) =&gt; { <a href="#L110"><span class="fn">measure</span></a>(root, work, ticks, size); <a href="#L138"><span class="fn">measure_all</span></a>(root, work, ticks, rest) } }
+<a class="ln" id="L143" href="#L143">143</a>}
+<a class="ln" id="L144" href="#L144">144</a>
+<a class="ln" id="L145" href="#L145">145</a><span class="com">// `map`: fixtures/mapbench at each SIZE, the number of entries of the Ordmap</span>
+<a class="ln" id="L146" href="#L146">146</a><span class="com">// in its one WorldState `Big`. Every tick of the fixture sets one key, so</span>
+<a class="ln" id="L147" href="#L147">147</a><span class="com">// the map is full after SIZE ticks: those run first and are not timed, then</span>
+<a class="ln" id="L148" href="#L148">148</a><span class="com">// TICKS ticks are, each updating one key of the full map.</span>
+<a class="ln" id="L149" href="#L149">149</a><span class="com">//   target/tauto/run-&lt;hash&gt;/target/release/bench map THIRSTY_DIR WORK_DIR TICKS SIZE...</span>
+<a class="ln" id="L150" href="#L150">150</a><span class="kw">fn</span> <span class="fn">measure_map</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">size</span>: i64): <span class="ty">Unit</span> ! {
+<a class="ln" id="L151" href="#L151">151</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L152" href="#L152">152</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
+<a class="ln" id="L153" href="#L153">153</a>} {
+<a class="ln" id="L154" href="#L154">154</a>  <a href="../src/io.taut.html#L41"><span class="fn">make_dir</span></a>(<span class="fn">concat</span>(work, <span class="str">&quot;/maps&quot;</span>))
+<a class="ln" id="L155" href="#L155">155</a>  <span class="kw">let</span> dir := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [work, <span class="str">&quot;/maps/map-&quot;</span>, <span class="fn">Text::of_i64</span>(size)])
+<a class="ln" id="L156" href="#L156">156</a>  <a href="#L40"><span class="fn">copy_tree</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/fixtures/mapbench&quot;</span>), dir)
+<a class="ln" id="L157" href="#L157">157</a>  <a href="../src/io.taut.html#L37"><span class="fn">write</span></a>(<span class="fn">concat</span>(dir, <span class="str">&quot;/map/systems/src/size.taut&quot;</span>),
+<a class="ln" id="L158" href="#L158">158</a>    <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;// Rewritten by src/bench.taut.\npub fn map_size(): i64 { &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; }\n&quot;</span>]))
+<a class="ln" id="L159" href="#L159">159</a>  <span class="kw">var</span> e := <a href="#L63"><span class="fn">built</span></a>(dir)
+<a class="ln" id="L160" href="#L160">160</a>  <span class="kw">let</span> filled := <a href="#L77"><span class="fn">run_for</span></a>(&amp;<span class="kw">mut</span> e, size, <span class="ty">Nil</span>)
+<a class="ln" id="L161" href="#L161">161</a>  <span class="kw">let</span> times := <a href="#L77"><span class="fn">run_for</span></a>(&amp;<span class="kw">mut</span> e, ticks, <span class="ty">Nil</span>)
+<a class="ln" id="L162" href="#L162">162</a>  <a href="#L108"><span class="fn">line</span></a>([<span class="str">&quot;map &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; ticks &quot;</span>, <span class="fn">Text::of_i64</span>(ticks), <span class="str">&quot; (after &quot;</span>, <span class="fn">Text::of_i64</span>(size), <span class="str">&quot; ticks that filled the map, mean &quot;</span>, <a href="#L38"><span class="fn">us</span></a>(<a href="#L105"><span class="fn">per</span></a>(<a href="#L101"><span class="fn">sum</span></a>(filled, <span class="num">0</span>), size)), <span class="str">&quot; us)&quot;</span>])
+<a class="ln" id="L163" href="#L163">163</a>  <a href="#L108"><span class="fn">line</span></a>([<span class="str">&quot;  tick_us &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; &quot;</span>, <span class="fn">List::map</span>((<span class="var">t</span>: i64) =&gt; <a href="#L38"><span class="fn">us</span></a>(t), times)), <span class="str">&quot; mean &quot;</span>, <a href="#L38"><span class="fn">us</span></a>(<a href="#L105"><span class="fn">per</span></a>(<a href="#L101"><span class="fn">sum</span></a>(times, <span class="num">0</span>), ticks))])
+<a class="ln" id="L164" href="#L164">164</a>}
+<a class="ln" id="L165" href="#L165">165</a>
+<a class="ln" id="L166" href="#L166">166</a><span class="kw">fn</span> <span class="fn">measure_maps</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">work</span>: <span class="ty">Text</span>, <span class="var">ticks</span>: i64, <span class="var">xs</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {
+<a class="ln" id="L167" href="#L167">167</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L168" href="#L168">168</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
+<a class="ln" id="L169" href="#L169">169</a>} {
+<a class="ln" id="L170" href="#L170">170</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(size, rest) =&gt; { <a href="#L150"><span class="fn">measure_map</span></a>(root, work, ticks, size); <a href="#L166"><span class="fn">measure_maps</span></a>(root, work, ticks, rest) } }
+<a class="ln" id="L171" href="#L171">171</a>}
+<a class="ln" id="L172" href="#L172">172</a>
+<a class="ln" id="L173" href="#L173">173</a><span class="kw">fn</span> <span class="fn">bench</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {
+<a class="ln" id="L174" href="#L174">174</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L175" href="#L175">175</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
+<a class="ln" id="L176" href="#L176">176</a>} {
+<a class="ln" id="L177" href="#L177">177</a>  <span class="kw">match</span> args {
+<a class="ln" id="L178" href="#L178">178</a>    <span class="ty">Cons</span>(mode, <span class="ty">Cons</span>(root, <span class="ty">Cons</span>(work, <span class="ty">Cons</span>(ticks, rest)))) =&gt; <span class="kw">if</span> mode == <span class="str">&quot;map&quot;</span> {
+<a class="ln" id="L179" href="#L179">179</a>      <span class="kw">let</span> n := <span class="kw">match</span> <a href="#L128"><span class="fn">sizes</span></a>([ticks]) { <span class="ty">Cons</span>(t, _) =&gt; t, <span class="ty">Nil</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L180" href="#L180">180</a>      <a href="#L166"><span class="fn">measure_maps</span></a>(root, work, n, <a href="#L128"><span class="fn">sizes</span></a>(rest))
+<a class="ln" id="L181" href="#L181">181</a>    } <span class="kw">else</span> { <a href="#L186"><span class="fn">bench_cells</span></a>(args) }
+<a class="ln" id="L182" href="#L182">182</a>    _ =&gt; <a href="#L186"><span class="fn">bench_cells</span></a>(args)
+<a class="ln" id="L183" href="#L183">183</a>  }
+<a class="ln" id="L184" href="#L184">184</a>}
+<a class="ln" id="L185" href="#L185">185</a>
+<a class="ln" id="L186" href="#L186">186</a><span class="kw">fn</span> <span class="fn">bench_cells</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {
+<a class="ln" id="L187" href="#L187">187</a>  fs_list_dir, fs_read, fs_read_link, fs_write, fs_create_dir, fs_stat, fs_temp_dir, fs_remove, proc_run,
+<a class="ln" id="L188" href="#L188">188</a>  monotonic_clock, stdout, stop, div, overflow, divzero,
+<a class="ln" id="L189" href="#L189">189</a>} {
+<a class="ln" id="L190" href="#L190">190</a>  <span class="kw">match</span> args {
+<a class="ln" id="L191" href="#L191">191</a>    <span class="ty">Cons</span>(root, <span class="ty">Cons</span>(work, <span class="ty">Cons</span>(ticks, rest))) =&gt; {
+<a class="ln" id="L192" href="#L192">192</a>      <span class="kw">let</span> n := <span class="kw">match</span> <a href="#L128"><span class="fn">sizes</span></a>([ticks]) { <span class="ty">Cons</span>(t, _) =&gt; t, <span class="ty">Nil</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L193" href="#L193">193</a>      <a href="#L138"><span class="fn">measure_all</span></a>(root, work, n, <a href="#L128"><span class="fn">sizes</span></a>(rest))
+<a class="ln" id="L194" href="#L194">194</a>    }
+<a class="ln" id="L195" href="#L195">195</a>    _ =&gt; <span class="kw">perform</span> <span class="fn">stop</span>(<span class="str">&quot;usage: bench [map] THIRSTY_DIR WORK_DIR TICKS SIZE...&quot;</span>)
+<a class="ln" id="L196" href="#L196">196</a>  }
+<a class="ln" id="L197" href="#L197">197</a>}
+<a class="ln" id="L198" href="#L198">198</a>
+<a class="ln" id="L199" href="#L199">199</a><span class="kw">perform</span> <span class="fn">main</span>(() =&gt; <a href="#L173"><span class="fn">bench</span></a>(<span class="kw">perform</span> <span class="fn">argv</span>()))
+<a class="ln" id="L200" href="#L200">200</a>
+</code></pre>
+</html>

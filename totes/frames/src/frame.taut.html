@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/frames/src/frame.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/frames/src/frame.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The frame as the host keeps it (docs/users-guide/rendering.md): decoded</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// from the value content hands over with `present_frame` (the render MOD</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// `Frame`), and laid out in pixels for a target of any size.</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::base
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> std::list
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span>, field, list_items, as_i64 }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Rect</span> { x: i64, y: i64, w: i64, h: i64, rgba: i64 }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Camera</span> { x: i64, y: i64, w: i64, h: i64 }
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// `rects` in drawing order, game units, y upward.</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">HostFrame</span> { camera: <a href="#L11"><span class="ty">Camera</span></a>, width: i64, height: i64, clear: i64, rects: <span class="ty">List</span>(<a href="#L10"><span class="ty">Rect</span></a>) }
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// One rectangle in pixels of the target: left, top, width, height (y downward).</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">PixelRect</span> { left: i64, top: i64, w: i64, h: i64, rgba: i64 }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// The value is read where it lies in the engine's heap (totes/repr/src/view.taut).</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// A field is an integer when its type is an integer type and its value fits i64.</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">int_at</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(i64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> <span class="fn">field</span>(&amp;h, &amp;ts, x, name) {
+<a class="ln" id="L21" href="#L21">21</a>    <span class="ty">Ok</span>(f) =&gt; <span class="kw">match</span> <span class="fn">as_i64</span>(&amp;h, f) { <span class="ty">Ok</span>(n) =&gt; <span class="ty">Ok</span>(n), <span class="ty">Err</span>(_) =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;the frame has no integer field &quot;</span>, name)) }
+<a class="ln" id="L22" href="#L22">22</a>    <span class="ty">Err</span>(_) =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;the frame has no integer field &quot;</span>, name))
+<a class="ln" id="L23" href="#L23">23</a>  }
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">fn</span> <span class="fn">rect_at</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">r</span>: <span class="ty">Handle</span>): <span class="ty">Result</span>(<a href="#L10"><span class="ty">Rect</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">match</span> #(<a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, r, <span class="str">&quot;x&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, r, <span class="str">&quot;y&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, r, <span class="str">&quot;w&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, r, <span class="str">&quot;h&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, r, <span class="str">&quot;rgba&quot;</span>)) {
+<a class="ln" id="L28" href="#L28">28</a>    #(<span class="ty">Ok</span>(x), <span class="ty">Ok</span>(y), <span class="ty">Ok</span>(w), <span class="ty">Ok</span>(height), <span class="ty">Ok</span>(rgba)) =&gt; <span class="ty">Ok</span>(<span class="ty">Rect</span> { x: x, y: y, w: w, h: height, rgba: rgba })
+<a class="ln" id="L29" href="#L29">29</a>    _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;a frame rectangle needs x, y, w, h, rgba&quot;</span>)
+<a class="ln" id="L30" href="#L30">30</a>  }
+<a class="ln" id="L31" href="#L31">31</a>}
+<a class="ln" id="L32" href="#L32">32</a>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// A loop, not a recursion: a frame of many rectangles must not deepen the stack.</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">fn</span> <span class="fn">rects_at</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Handle</span>)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L10"><span class="ty">Rect</span></a>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L35" href="#L35">35</a>  <span class="kw">var</span> rest := xs
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">var</span> seen: <span class="ty">List</span>(<a href="#L10"><span class="ty">Rect</span></a>) := <span class="ty">Nil</span>
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">var</span> failure: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">while</span> more {
+<a class="ln" id="L40" href="#L40">40</a>    <span class="kw">match</span> rest {
+<a class="ln" id="L41" href="#L41">41</a>      <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L42" href="#L42">42</a>      <span class="ty">Cons</span>(r, tail) =&gt; <span class="kw">match</span> <a href="#L26"><span class="fn">rect_at</span></a>(&amp;h, &amp;ts, r) {
+<a class="ln" id="L43" href="#L43">43</a>        <span class="ty">Err</span>(m) =&gt; { failure := <span class="ty">Some</span>(m); more := <span class="kw">false</span> }
+<a class="ln" id="L44" href="#L44">44</a>        <span class="ty">Ok</span>(rect) =&gt; { seen := <span class="ty">Cons</span>(rect, seen); rest := tail }
+<a class="ln" id="L45" href="#L45">45</a>      }
+<a class="ln" id="L46" href="#L46">46</a>    }
+<a class="ln" id="L47" href="#L47">47</a>  }
+<a class="ln" id="L48" href="#L48">48</a>  <span class="kw">match</span> failure { <span class="ty">Some</span>(m) =&gt; <span class="ty">Err</span>(m), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(seen)) }
+<a class="ln" id="L49" href="#L49">49</a>}
+<a class="ln" id="L50" href="#L50">50</a>
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// The value of a render MOD `Frame`, read where it lies in the heap. Nothing</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="com">// of the heap is kept in the result.</span>
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">decode_frame</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Result</span>(<a href="#L13"><span class="ty">HostFrame</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L54" href="#L54">54</a>  <span class="kw">let</span> listed := <span class="kw">match</span> <span class="fn">field</span>(&amp;h, &amp;ts, x, <span class="str">&quot;rects&quot;</span>) {
+<a class="ln" id="L55" href="#L55">55</a>    <span class="ty">Ok</span>(l) =&gt; <span class="kw">match</span> <span class="fn">list_items</span>(&amp;h, &amp;ts, l) { <span class="ty">Ok</span>(items) =&gt; <span class="ty">Some</span>(items), <span class="ty">Err</span>(_) =&gt; <span class="ty">None</span> }
+<a class="ln" id="L56" href="#L56">56</a>    <span class="ty">Err</span>(_) =&gt; <span class="ty">None</span>
+<a class="ln" id="L57" href="#L57">57</a>  }
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> #(<span class="fn">field</span>(&amp;h, &amp;ts, x, <span class="str">&quot;camera&quot;</span>), listed) {
+<a class="ln" id="L59" href="#L59">59</a>    #(<span class="ty">Ok</span>(cam), <span class="ty">Some</span>(items)) =&gt; <span class="kw">match</span> #(<a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, cam, <span class="str">&quot;x&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, cam, <span class="str">&quot;y&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, cam, <span class="str">&quot;w&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, cam, <span class="str">&quot;h&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;width&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;height&quot;</span>), <a href="#L19"><span class="fn">int_at</span></a>(&amp;h, &amp;ts, x, <span class="str">&quot;clear&quot;</span>)) {
+<a class="ln" id="L60" href="#L60">60</a>      #(<span class="ty">Ok</span>(cx), <span class="ty">Ok</span>(cy), <span class="ty">Ok</span>(cw), <span class="ty">Ok</span>(ch), <span class="ty">Ok</span>(width), <span class="ty">Ok</span>(height), <span class="ty">Ok</span>(clear)) =&gt; <span class="kw">if</span> cw &lt;= <span class="num">0</span> || ch &lt;= <span class="num">0</span> || width &lt;= <span class="num">0</span> || height &lt;= <span class="num">0</span> {
+<a class="ln" id="L61" href="#L61">61</a>        <span class="ty">Err</span>(<span class="str">&quot;a frame needs a positive camera and pixel size&quot;</span>)
+<a class="ln" id="L62" href="#L62">62</a>      } <span class="kw">else</span> {
+<a class="ln" id="L63" href="#L63">63</a>        <span class="kw">match</span> <a href="#L34"><span class="fn">rects_at</span></a>(&amp;h, &amp;ts, items) {
+<a class="ln" id="L64" href="#L64">64</a>          <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m)
+<a class="ln" id="L65" href="#L65">65</a>          <span class="ty">Ok</span>(rects) =&gt; <span class="ty">Ok</span>(<span class="ty">HostFrame</span> { camera: <span class="ty">Camera</span> { x: cx, y: cy, w: cw, h: ch }, width: width, height: height, clear: clear, rects: rects })
+<a class="ln" id="L66" href="#L66">66</a>        }
+<a class="ln" id="L67" href="#L67">67</a>      }
+<a class="ln" id="L68" href="#L68">68</a>      _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;a frame needs camera x, y, w, h and width, height, clear&quot;</span>)
+<a class="ln" id="L69" href="#L69">69</a>    }
+<a class="ln" id="L70" href="#L70">70</a>    _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;the presented value is not a render Frame (camera, rects)&quot;</span>)
+<a class="ln" id="L71" href="#L71">71</a>  }
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="com">// Game x to pixel column, game y to pixel row (y downward), rounding down.</span>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">fn</span> <span class="fn">column</span>(<span class="var">f</span>: &amp;<a href="#L13"><span class="ty">HostFrame</span></a>, <span class="var">x</span>: i64, <span class="var">pixels</span>: i64): i64 ! {div, overflow, divzero} { <span class="fn">div</span>((x - f.camera.x) * pixels, f.camera.w) }
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">row</span>(<span class="var">f</span>: &amp;<a href="#L13"><span class="ty">HostFrame</span></a>, <span class="var">y</span>: i64, <span class="var">pixels</span>: i64): i64 ! {div, overflow, divzero} { pixels - <span class="fn">div</span>((y - f.camera.y) * pixels, f.camera.h) }
+<a class="ln" id="L77" href="#L77">77</a>
+<a class="ln" id="L78" href="#L78">78</a><span class="com">// The rectangles of `f` in pixels of a `width` × `height` target. A rectangle</span>
+<a class="ln" id="L79" href="#L79">79</a><span class="com">// covers the pixels whose top-left corner lies inside it.</span>
+<a class="ln" id="L80" href="#L80">80</a><span class="kw">fn</span> <span class="fn">pixel_rect</span>(<span class="var">f</span>: &amp;<a href="#L13"><span class="ty">HostFrame</span></a>, <span class="var">r</span>: <a href="#L10"><span class="ty">Rect</span></a>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <a href="#L15"><span class="ty">PixelRect</span></a> ! {div, overflow, divzero} {
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">let</span> left := <a href="#L75"><span class="fn">column</span></a>(f, r.x, width)
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">let</span> right := <a href="#L75"><span class="fn">column</span></a>(f, r.x + r.w, width)
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">let</span> top := <a href="#L76"><span class="fn">row</span></a>(f, r.y + r.h, height)
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">let</span> bottom := <a href="#L76"><span class="fn">row</span></a>(f, r.y, height)
+<a class="ln" id="L85" href="#L85">85</a>  <span class="ty">PixelRect</span> { left: left, top: top, w: right - left, h: bottom - top, rgba: r.rgba }
+<a class="ln" id="L86" href="#L86">86</a>}
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">fn</span> <span class="fn">pixel_rects</span>(<span class="var">f</span>: &amp;<a href="#L13"><span class="ty">HostFrame</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="#L10"><span class="ty">Rect</span></a>), <span class="var">width</span>: i64, <span class="var">height</span>: i64): <span class="ty">List</span>(<a href="#L15"><span class="ty">PixelRect</span></a>) ! {div, overflow, divzero} {
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(r, rest) =&gt; <span class="ty">Cons</span>(<a href="#L80"><span class="fn">pixel_rect</span></a>(f, r, width, height), <a href="#L87"><span class="fn">pixel_rects</span></a>(f, rest, width, height)) }
+<a class="ln" id="L89" href="#L89">89</a>}
+<a class="ln" id="L90" href="#L90">90</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">layout</span>(<span class="var">f</span>: &amp;<a href="#L13"><span class="ty">HostFrame</span></a>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <span class="ty">List</span>(<a href="#L15"><span class="ty">PixelRect</span></a>) ! {div, overflow, divzero} {
+<a class="ln" id="L91" href="#L91">91</a>  <a href="#L87"><span class="fn">pixel_rects</span></a>(f, f.rects, width, height)
+<a class="ln" id="L92" href="#L92">92</a>}
+</code></pre>
+</html>

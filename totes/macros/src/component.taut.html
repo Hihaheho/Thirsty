@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/macros/src/component.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/macros/src/component.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::builtin::macro
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> api::entity_spec { <span class="ty">Component</span>, <span class="ty">ComponentType</span>, <span class="ty">InitValue</span>, init_bool, init_float, init_int, init_text, init_unstored }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;common.taut&quot;</span> { <span class="ty">AttrSpec</span>, local_ident, parse_component_attr }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;system.taut&quot;</span> { last_segment }
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// `@component!(&quot;feature::position&quot;) =&gt; instance Component` on a struct or an</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// enum. The data declaration stays; the macro writes `Component(Position)`</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// (`api::entity_spec`): `registered()` is the ID and type name, which the</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// engine reads from the instance's export, and `stored(value)` is the value</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// as the engine stores it. An entity or template declares the component with</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// `init(Position { x: 1, y: 2 })`.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">//</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// A field of type `i64`, `Bool`, `Float` or `Text` is stored as it is. A</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// component with a field of another type (an `Entity`, a list) can be inserted</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// by systems, but declaring it in an entity is rejected (`init_unstored`).</span>
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">helper</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">SynExpr</span> { <span class="ty">ExVar</span>(<span class="fn">Syn::global</span>(name)) }
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">call</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> { <span class="ty">ExApp</span>(<a href="#L19"><span class="fn">helper</span></a>(name), args, at) }
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">list_of</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> {
+<a class="ln" id="L24" href="#L24">24</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L25" href="#L25">25</a>    <span class="ty">Nil</span> =&gt; <a href="#L19"><span class="fn">helper</span></a>(<span class="str">&quot;Nil&quot;</span>)
+<a class="ln" id="L26" href="#L26">26</a>    <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;Cons&quot;</span>, [x, <a href="#L23"><span class="fn">list_of</span></a>(rest, at)], at)
+<a class="ln" id="L27" href="#L27">27</a>  }
+<a class="ln" id="L28" href="#L28">28</a>}
+<a class="ln" id="L29" href="#L29">29</a>
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">fn</span> <span class="fn">type_name</span>(<span class="var">t</span>: <span class="ty">SynExpr</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">match</span> t {
+<a class="ln" id="L32" href="#L32">32</a>    <span class="ty">ExVar</span>(id) =&gt; <a href="../../../totes/macros/src/system.taut.html#L111"><span class="fn">last_segment</span></a>(id.name, <span class="num">0</span>, <span class="num">0</span>)
+<a class="ln" id="L33" href="#L33">33</a>    _ =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L34" href="#L34">34</a>  }
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// One field of the stored value, read with `read`.</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">stored_field</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">ty</span>: <span class="ty">SynExpr</span>, <span class="var">read</span>: <span class="ty">SynExpr</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> ! {div} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">let</span> t := <a href="#L30"><span class="fn">type_name</span></a>(ty)
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">let</span> label := <span class="ty">ExText</span>(name, at)
+<a class="ln" id="L41" href="#L41">41</a>  <span class="kw">if</span> t == <span class="str">&quot;i64&quot;</span> { <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_int&quot;</span>, [label, read], at) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;Bool&quot;</span> { <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_bool&quot;</span>, [label, read], at) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;Float&quot;</span> { <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_float&quot;</span>, [label, read], at) } <span class="kw">else</span> <span class="kw">if</span> t == <span class="str">&quot;Text&quot;</span> { <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_text&quot;</span>, [label, read], at) } <span class="kw">else</span> {
+<a class="ln" id="L42" href="#L42">42</a>    <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_unstored&quot;</span>, [label, <span class="ty">ExText</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;field &quot;</span>, name, <span class="str">&quot; is not an i64, Bool, Float or Text: an entity cannot declare it&quot;</span>]), at)], at)
+<a class="ln" id="L43" href="#L43">43</a>  }
+<a class="ln" id="L44" href="#L44">44</a>}
+<a class="ln" id="L45" href="#L45">45</a>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">fn</span> <span class="fn">record_fields</span>(<span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynIdent</span>) × <span class="ty">SynExpr</span>), <span class="var">value</span>: <span class="ty">SynIdent</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynExpr</span>) ! {div} {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L48" href="#L48">48</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L49" href="#L49">49</a>    <span class="ty">Cons</span>(#(<span class="ty">Some</span>(n), ty), rest) =&gt; <span class="ty">Cons</span>(<a href="#L38"><span class="fn">stored_field</span></a>(n.name, ty, <span class="ty">ExField</span>(<span class="ty">ExVar</span>(value), n.name, at), at), <a href="#L46"><span class="fn">record_fields</span></a>(rest, value, at))
+<a class="ln" id="L50" href="#L50">50</a>    <span class="ty">Cons</span>(#(<span class="ty">None</span>, _), rest) =&gt; <span class="ty">Cons</span>(<a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_unstored&quot;</span>, [<span class="ty">ExText</span>(<span class="str">&quot;_&quot;</span>, at), <span class="ty">ExText</span>(<span class="str">&quot;a positional field: an entity cannot declare it&quot;</span>, at)], at), <a href="#L46"><span class="fn">record_fields</span></a>(rest, value, at))
+<a class="ln" id="L51" href="#L51">51</a>  }
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a>
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">stored_value</span>(<span class="var">variant</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">let</span> v := <span class="kw">match</span> variant { <span class="ty">None</span> =&gt; <a href="#L19"><span class="fn">helper</span></a>(<span class="str">&quot;None&quot;</span>), <span class="ty">Some</span>(name) =&gt; <a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;Some&quot;</span>, [<span class="ty">ExText</span>(name, at)], at) }
+<a class="ln" id="L56" href="#L56">56</a>  <span class="ty">ExRecord</span>(<span class="fn">Syn::global</span>(<span class="str">&quot;InitValue&quot;</span>), [#(v, <span class="str">&quot;variant&quot;</span>), #(<a href="#L23"><span class="fn">list_of</span></a>(fields, at), <span class="str">&quot;fields&quot;</span>)], at)
+<a class="ln" id="L57" href="#L57">57</a>}
+<a class="ln" id="L58" href="#L58">58</a>
+<a class="ln" id="L59" href="#L59">59</a><span class="com">// A constructor's fields bound by name for the arm of an enum.</span>
+<a class="ln" id="L60" href="#L60">60</a><span class="kw">fn</span> <span class="fn">arm_bindings</span>(<span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynIdent</span>) × <span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynPattern</span> × <span class="ty">Text</span>) {
+<a class="ln" id="L61" href="#L61">61</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">Cons</span>(#(<span class="ty">Some</span>(n), _), rest) =&gt; <span class="ty">Cons</span>(#(<span class="ty">PtBind</span>(<a href="../../../totes/macros/src/common.taut.html#L8"><span class="fn">local_ident</span></a>(<span class="fn">concat</span>(<span class="str">&quot;field_&quot;</span>, n.name), at), <span class="ty">None</span>), n.name), <a href="#L60"><span class="fn">arm_bindings</span></a>(rest, at))
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Cons</span>(#(<span class="ty">None</span>, _), rest) =&gt; <a href="#L60"><span class="fn">arm_bindings</span></a>(rest, at)
+<a class="ln" id="L65" href="#L65">65</a>  }
+<a class="ln" id="L66" href="#L66">66</a>}
+<a class="ln" id="L67" href="#L67">67</a>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">fn</span> <span class="fn">arm_fields</span>(<span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynIdent</span>) × <span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynExpr</span>) ! {div} {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L70" href="#L70">70</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L71" href="#L71">71</a>    <span class="ty">Cons</span>(#(<span class="ty">Some</span>(n), ty), rest) =&gt; <span class="ty">Cons</span>(<a href="#L38"><span class="fn">stored_field</span></a>(n.name, ty, <span class="ty">ExVar</span>(<a href="../../../totes/macros/src/common.taut.html#L8"><span class="fn">local_ident</span></a>(<span class="fn">concat</span>(<span class="str">&quot;field_&quot;</span>, n.name), at)), at), <a href="#L68"><span class="fn">arm_fields</span></a>(rest, at))
+<a class="ln" id="L72" href="#L72">72</a>    <span class="ty">Cons</span>(#(<span class="ty">None</span>, _), rest) =&gt; <span class="ty">Cons</span>(<a href="#L21"><span class="fn">call</span></a>(<span class="str">&quot;init_unstored&quot;</span>, [<span class="ty">ExText</span>(<span class="str">&quot;_&quot;</span>, at), <span class="ty">ExText</span>(<span class="str">&quot;a positional field: an entity cannot declare it&quot;</span>, at)], at), <a href="#L68"><span class="fn">arm_fields</span></a>(rest, at))
+<a class="ln" id="L73" href="#L73">73</a>  }
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a>
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">positional</span>(<span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynIdent</span>) × <span class="ty">SynExpr</span>)): <span class="ty">List</span>(<span class="ty">SynPattern</span>) {
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">match</span> fs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(_, rest) =&gt; <span class="ty">Cons</span>(<span class="ty">PtWild</span>, <a href="#L76"><span class="fn">positional</span></a>(rest)) }
+<a class="ln" id="L78" href="#L78">78</a>}
+<a class="ln" id="L79" href="#L79">79</a>
+<a class="ln" id="L80" href="#L80">80</a><span class="kw">fn</span> <span class="fn">has_names</span>(<span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynIdent</span>) × <span class="ty">SynExpr</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">match</span> fs { <span class="ty">Cons</span>(#(<span class="ty">Some</span>(_), _), _) =&gt; <span class="kw">true</span>, _ =&gt; <span class="kw">false</span> }
+<a class="ln" id="L82" href="#L82">82</a>}
+<a class="ln" id="L83" href="#L83">83</a>
+<a class="ln" id="L84" href="#L84">84</a><span class="kw">fn</span> <span class="fn">enum_arms</span>(<span class="var">model</span>: <span class="ty">SynIdent</span>, <span class="var">ctors</span>: <span class="ty">List</span>(<span class="ty">SynCtor</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynArm</span>) ! {div} {
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">match</span> ctors {
+<a class="ln" id="L86" href="#L86">86</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L87" href="#L87">87</a>    <span class="ty">Cons</span>(c, rest) =&gt; {
+<a class="ln" id="L88" href="#L88">88</a>      <span class="kw">let</span> name := <span class="fn">Syn::decl_name</span>(model, <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [model.name, <span class="str">&quot;::&quot;</span>, c.name.name]))
+<a class="ln" id="L89" href="#L89">89</a>      <span class="kw">let</span> pattern := <span class="kw">match</span> c.fields {
+<a class="ln" id="L90" href="#L90">90</a>        <span class="ty">Nil</span> =&gt; <span class="ty">PtCtor</span>(name, <span class="ty">Nil</span>)
+<a class="ln" id="L91" href="#L91">91</a>        fs =&gt; <span class="kw">if</span> <a href="#L80"><span class="fn">has_names</span></a>(fs) { <span class="ty">PtRecord</span>(name, <a href="#L60"><span class="fn">arm_bindings</span></a>(fs, at)) } <span class="kw">else</span> { <span class="ty">PtCtor</span>(name, <a href="#L76"><span class="fn">positional</span></a>(fs)) }
+<a class="ln" id="L92" href="#L92">92</a>      }
+<a class="ln" id="L93" href="#L93">93</a>      <span class="ty">Cons</span>(<span class="ty">SynArm</span> { pattern: pattern, guard: <span class="ty">None</span>, goal: <span class="ty">None</span>, body: <a href="#L54"><span class="fn">stored_value</span></a>(<span class="ty">Some</span>(c.name.name), <a href="#L68"><span class="fn">arm_fields</span></a>(c.fields, at), at) }, <a href="#L84"><span class="fn">enum_arms</span></a>(model, rest, at))
+<a class="ln" id="L94" href="#L94">94</a>    }
+<a class="ln" id="L95" href="#L95">95</a>  }
+<a class="ln" id="L96" href="#L96">96</a>}
+<a class="ln" id="L97" href="#L97">97</a>
+<a class="ln" id="L98" href="#L98">98</a><span class="kw">fn</span> <span class="fn">qualified</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L99" href="#L99">99</a>  <span class="kw">let</span> next := <span class="kw">handle</span> { i + <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; i }
+<a class="ln" id="L100" href="#L100">100</a>  <span class="kw">if</span> next &gt;= <span class="fn">Text::len</span>(t) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L101" href="#L101">101</a>    <span class="kw">match</span> #(<span class="fn">Text::byte</span>(t, i), <span class="fn">Text::byte</span>(t, next)) {
+<a class="ln" id="L102" href="#L102">102</a>      #(<span class="ty">Some</span>(<span class="num">58</span>), <span class="ty">Some</span>(<span class="num">58</span>)) =&gt; i &gt; <span class="num">0</span> &amp;&amp; <span class="kw">handle</span> { next + <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; next } &lt; <span class="fn">Text::len</span>(t)
+<a class="ln" id="L103" href="#L103">103</a>      _ =&gt; <a href="#L98"><span class="fn">qualified</span></a>(t, next)
+<a class="ln" id="L104" href="#L104">104</a>    }
+<a class="ln" id="L105" href="#L105">105</a>  }
+<a class="ln" id="L106" href="#L106">106</a>}
+<a class="ln" id="L107" href="#L107">107</a>
+<a class="ln" id="L108" href="#L108">108</a><span class="kw">fn</span> <span class="fn">declared</span>(<span class="var">d</span>: <span class="ty">SynData</span>, <span class="var">id</span>: <span class="ty">Text</span>, <span class="var">is_enum</span>: <span class="ty">Bool</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error, div} {
+<a class="ln" id="L109" href="#L109">109</a>  <span class="kw">let</span> model := d.name
+<a class="ln" id="L110" href="#L110">110</a>  <span class="kw">let</span> at := d.span
+<a class="ln" id="L111" href="#L111">111</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L98"><span class="fn">qualified</span></a>(id, <span class="num">0</span>)) { <span class="fn">Syn::error</span>(at, <span class="str">&quot;write the component ID as \&quot;feature::name\&quot;&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L112" href="#L112">112</a>    <span class="kw">let</span> value := <a href="../../../totes/macros/src/common.taut.html#L8"><span class="fn">local_ident</span></a>(<span class="str">&quot;value&quot;</span>, at)
+<a class="ln" id="L113" href="#L113">113</a>    <span class="kw">let</span> body := <span class="kw">if</span> is_enum {
+<a class="ln" id="L114" href="#L114">114</a>      <span class="ty">ExMatch</span>(<span class="ty">ExVar</span>(value), <span class="ty">None</span>, <a href="#L84"><span class="fn">enum_arms</span></a>(model, d.ctors, at), <span class="ty">None</span>, <span class="ty">None</span>, at)
+<a class="ln" id="L115" href="#L115">115</a>    } <span class="kw">else</span> {
+<a class="ln" id="L116" href="#L116">116</a>      <span class="kw">match</span> d.ctors {
+<a class="ln" id="L117" href="#L117">117</a>        <span class="ty">Cons</span>(c, _) =&gt; <a href="#L54"><span class="fn">stored_value</span></a>(<span class="ty">None</span>, <a href="#L46"><span class="fn">record_fields</span></a>(c.fields, value, at), at)
+<a class="ln" id="L118" href="#L118">118</a>        <span class="ty">Nil</span> =&gt; <a href="#L54"><span class="fn">stored_value</span></a>(<span class="ty">None</span>, <span class="ty">Nil</span>, at)
+<a class="ln" id="L119" href="#L119">119</a>      }
+<a class="ln" id="L120" href="#L120">120</a>    }
+<a class="ln" id="L121" href="#L121">121</a>    <span class="kw">let</span> registered := <span class="fn">Syn::ident_like</span>(model, <span class="str">&quot;registered&quot;</span>)
+<a class="ln" id="L122" href="#L122">122</a>    <span class="kw">let</span> stored := <span class="fn">Syn::ident_like</span>(model, <span class="str">&quot;stored&quot;</span>)
+<a class="ln" id="L123" href="#L123">123</a>    <span class="kw">let</span> id_text := <span class="ty">ExText</span>(id, at)
+<a class="ln" id="L124" href="#L124">124</a>    <span class="kw">let</span> name_text := <span class="ty">ExText</span>(model.name, at)
+<a class="ln" id="L125" href="#L125">125</a>    <span class="kw">quote</span> stmts {
+<a class="ln" id="L126" href="#L126">126</a>      <span class="kw">instance</span> <span class="ty">Component</span>($model) {
+<a class="ln" id="L127" href="#L127">127</a>        <span class="kw">fn</span> <span class="fn">$registered</span>(): <span class="ty">ComponentType</span> { <span class="ty">ComponentType</span> { id: $id_text, type_name: $name_text } }
+<a class="ln" id="L128" href="#L128">128</a>        <span class="kw">fn</span> <span class="fn">$stored</span>(<span class="var">$value</span>: $model): <span class="ty">InitValue</span> { $body }
+<a class="ln" id="L129" href="#L129">129</a>      }
+<a class="ln" id="L130" href="#L130">130</a>    }
+<a class="ln" id="L131" href="#L131">131</a>  }
+<a class="ln" id="L132" href="#L132">132</a>}
+<a class="ln" id="L133" href="#L133">133</a>
+<a class="ln" id="L134" href="#L134">134</a><span class="kw">pub</span> <span class="kw">macro</span> <span class="kw">fn</span> <span class="fn">component</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>, <span class="var">s</span>: <span class="ty">SynStmt</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error, div} {
+<a class="ln" id="L135" href="#L135">135</a>  <span class="kw">let</span> spec := <a href="../../../totes/macros/src/common.taut.html#L476"><span class="fn">parse_component_attr</span></a>(e)
+<a class="ln" id="L136" href="#L136">136</a>  <span class="kw">match</span> s {
+<a class="ln" id="L137" href="#L137">137</a>    <span class="ty">StStruct</span>(d) =&gt; <a href="#L108"><span class="fn">declared</span></a>(d, spec.name, <span class="kw">false</span>)
+<a class="ln" id="L138" href="#L138">138</a>    <span class="ty">StEnum</span>(d) =&gt; <a href="#L108"><span class="fn">declared</span></a>(d, spec.name, <span class="kw">true</span>)
+<a class="ln" id="L139" href="#L139">139</a>    other =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;component! goes on a struct or an enum&quot;</span>)
+<a class="ln" id="L140" href="#L140">140</a>  }
+<a class="ln" id="L141" href="#L141">141</a>}
+</code></pre>
+</html>

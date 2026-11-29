@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/host.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/host.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The engine's host (docs/users-guide/rendering.md 「engine と pipeline」):</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// what joins the engine's run loop (src/run.taut) to the window, the GPU</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// device and the hand-over between the engine task and the process main</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// thread (src/window.taut), for any rendering pipeline plugin</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// (totes/pipeline, `Plugin(F, S)`).</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">//</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// Threads. The program runs on the process main thread (`rust { main-thread</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// = true }` in Tauto.eure, needed by winit on macOS), which has the OS</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// default 8 MiB stack: it only opens the window, pulls events and draws. The</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// engine is deeply recursive, so it runs as a task (`executor = &quot;threads&quot;`,</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// 1024 MiB stacks): the whole run loop of src/run.taut, the running of</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// content, content compilation and the plugin's `decode`.</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">//</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// Hand-over. After each tick the engine's side reads the frame the render</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// world presented (`present_frame`) where it lies in the engine's heap (the</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// plugin's `decode`) and puts it into the `Slot` under a Mutex; the main</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// thread draws the latest one. Offscreen (`--frames`) the engine waits until</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// the previous frame is written, so every tick gets its image; on a window a</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// newer frame replaces one not drawn yet. Back the other way, key presses</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// and releases go to the run loop with the reply, which sends them to the</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// render world's inbox as `Key` values, and closing the window (or Escape)</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// makes the engine stop after its tick. A headless run has no window and no</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// device: the task runs and the main thread waits for it.</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">import</span> std::builtin::host { <span class="ty">Mutex</span>, <span class="ty">Task</span>, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, stop, wait }
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">import</span> <span class="str">&quot;run.taut&quot;</span> { <span class="ty">HostReply</span>, run_project }
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">import</span> <span class="str">&quot;window.taut&quot;</span> { <span class="ty">Output</span>, <span class="ty">Slot</span>, failed, finished, hand_over, offscreen, read_slot, wait_done, wait_drawn, windowed }
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">import</span> pipeline::pipeline { <span class="ty">Plugin</span> }
+<a class="ln" id="L33" href="#L33">33</a>
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">fn</span> <span class="fn">first_frame</span>&lt;<span class="ty">F</span>: <span class="ty">Shared</span> + <span class="ty">NoBorrow</span>, <span class="ty">S</span>: <span class="ty">Shared</span>&gt;(<span class="var">p</span>: <span class="ty">Plugin</span>(<span class="ty">F</span>, <span class="ty">S</span>), <span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Handle</span>)): <span class="ty">Option</span>(<span class="ty">Result</span>(<span class="ty">F</span>, <span class="ty">Text</span>)) ! {div, divzero, overflow} {
+<a class="ln" id="L35" href="#L35">35</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L36" href="#L36">36</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L37" href="#L37">37</a>    <span class="ty">Cons</span>(c, rest) =&gt; <span class="kw">if</span> c.fst == <span class="str">&quot;render::view&quot;</span> { <span class="ty">Some</span>((p.decode)(&amp;h, &amp;ts, c.snd)) } <span class="kw">else</span> { <a href="#L34"><span class="fn">first_frame</span></a>(p, &amp;h, &amp;ts, rest) }
+<a class="ln" id="L38" href="#L38">38</a>  }
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// The engine task's side of the hand-over.</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">fn</span> <span class="fn">exchange</span>&lt;<span class="ty">F</span>: <span class="ty">Shared</span> + <span class="ty">NoBorrow</span>, <span class="ty">S</span>: <span class="ty">Shared</span>&gt;(<span class="var">p</span>: <span class="ty">Plugin</span>(<span class="ty">F</span>, <span class="ty">S</span>), <span class="var">cell</span>: <span class="ty">Mutex</span>(<a href="../src/window.taut.html#L22"><span class="ty">Slot</span></a>(<span class="ty">F</span>)), <span class="var">every</span>: <span class="ty">Bool</span>, <span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Handle</span>)): <a href="../src/run.taut.html#L57"><span class="ty">HostReply</span></a> ! {sleep, div, divzero, overflow, mutex_claim, wait} {
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">if</span> every { <a href="../src/window.taut.html#L37"><span class="fn">wait_drawn</span></a>(cell) }
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">let</span> handed := <span class="fn">hand_over</span>(cell, <a href="#L34"><span class="fn">first_frame</span></a>(p, &amp;h, &amp;ts, frames))
+<a class="ln" id="L45" href="#L45">45</a>  <span class="ty">HostReply</span> { go_on: handed.fst, keys: handed.snd }
+<a class="ln" id="L46" href="#L46">46</a>}
+<a class="ln" id="L47" href="#L47">47</a>
+<a class="ln" id="L48" href="#L48">48</a><span class="com">// Runs the engine (`args` as src/run.taut reads them) on a task and</span>
+<a class="ln" id="L49" href="#L49">49</a><span class="com">// draws what it presents with `p` into `out`. Returns the first error of the</span>
+<a class="ln" id="L50" href="#L50">50</a><span class="com">// drawing or of the engine.</span>
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">host</span>&lt;<span class="ty">F</span>: <span class="ty">Shared</span> + <span class="ty">NoBorrow</span>, <span class="ty">S</span>: <span class="ty">Shared</span>&gt;(<span class="var">p</span>: <span class="ty">Plugin</span>(<span class="ty">F</span>, <span class="ty">S</span>), <span class="var">out</span>: <a href="../src/window.taut.html#L20"><span class="ty">Output</span></a>, <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>((), <span class="ty">Text</span>) ! {
+<a class="ln" id="L52" href="#L52">52</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
+<a class="ln" id="L53" href="#L53">53</a>  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, <span class="fn">spawn</span>(() -&gt; <span class="ty">Unit</span> ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+<a class="ln" id="L54" href="#L54">54</a>} {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">let</span> every := <span class="kw">match</span> out { <span class="ty">Offscreen</span>(_, _) =&gt; <span class="kw">true</span>, <span class="ty">Window</span>(_) =&gt; <span class="kw">false</span> }
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> cell := <span class="kw">perform</span> <span class="fn">mutex_new</span>(<span class="ty">Slot</span> { frame: <span class="ty">None</span>, seq: <span class="num">0</span>, done: <span class="kw">false</span>, closing: <span class="kw">false</span>, error: <span class="ty">None</span>, keys: <span class="ty">Nil</span> })
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">let</span> engine := <span class="kw">perform</span> <span class="fn">spawn</span>(() =&gt; {
+<a class="ln" id="L58" href="#L58">58</a>    <span class="kw">handle</span> {
+<a class="ln" id="L59" href="#L59">59</a>      <a href="../src/run.taut.html#L315"><span class="fn">run_project</span></a>(args, <span class="kw">true</span>, <span class="fn">not</span>(every), (<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Handle</span>)) =&gt; <a href="#L42"><span class="fn">exchange</span></a>(p, cell, every, &amp;h, &amp;ts, frames))
+<a class="ln" id="L60" href="#L60">60</a>    } <span class="kw">with</span> {
+<a class="ln" id="L61" href="#L61">61</a>      <span class="fn">stop</span>(m) =&gt; <a href="../src/window.taut.html#L47"><span class="fn">failed</span></a>(cell, m)
+<a class="ln" id="L62" href="#L62">62</a>    }
+<a class="ln" id="L63" href="#L63">63</a>    <a href="../src/window.taut.html#L42"><span class="fn">finished</span></a>(cell)
+<a class="ln" id="L64" href="#L64">64</a>  })
+<a class="ln" id="L65" href="#L65">65</a>  <span class="com">// Joined through the Slot (`done`), not the handle: an affine handle</span>
+<a class="ln" id="L66" href="#L66">66</a>  <span class="com">// cannot stay live across the drawing code, which performs div and overflow.</span>
+<a class="ln" id="L67" href="#L67">67</a>  <span class="fn">Task::detach</span>(engine)
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">let</span> drawn := <span class="kw">match</span> out { <span class="ty">Offscreen</span>(dir, size) =&gt; <a href="../src/window.taut.html#L100"><span class="fn">offscreen</span></a>(p, cell, dir, size), <span class="ty">Window</span>(size) =&gt; <a href="../src/window.taut.html#L209"><span class="fn">windowed</span></a>(p, cell, size) }
+<a class="ln" id="L69" href="#L69">69</a>  <a href="../src/window.taut.html#L59"><span class="fn">wait_done</span></a>(cell)
+<a class="ln" id="L70" href="#L70">70</a>  <span class="kw">match</span> #(drawn, <a href="../src/window.taut.html#L27"><span class="fn">read_slot</span></a>(cell).error) {
+<a class="ln" id="L71" href="#L71">71</a>    #(<span class="ty">Err</span>(e), _) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L72" href="#L72">72</a>    #(_, <span class="ty">Some</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L73" href="#L73">73</a>    _ =&gt; <span class="ty">Ok</span>(#())
+<a class="ln" id="L74" href="#L74">74</a>  }
+<a class="ln" id="L75" href="#L75">75</a>}
+<a class="ln" id="L76" href="#L76">76</a>
+<a class="ln" id="L77" href="#L77">77</a><span class="com">// No window, no device: the engine on a task, its frames dropped.</span>
+<a class="ln" id="L78" href="#L78">78</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">headless</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>((), <span class="ty">Text</span>) ! {
+<a class="ln" id="L79" href="#L79">79</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout, stderr, overflow,
+<a class="ln" id="L80" href="#L80">80</a>  sleep, div, mutex_claim, mutex_new, <span class="fn">spawn</span>(() -&gt; <span class="ty">Unit</span> ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait} {
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">let</span> cell := <span class="kw">perform</span> <span class="fn">mutex_new</span>(<span class="ty">Slot</span> { frame: <span class="ty">None</span>, seq: <span class="num">0</span>, done: <span class="kw">false</span>, closing: <span class="kw">false</span>, error: <span class="ty">None</span>, keys: <span class="ty">Nil</span> })
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">let</span> engine := <span class="kw">perform</span> <span class="fn">spawn</span>(() =&gt; {
+<a class="ln" id="L83" href="#L83">83</a>    <span class="kw">handle</span> {
+<a class="ln" id="L84" href="#L84">84</a>      <a href="../src/run.taut.html#L315"><span class="fn">run_project</span></a>(args, <span class="kw">false</span>, <span class="kw">false</span>, (<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Handle</span>)) =&gt; <span class="ty">HostReply</span> { go_on: <span class="kw">true</span>, keys: <span class="ty">Nil</span> })
+<a class="ln" id="L85" href="#L85">85</a>    } <span class="kw">with</span> {
+<a class="ln" id="L86" href="#L86">86</a>      <span class="fn">stop</span>(m) =&gt; <a href="#L95"><span class="fn">failed_unit</span></a>(cell, m)
+<a class="ln" id="L87" href="#L87">87</a>    }
+<a class="ln" id="L88" href="#L88">88</a>    <a href="#L96"><span class="fn">finished_unit</span></a>(cell)
+<a class="ln" id="L89" href="#L89">89</a>  })
+<a class="ln" id="L90" href="#L90">90</a>  <span class="fn">Task::detach</span>(engine)
+<a class="ln" id="L91" href="#L91">91</a>  <a href="../src/window.taut.html#L59"><span class="fn">wait_done</span></a>(cell)
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">match</span> <a href="../src/window.taut.html#L27"><span class="fn">read_slot</span></a>(cell).error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(#()) }
+<a class="ln" id="L93" href="#L93">93</a>}
+<a class="ln" id="L94" href="#L94">94</a>
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">fn</span> <span class="fn">failed_unit</span>(<span class="var">cell</span>: <span class="ty">Mutex</span>(<a href="../src/window.taut.html#L22"><span class="ty">Slot</span></a>(<span class="ty">Unit</span>)), <span class="var">m</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {mutex_claim, wait} { <a href="../src/window.taut.html#L47"><span class="fn">failed</span></a>(cell, m) }
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">fn</span> <span class="fn">finished_unit</span>(<span class="var">cell</span>: <span class="ty">Mutex</span>(<a href="../src/window.taut.html#L22"><span class="ty">Slot</span></a>(<span class="ty">Unit</span>))): <span class="ty">Unit</span> ! {mutex_claim, wait} { <a href="../src/window.taut.html#L42"><span class="fn">finished</span></a>(cell) }
+</code></pre>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/pipelines.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/pipelines.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The rendering pipeline plugins linked into the engine, by name</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// (docs/users-guide/rendering.md 「pipeline を足す」). A plugin is a tote</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// linked at build time: adding one is a dependency</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// line in Tauto.eure and a line in `draw_with` below (its name then shows up</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// in `available`). Choosing plugins from the game's own</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// dependencies comes with the planned &quot;MODs as dependencies&quot; change.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, fs_write_bytes, monotonic_clock, mutex_claim, mutex_new, proc_run, sleep, spawn, stderr, stdout, wait }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;host.taut&quot;</span> { host }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;window.taut&quot;</span> { <span class="ty">Output</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> rects::rects { rects_plugin }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> iso::iso { iso_plugin }
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// Runs the engine drawing with the plugin `name`; `None`: no such plugin.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">draw_with</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">out</span>: <a href="../src/window.taut.html#L20"><span class="ty">Output</span></a>, <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<span class="ty">Result</span>((), <span class="ty">Text</span>)) ! {
+<a class="ln" id="L15" href="#L15">15</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_create_dir, fs_temp_dir, fs_remove, proc_run, fs_write, fs_rename, stdout,
+<a class="ln" id="L16" href="#L16">16</a>  stderr, sleep, fs_write_bytes, div, divzero, overflow, mutex_claim, mutex_new, <span class="fn">spawn</span>(() -&gt; <span class="ty">Unit</span> ! {div, divzero, fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, monotonic_clock, mutex_claim, overflow, proc_run, sleep, stderr, stdout, wait}), wait,
+<a class="ln" id="L17" href="#L17">17</a>} {
+<a class="ln" id="L18" href="#L18">18</a>  <span class="kw">match</span> name {
+<a class="ln" id="L19" href="#L19">19</a>    <span class="str">&quot;rects&quot;</span> =&gt; <span class="ty">Some</span>(<a href="../src/host.taut.html#L51"><span class="fn">host</span></a>(<span class="fn">rects_plugin</span>(), out, args))
+<a class="ln" id="L20" href="#L20">20</a>    <span class="str">&quot;iso&quot;</span> =&gt; <span class="ty">Some</span>(<a href="../src/host.taut.html#L51"><span class="fn">host</span></a>(<span class="fn">iso_plugin</span>(), out, args))
+<a class="ln" id="L21" href="#L21">21</a>    other =&gt; <span class="ty">None</span>
+<a class="ln" id="L22" href="#L22">22</a>  }
+<a class="ln" id="L23" href="#L23">23</a>}
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// The names `draw_with` knows, for the error on an unknown one.</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">available</span>(): <span class="ty">List</span>(<span class="ty">Text</span>) { [<span class="str">&quot;rects&quot;</span>, <span class="str">&quot;iso&quot;</span>] }
+</code></pre>
+</html>

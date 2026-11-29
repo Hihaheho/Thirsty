@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/transfer.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/transfer.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::map
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span>, <span class="ty">NIndirect</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;pages.taut&quot;</span> { <span class="ty">Heap</span>, <span class="ty">Owner</span>, owner }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;pool.taut&quot;</span> { <span class="ty">Pool</span>, take, give }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;memory.taut&quot;</span> { read_word, write_word, copy_words, size }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;descriptor.taut&quot;</span> { <span class="ty">Field</span>, <span class="ty">Variant</span>, <span class="ty">Descriptor</span>, no_row }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;types.taut&quot;</span> { <span class="ty">Types</span>, find, find_at, find_ref, number_at, row_ref, row_of, host_base, host_function, capture_types }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// A row has no header. Box and StringBox each own a reference count.</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Object</span> { <span class="ty">Box</span>(<span class="ty">NTy</span>), <span class="ty">StringBox</span>, <span class="ty">ClosureBox</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// A type in a task comes with its number among the rows (types.taut</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// `find_at`): the walk searches for the root type and for no field's type.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">enum</span> <span class="ty">Task</span> { <span class="ty">Row</span>(<span class="ty">NTy</span>, u64, u64, u64), <span class="ty">Link</span>(<a href="#L11"><span class="ty">Object</span></a>, u64, u64, u64) }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">External</span> { obj: <a href="#L11"><span class="ty">Object</span></a>, addr: u64 }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub</span> <span class="kw">struct</span> <span class="ty">References</span> { borrow_words: <span class="ty">Vec</span>(u64), entries: <span class="ty">Vec</span>(<a href="#L15"><span class="ty">External</span></a>), controls: <span class="ty">Vec</span>(u64) }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">references</span>(): <a href="#L16"><span class="ty">References</span></a> { <span class="ty">References</span> { borrow_words: <span class="fn">Vec::new</span>(), entries: <span class="fn">Vec::new</span>(), controls: <span class="fn">Vec::new</span>() } }
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">word</span>(<span class="var">h</span>: &amp;<a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">at</span>: u64): u64 {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;h.mem, at) { <span class="ty">Some</span>(w) =&gt; w, <span class="ty">None</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L21" href="#L21">21</a>}
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">put</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">at</span>: u64, <span class="var">value</span>: u64): <span class="ty">Unit</span> { <span class="kw">let</span> ok := <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> h.mem, at, value) }
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">object_size</span>(<span class="var">h</span>: &amp;<a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">obj</span>: <a href="#L11"><span class="ty">Object</span></a>, <span class="var">row</span>: u64, <span class="var">base</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">match</span> obj {
+<a class="ln" id="L26" href="#L26">26</a>    <span class="ty">ClosureBox</span> =&gt; <span class="kw">match</span> <a href="#L496"><span class="fn">capture_fields</span></a>(
+<a class="ln" id="L27" href="#L27">27</a>      &amp;ts,
+<a class="ln" id="L28" href="#L28">28</a>      <a href="#L19"><span class="fn">word</span></a>(&amp;h, base + <span class="num">1</span>)
+<a class="ln" id="L29" href="#L29">29</a>    ) { <span class="ty">Some</span>(pair) =&gt; <span class="ty">Some</span>(<span class="num">2</span> + pair.fst), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L30" href="#L30">30</a>    <span class="ty">StringBox</span> =&gt; <span class="ty">Some</span>(<span class="num">3</span> + <span class="fn">U64::shr</span>(<a href="#L19"><span class="fn">word</span></a>(&amp;h, base + <span class="num">1</span>), <span class="num">3</span>))
+<a class="ln" id="L31" href="#L31">31</a>    <span class="ty">Box</span>(t) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L212"><span class="fn">row_ref</span></a>(&amp;ts, <a href="../../../totes/repr/src/types.taut.html#L202"><span class="fn">number_at</span></a>(&amp;ts, row, &amp;t)) { <span class="ty">Some</span>(d) =&gt; <span class="ty">Some</span>(<span class="num">1</span> + d.words), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L32" href="#L32">32</a>  }
+<a class="ln" id="L33" href="#L33">33</a>}
+<a class="ln" id="L34" href="#L34">34</a>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// The tag of the value of `d` at `at` (a pair has one variant).</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">fn</span> <span class="fn">tag_at</span>(<span class="var">h</span>: &amp;<a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">d</span>: &amp;<a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, <span class="var">at</span>: u64): u64 { <span class="kw">match</span> d.ty { <span class="ty">NPair</span>(_, _) =&gt; <span class="num">0</span>, _ =&gt; <a href="#L19"><span class="fn">word</span></a>(&amp;h, at) } }
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// The fields of variant `i`, lent; `None` for a tag that is not a variant.</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">variant_fields</span>(<span class="var">vs</span>: &amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L14"><span class="ty">Variant</span></a>), <span class="var">i</span>: u64): <span class="ty">Option</span>(&amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>)) ! {overflow} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">match</span> vs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(v, rest) =&gt; <span class="kw">if</span> i == <span class="num">0</span> { <span class="ty">Some</span>(&amp;v.fields) } <span class="kw">else</span> { <a href="#L38"><span class="fn">variant_fields</span></a>(rest, i - <span class="num">1</span>) } }
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a>
+<a class="ln" id="L42" href="#L42">42</a><span class="com">// The tasks of the fields `fs`, pushed so that the first field is on top.</span>
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">fn</span> <span class="fn">visit_fields</span>(<span class="var">fs</span>: &amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>), <span class="var">src</span>: u64, <span class="var">dst</span>: u64, <span class="var">work</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(<a href="#L14"><span class="ty">Task</span></a>)): <span class="ty">Unit</span> ! {overflow} {
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">Cons</span>(f, rest) =&gt; {
+<a class="ln" id="L47" href="#L47">47</a>      <a href="#L43"><span class="fn">visit_fields</span></a>(rest, src, dst, &amp;<span class="kw">mut</span> work)
+<a class="ln" id="L48" href="#L48">48</a>      <span class="kw">let</span> a := src + f.offset
+<a class="ln" id="L49" href="#L49">49</a>      <span class="kw">let</span> b := dst + f.offset
+<a class="ln" id="L50" href="#L50">50</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <span class="kw">match</span> f.storage { <span class="ty">NDirect</span> =&gt; <a href="#L14"><span class="ty">Row</span></a>(f.ty, f.row, a, b), _ =&gt; <a href="#L14"><span class="ty">Link</span></a>(<a href="#L11"><span class="ty">Box</span></a>(f.ty), f.row, a, b) })
+<a class="ln" id="L51" href="#L51">51</a>    }
+<a class="ln" id="L52" href="#L52">52</a>  }
+<a class="ln" id="L53" href="#L53">53</a>}
+<a class="ln" id="L54" href="#L54">54</a>
+<a class="ln" id="L55" href="#L55">55</a><span class="com">// Both walks use a work list so that a boxed List does not consume the host</span>
+<a class="ln" id="L56" href="#L56">56</a><span class="com">// call stack. Existing store links retained by a fiber are recorded there.</span>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_out</span>(
+<a class="ln" id="L58" href="#L58">58</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L59" href="#L59">59</a>  <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>,
+<a class="ln" id="L60" href="#L60">60</a>  <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L61" href="#L61">61</a>  <span class="var">ty</span>: <span class="ty">NTy</span>,
+<a class="ln" id="L62" href="#L62">62</a>  <span class="var">src</span>: u64,
+<a class="ln" id="L63" href="#L63">63</a>  <span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>,
+<a class="ln" id="L64" href="#L64">64</a>  <span class="var">fiber</span>: <span class="ty">Bool</span>
+<a class="ln" id="L65" href="#L65">65</a>): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L66" href="#L66">66</a>  <a href="#L151"><span class="fn">transfer</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, ty, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), src, &amp;<span class="kw">mut</span> refs, fiber, <span class="ty">None</span>, <span class="kw">false</span>)
+<a class="ln" id="L67" href="#L67">67</a>}
+<a class="ln" id="L68" href="#L68">68</a>
+<a class="ln" id="L69" href="#L69">69</a><span class="com">// The same for a value whose descriptor the caller holds (`d` is of `ts`).</span>
+<a class="ln" id="L70" href="#L70">70</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_out_of</span>(
+<a class="ln" id="L71" href="#L71">71</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">d</span>: &amp;<a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, <span class="var">src</span>: u64, <span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>, <span class="var">fiber</span>: <span class="ty">Bool</span>
+<a class="ln" id="L72" href="#L72">72</a>): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L73" href="#L73">73</a>  <a href="#L151"><span class="fn">transfer</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, d.ty, d.id, src, &amp;<span class="kw">mut</span> refs, fiber, <span class="ty">None</span>, <span class="kw">false</span>)
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a>
+<a class="ln" id="L76" href="#L76">76</a><span class="com">// dst is an unoccupied row of a store chunk. Publish it only on success.</span>
+<a class="ln" id="L77" href="#L77">77</a><span class="com">// The chunk header and the storage for the row stay caller-owned.</span>
+<a class="ln" id="L78" href="#L78">78</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_row</span>(
+<a class="ln" id="L79" href="#L79">79</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">src</span>: u64, <span class="var">dst</span>: u64
+<a class="ln" id="L80" href="#L80">80</a>): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">var</span> refs := <a href="#L17"><span class="fn">references</span></a>()
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">match</span> <a href="#L151"><span class="fn">transfer</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, ty, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), src, &amp;<span class="kw">mut</span> refs, <span class="kw">false</span>, <span class="ty">Some</span>(dst), <span class="kw">false</span>) {
+<a class="ln" id="L83" href="#L83">83</a>    <span class="ty">Ok</span>(_) =&gt; <span class="ty">Ok</span>(())
+<a class="ln" id="L84" href="#L84">84</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L85" href="#L85">85</a>  }
+<a class="ln" id="L86" href="#L86">86</a>}
+<a class="ln" id="L87" href="#L87">87</a><span class="com">// The same for a row whose descriptor the caller holds (`d` is of `ts`).</span>
+<a class="ln" id="L88" href="#L88">88</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_row_of</span>(
+<a class="ln" id="L89" href="#L89">89</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">d</span>: &amp;<a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, <span class="var">src</span>: u64, <span class="var">dst</span>: u64
+<a class="ln" id="L90" href="#L90">90</a>): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L91" href="#L91">91</a>  <span class="kw">var</span> refs := <a href="#L17"><span class="fn">references</span></a>()
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">match</span> <a href="#L151"><span class="fn">transfer</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, d.ty, d.id, src, &amp;<span class="kw">mut</span> refs, <span class="kw">false</span>, <span class="ty">Some</span>(dst), <span class="kw">false</span>) {
+<a class="ln" id="L93" href="#L93">93</a>    <span class="ty">Ok</span>(_) =&gt; <span class="ty">Ok</span>(())
+<a class="ln" id="L94" href="#L94">94</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L95" href="#L95">95</a>  }
+<a class="ln" id="L96" href="#L96">96</a>}
+<a class="ln" id="L97" href="#L97">97</a>
+<a class="ln" id="L98" href="#L98">98</a><span class="com">// The copies a transfer has made of transient boxes, old address → new, so</span>
+<a class="ln" id="L99" href="#L99">99</a><span class="com">// that a box reached twice is copied once: pairs in one vector, found by</span>
+<a class="ln" id="L100" href="#L100">100</a><span class="com">// open addressing (an old address is never 0; at most half the pairs are in</span>
+<a class="ln" id="L101" href="#L101">101</a><span class="com">// use). An ordered map costs a path of new nodes for every box moved.</span>
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">fn</span> <span class="fn">copy_slot</span>(<span class="var">v</span>: &amp;<span class="ty">Vec</span>(u64), <span class="var">old</span>: u64): u64 ! {div, overflow} {
+<a class="ln" id="L103" href="#L103">103</a>  <span class="kw">let</span> mask := <span class="fn">U64::shr</span>(<span class="fn">Vec::len</span>(&amp;v), <span class="num">1</span>) - <span class="num">1</span>
+<a class="ln" id="L104" href="#L104">104</a>  <span class="kw">var</span> i := <span class="fn">U64::and</span>(old, mask)
+<a class="ln" id="L105" href="#L105">105</a>  <span class="kw">var</span> looking := <span class="kw">true</span>
+<a class="ln" id="L106" href="#L106">106</a>  <span class="kw">while</span> looking {
+<a class="ln" id="L107" href="#L107">107</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;v, i * <span class="num">2</span>) {
+<a class="ln" id="L108" href="#L108">108</a>      <span class="ty">Some</span>(k) =&gt; <span class="kw">if</span> k == old || k == <span class="num">0</span> { looking := <span class="kw">false</span> } <span class="kw">else</span> { i := <span class="fn">U64::and</span>(i + <span class="num">1</span>, mask) }
+<a class="ln" id="L109" href="#L109">109</a>      <span class="ty">None</span> =&gt; { looking := <span class="kw">false</span> }
+<a class="ln" id="L110" href="#L110">110</a>    }
+<a class="ln" id="L111" href="#L111">111</a>  }
+<a class="ln" id="L112" href="#L112">112</a>  i * <span class="num">2</span>
+<a class="ln" id="L113" href="#L113">113</a>}
+<a class="ln" id="L114" href="#L114">114</a><span class="kw">fn</span> <span class="fn">copy_of</span>(<span class="var">v</span>: &amp;<span class="ty">Vec</span>(u64), <span class="var">old</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L115" href="#L115">115</a>  <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;v) == <span class="num">0</span> { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L116" href="#L116">116</a>    <span class="kw">let</span> at := <a href="#L102"><span class="fn">copy_slot</span></a>(&amp;v, old)
+<a class="ln" id="L117" href="#L117">117</a>    <span class="kw">match</span> #(<span class="fn">Vec::get</span>(&amp;v, at), <span class="fn">Vec::get</span>(&amp;v, at + <span class="num">1</span>)) {
+<a class="ln" id="L118" href="#L118">118</a>      #(<span class="ty">Some</span>(k), <span class="ty">Some</span>(fresh)) =&gt; <span class="kw">if</span> k == old { <span class="ty">Some</span>(fresh) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L119" href="#L119">119</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L120" href="#L120">120</a>    }
+<a class="ln" id="L121" href="#L121">121</a>  }
+<a class="ln" id="L122" href="#L122">122</a>}
+<a class="ln" id="L123" href="#L123">123</a><span class="kw">fn</span> <span class="fn">put_copy</span>(<span class="var">v</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u64), <span class="var">old</span>: u64, <span class="var">fresh</span>: u64): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L124" href="#L124">124</a>  <span class="kw">let</span> at := <a href="#L102"><span class="fn">copy_slot</span></a>(&amp;v, old)
+<a class="ln" id="L125" href="#L125">125</a>  <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> v, at) { <span class="ty">Some</span>(k) =&gt; { *k := old }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> v, at + <span class="num">1</span>) { <span class="ty">Some</span>(x) =&gt; { *x := fresh }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L127" href="#L127">127</a>}
+<a class="ln" id="L128" href="#L128">128</a><span class="com">// `v`, holding `used` pairs, with the pair of `old` and `fresh` added.</span>
+<a class="ln" id="L129" href="#L129">129</a><span class="kw">fn</span> <span class="fn">with_copy</span>(<span class="var">v</span>: <span class="ty">Vec</span>(u64), <span class="var">used</span>: u64, <span class="var">old</span>: u64, <span class="var">fresh</span>: u64): <span class="ty">Vec</span>(u64) ! {div, overflow} {
+<a class="ln" id="L130" href="#L130">130</a>  <span class="kw">if</span> (used + <span class="num">1</span>) * <span class="num">4</span> &lt;= <span class="fn">Vec::len</span>(&amp;v) {
+<a class="ln" id="L131" href="#L131">131</a>    <span class="kw">var</span> same := v
+<a class="ln" id="L132" href="#L132">132</a>    <a href="#L123"><span class="fn">put_copy</span></a>(&amp;<span class="kw">mut</span> same, old, fresh)
+<a class="ln" id="L133" href="#L133">133</a>    same
+<a class="ln" id="L134" href="#L134">134</a>  } <span class="kw">else</span> {
+<a class="ln" id="L135" href="#L135">135</a>    <span class="kw">let</span> words := <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;v) == <span class="num">0</span> { <span class="num">32</span> } <span class="kw">else</span> { <span class="fn">Vec::len</span>(&amp;v) * <span class="num">2</span> }
+<a class="ln" id="L136" href="#L136">136</a>    <span class="kw">var</span> bigger: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L137" href="#L137">137</a>    <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;bigger) &lt; words { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> bigger, <span class="num">0</span>) }
+<a class="ln" id="L138" href="#L138">138</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L139" href="#L139">139</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;v) {
+<a class="ln" id="L140" href="#L140">140</a>      <span class="kw">match</span> #(<span class="fn">Vec::get</span>(&amp;v, i), <span class="fn">Vec::get</span>(&amp;v, i + <span class="num">1</span>)) {
+<a class="ln" id="L141" href="#L141">141</a>        #(<span class="ty">Some</span>(k), <span class="ty">Some</span>(x)) =&gt; <span class="kw">if</span> k != <span class="num">0</span> { <a href="#L123"><span class="fn">put_copy</span></a>(&amp;<span class="kw">mut</span> bigger, k, x) }
+<a class="ln" id="L142" href="#L142">142</a>        _ =&gt; {}
+<a class="ln" id="L143" href="#L143">143</a>      }
+<a class="ln" id="L144" href="#L144">144</a>      i := i + <span class="num">2</span>
+<a class="ln" id="L145" href="#L145">145</a>    }
+<a class="ln" id="L146" href="#L146">146</a>    <a href="#L123"><span class="fn">put_copy</span></a>(&amp;<span class="kw">mut</span> bigger, old, fresh)
+<a class="ln" id="L147" href="#L147">147</a>    bigger
+<a class="ln" id="L148" href="#L148">148</a>  }
+<a class="ln" id="L149" href="#L149">149</a>}
+<a class="ln" id="L150" href="#L150">150</a>
+<a class="ln" id="L151" href="#L151">151</a><span class="kw">fn</span> <span class="fn">transfer</span>(
+<a class="ln" id="L152" href="#L152">152</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">row</span>: u64, <span class="var">src</span>: u64,
+<a class="ln" id="L153" href="#L153">153</a>  <span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>, <span class="var">fiber</span>: <span class="ty">Bool</span>, <span class="var">destination</span>: <span class="ty">Option</span>(u64), <span class="var">parked</span>: <span class="ty">Bool</span>
+<a class="ln" id="L154" href="#L154">154</a>): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L155" href="#L155">155</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L212"><span class="fn">row_ref</span></a>(&amp;ts, <a href="../../../totes/repr/src/types.taut.html#L202"><span class="fn">number_at</span></a>(&amp;ts, row, &amp;ty)) {
+<a class="ln" id="L156" href="#L156">156</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;missing root descriptor&quot;</span>)
+<a class="ln" id="L157" href="#L157">157</a>    <span class="ty">Some</span>(root) =&gt; <span class="kw">if</span> <span class="kw">match</span> destination {
+<a class="ln" id="L158" href="#L158">158</a>      <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L159" href="#L159">159</a>      <span class="ty">Some</span>(dst) =&gt; {
+<a class="ln" id="L160" href="#L160">160</a>        <span class="kw">let</span> limit := <a href="../../../totes/repr/src/memory.taut.html#L6"><span class="fn">size</span></a>(&amp;h.mem)
+<a class="ln" id="L161" href="#L161">161</a>        dst &gt; limit || src &gt; limit || root.words &gt; limit - dst || root.words &gt; limit - src ||
+<a class="ln" id="L162" href="#L162">162</a>          (root.words &gt; <span class="num">0</span> &amp;&amp; (<span class="kw">if</span> dst &gt;= src { dst - src &lt; root.words } <span class="kw">else</span> { src - dst &lt; root.words }))
+<a class="ln" id="L163" href="#L163">163</a>      }
+<a class="ln" id="L164" href="#L164">164</a>    } { <span class="ty">Err</span>(<span class="str">&quot;invalid or overlapping row&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L165" href="#L165">165</a>      <span class="kw">var</span> allocations: <span class="ty">List</span>(u64 × u64) := <span class="ty">Nil</span>
+<a class="ln" id="L166" href="#L166">166</a>      <span class="kw">var</span> copied: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L167" href="#L167">167</a>      <span class="kw">var</span> copies: u64 := <span class="num">0</span>
+<a class="ln" id="L168" href="#L168">168</a>      <span class="kw">var</span> retains: <span class="ty">List</span>(u64) := <span class="ty">Nil</span>
+<a class="ln" id="L169" href="#L169">169</a>      <span class="kw">let</span> original_refs := <span class="fn">Vec::len</span>(&amp;refs.entries)
+<a class="ln" id="L170" href="#L170">170</a>      <span class="kw">let</span> original_borrows := <span class="fn">Vec::len</span>(&amp;refs.borrow_words)
+<a class="ln" id="L171" href="#L171">171</a>      <span class="kw">let</span> original_controls := <span class="fn">Vec::len</span>(&amp;refs.controls)
+<a class="ln" id="L172" href="#L172">172</a>      <span class="kw">let</span> base := <span class="kw">match</span> destination {
+<a class="ln" id="L173" href="#L173">173</a>        <span class="ty">Some</span>(dst) =&gt; dst
+<a class="ln" id="L174" href="#L174">174</a>        <span class="ty">None</span> =&gt; {
+<a class="ln" id="L175" href="#L175">175</a>          <span class="kw">let</span> fresh := <a href="../../../totes/repr/src/pool.taut.html#L34"><span class="fn">take</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, root.words + <span class="num">1</span>)
+<a class="ln" id="L176" href="#L176">176</a>          allocations := [#(fresh, root.words + <span class="num">1</span>)]
+<a class="ln" id="L177" href="#L177">177</a>          <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh, <span class="num">1</span>)
+<a class="ln" id="L178" href="#L178">178</a>          fresh
+<a class="ln" id="L179" href="#L179">179</a>        }
+<a class="ln" id="L180" href="#L180">180</a>      }
+<a class="ln" id="L181" href="#L181">181</a>      <span class="kw">let</span> target := <span class="kw">match</span> destination { <span class="ty">Some</span>(dst) =&gt; dst, <span class="ty">None</span> =&gt; base + <span class="num">1</span> }
+<a class="ln" id="L182" href="#L182">182</a>      <span class="kw">var</span> work: <span class="ty">Vec</span>(<a href="#L14"><span class="ty">Task</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L183" href="#L183">183</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L14"><span class="ty">Row</span></a>(ty, root.id, src, target))
+<a class="ln" id="L184" href="#L184">184</a>      <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L185" href="#L185">185</a>      <span class="kw">var</span> go := <span class="kw">true</span>
+<a class="ln" id="L186" href="#L186">186</a>      <span class="kw">while</span> go {
+<a class="ln" id="L187" href="#L187">187</a>        <span class="kw">match</span> <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> work) {
+<a class="ln" id="L188" href="#L188">188</a>          <span class="ty">None</span> =&gt; { go := <span class="kw">false</span> }
+<a class="ln" id="L189" href="#L189">189</a>          <span class="ty">Some</span>(task) =&gt; {
+<a class="ln" id="L190" href="#L190">190</a>            <span class="kw">match</span> task {
+<a class="ln" id="L191" href="#L191">191</a>              <span class="ty">Link</span>(obj, row, a, b) =&gt; {
+<a class="ln" id="L192" href="#L192">192</a>                <span class="kw">let</span> old := <a href="#L19"><span class="fn">word</span></a>(&amp;h, a)
+<a class="ln" id="L193" href="#L193">193</a>                <span class="kw">let</span> count := <a href="#L19"><span class="fn">word</span></a>(&amp;h, old)
+<a class="ln" id="L194" href="#L194">194</a>                <span class="kw">let</span> region := <a href="../../../totes/repr/src/pages.taut.html#L26"><span class="fn">owner</span></a>(&amp;h, old)
+<a class="ln" id="L195" href="#L195">195</a>                <span class="kw">let</span> valid := <span class="kw">match</span> region {
+<a class="ln" id="L196" href="#L196">196</a>                  <span class="ty">Some</span>(<span class="ty">RunPage</span>) =&gt; count == <span class="num">18446744073709551615</span>
+<a class="ln" id="L197" href="#L197">197</a>                  <span class="ty">Some</span>(<span class="ty">StorePage</span>) =&gt; count != <span class="num">18446744073709551615</span>
+<a class="ln" id="L198" href="#L198">198</a>                  <span class="ty">Some</span>(<span class="ty">FiberPage</span>(_)) =&gt; <span class="kw">true</span>
+<a class="ln" id="L199" href="#L199">199</a>                  _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L200" href="#L200">200</a>                }
+<a class="ln" id="L201" href="#L201">201</a>                <span class="kw">let</span> transient := count == <span class="num">18446744073709551615</span> || <span class="kw">match</span> region {
+<a class="ln" id="L202" href="#L202">202</a>                  <span class="ty">Some</span>(<span class="ty">FiberPage</span>(_)) =&gt; <span class="kw">true</span>,
+<a class="ln" id="L203" href="#L203">203</a>                  _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L204" href="#L204">204</a>                }
+<a class="ln" id="L205" href="#L205">205</a>                <span class="kw">if</span> <span class="fn">not</span>(valid) {
+<a class="ln" id="L206" href="#L206">206</a>                  error := <span class="ty">Some</span>(<span class="str">&quot;box header disagrees with page owner&quot;</span>); go := <span class="kw">false</span>
+<a class="ln" id="L207" href="#L207">207</a>                } <span class="kw">else</span> <span class="kw">if</span> transient {
+<a class="ln" id="L208" href="#L208">208</a>                  <span class="kw">match</span> <a href="#L114"><span class="fn">copy_of</span></a>(&amp;copied, old) {
+<a class="ln" id="L209" href="#L209">209</a>                    <span class="ty">Some</span>(past) =&gt; {
+<a class="ln" id="L210" href="#L210">210</a>                      <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, b, past)
+<a class="ln" id="L211" href="#L211">211</a>                      <span class="kw">if</span> <span class="fn">not</span>(fiber) { <span class="kw">let</span> held := <a href="#L19"><span class="fn">word</span></a>(&amp;h, past); <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, past, held + <span class="num">1</span>) }
+<a class="ln" id="L212" href="#L212">212</a>                    }
+<a class="ln" id="L213" href="#L213">213</a>                    <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L24"><span class="fn">object_size</span></a>(&amp;h, &amp;ts, obj, row, old) {
+<a class="ln" id="L214" href="#L214">214</a>                      <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;missing box descriptor&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L215" href="#L215">215</a>                      <span class="ty">Some</span>(n) =&gt; {
+<a class="ln" id="L216" href="#L216">216</a>                        <span class="kw">let</span> fresh := <a href="../../../totes/repr/src/pool.taut.html#L34"><span class="fn">take</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, n)
+<a class="ln" id="L217" href="#L217">217</a>                        allocations := <span class="ty">Cons</span>(#(fresh, n), allocations)
+<a class="ln" id="L218" href="#L218">218</a>                        copied := <a href="#L129"><span class="fn">with_copy</span></a>(copied, copies, old, fresh)
+<a class="ln" id="L219" href="#L219">219</a>                        copies := copies + <span class="num">1</span>
+<a class="ln" id="L220" href="#L220">220</a>                        <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, b, fresh)
+<a class="ln" id="L221" href="#L221">221</a>                        <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh, <span class="num">1</span>)
+<a class="ln" id="L222" href="#L222">222</a>                        <span class="kw">match</span> obj {
+<a class="ln" id="L223" href="#L223">223</a>                          <span class="ty">Box</span>(t) =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L14"><span class="ty">Row</span></a>(t, row, old + <span class="num">1</span>, fresh + <span class="num">1</span>)) }
+<a class="ln" id="L224" href="#L224">224</a>                          <span class="ty">ClosureBox</span> =&gt; <span class="kw">match</span> <a href="#L496"><span class="fn">capture_fields</span></a>(&amp;ts, <a href="#L19"><span class="fn">word</span></a>(&amp;h, old + <span class="num">1</span>)) {
+<a class="ln" id="L225" href="#L225">225</a>                            <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;missing capture layout&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L226" href="#L226">226</a>                            <span class="ty">Some</span>(pair) =&gt; {
+<a class="ln" id="L227" href="#L227">227</a>                              <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh + <span class="num">1</span>, <a href="#L19"><span class="fn">word</span></a>(&amp;h, old + <span class="num">1</span>))
+<a class="ln" id="L228" href="#L228">228</a>                              <a href="#L43"><span class="fn">visit_fields</span></a>(&amp;pair.snd, old + <span class="num">2</span>, fresh + <span class="num">2</span>, &amp;<span class="kw">mut</span> work)
+<a class="ln" id="L229" href="#L229">229</a>                            }
+<a class="ln" id="L230" href="#L230">230</a>                          }
+<a class="ln" id="L231" href="#L231">231</a>                          <span class="ty">StringBox</span> =&gt; {
+<a class="ln" id="L232" href="#L232">232</a>                            <span class="kw">let</span> ok := <a href="../../../totes/repr/src/memory.taut.html#L29"><span class="fn">copy_words</span></a>(&amp;<span class="kw">mut</span> h.mem, fresh + <span class="num">1</span>, old + <span class="num">1</span>, n - <span class="num">1</span>)
+<a class="ln" id="L233" href="#L233">233</a>                          }
+<a class="ln" id="L234" href="#L234">234</a>                        }
+<a class="ln" id="L235" href="#L235">235</a>                      }
+<a class="ln" id="L236" href="#L236">236</a>                    }
+<a class="ln" id="L237" href="#L237">237</a>                  }
+<a class="ln" id="L238" href="#L238">238</a>                } <span class="kw">else</span> {
+<a class="ln" id="L239" href="#L239">239</a>                  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, b, old)
+<a class="ln" id="L240" href="#L240">240</a>                  <span class="kw">if</span> count != <span class="num">0</span> {
+<a class="ln" id="L241" href="#L241">241</a>                    <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, old, count + <span class="num">1</span>)
+<a class="ln" id="L242" href="#L242">242</a>                    retains := <span class="ty">Cons</span>(old, retains)
+<a class="ln" id="L243" href="#L243">243</a>                    <span class="kw">if</span> fiber { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> refs.entries, <span class="ty">External</span> { obj: obj, addr: old }) }
+<a class="ln" id="L244" href="#L244">244</a>                  }
+<a class="ln" id="L245" href="#L245">245</a>                }
+<a class="ln" id="L246" href="#L246">246</a>              }
+<a class="ln" id="L247" href="#L247">247</a>              <span class="ty">Row</span>(t, row, a, b) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L212"><span class="fn">row_ref</span></a>(&amp;ts, <a href="../../../totes/repr/src/types.taut.html#L202"><span class="fn">number_at</span></a>(&amp;ts, row, &amp;t)) {
+<a class="ln" id="L248" href="#L248">248</a>                <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;missing field descriptor&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L249" href="#L249">249</a>                <span class="ty">Some</span>(d) =&gt; {
+<a class="ln" id="L250" href="#L250">250</a>                  <span class="kw">let</span> ok := <a href="../../../totes/repr/src/memory.taut.html#L29"><span class="fn">copy_words</span></a>(&amp;<span class="kw">mut</span> h.mem, b, a, d.words)
+<a class="ln" id="L251" href="#L251">251</a>                  <span class="kw">match</span> t {
+<a class="ln" id="L252" href="#L252">252</a>                    <span class="ty">NStd</span>(<span class="str">&quot;$type&quot;</span>, <span class="ty">Nil</span>) =&gt; <span class="kw">if</span> <span class="fn">not</span>(fiber) { error := <span class="ty">Some</span>(<span class="str">&quot;type reference cannot be stored: the descriptor belongs to an image&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L253" href="#L253">253</a>                    <span class="ty">NStd</span>(<span class="str">&quot;$continuation&quot;</span>, _) =&gt; <span class="kw">if</span> fiber { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> refs.controls, b) } <span class="kw">else</span> { error := <span class="ty">Some</span>(<span class="str">&quot;continuation reference cannot be stored: it belongs to a fiber&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L254" href="#L254">254</a>                    <span class="ty">NText</span> =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L14"><span class="ty">Link</span></a>(<a href="#L11"><span class="ty">StringBox</span></a>, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), a, b)) }
+<a class="ln" id="L255" href="#L255">255</a>                    <span class="ty">NRef</span>(_) =&gt; <span class="kw">if</span> parked { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> refs.borrow_words, b) } <span class="kw">else</span> { error := <span class="ty">Some</span>(<span class="str">&quot;a borrow escapes the run&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L256" href="#L256">256</a>                    <span class="ty">NRefMut</span>(_) =&gt; <span class="kw">if</span> parked { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> refs.borrow_words, b) } <span class="kw">else</span> { error := <span class="ty">Some</span>(<span class="str">&quot;a mutable borrow escapes the run&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L257" href="#L257">257</a>                    <span class="ty">NStd</span>(<span class="str">&quot;Slots&quot;</span>, args) =&gt; <span class="kw">match</span> <a href="#L522"><span class="fn">slots_layout</span></a>(&amp;ts, args) {
+<a class="ln" id="L258" href="#L258">258</a>                      <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;missing Slots layout&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L259" href="#L259">259</a>                      <span class="ty">Some</span>(s) =&gt; {
+<a class="ln" id="L260" href="#L260">260</a>                        <a href="#L543"><span class="fn">copy_slots</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, s, a, b, &amp;<span class="kw">mut</span> allocations, &amp;<span class="kw">mut</span> work)
+<a class="ln" id="L261" href="#L261">261</a>                      }
+<a class="ln" id="L262" href="#L262">262</a>                    }
+<a class="ln" id="L263" href="#L263">263</a>                    <span class="ty">NVec</span>(elem) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L213"><span class="fn">find_ref</span></a>(&amp;ts, elem) {
+<a class="ln" id="L264" href="#L264">264</a>                      <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;missing vector element layout&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L265" href="#L265">265</a>                      <span class="ty">Some</span>(ed) =&gt; {
+<a class="ln" id="L266" href="#L266">266</a>                        <span class="kw">let</span> header := <a href="#L19"><span class="fn">word</span></a>(&amp;h, a)
+<a class="ln" id="L267" href="#L267">267</a>                        <span class="kw">let</span> data := <a href="#L19"><span class="fn">word</span></a>(&amp;h, header)
+<a class="ln" id="L268" href="#L268">268</a>                        <span class="kw">let</span> length := <a href="#L19"><span class="fn">word</span></a>(&amp;h, header + <span class="num">1</span>)
+<a class="ln" id="L269" href="#L269">269</a>                        <span class="kw">let</span> dst_head := <a href="../../../totes/repr/src/pool.taut.html#L34"><span class="fn">take</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, <span class="num">3</span>)
+<a class="ln" id="L270" href="#L270">270</a>                        <span class="kw">let</span> dst_data := <a href="../../../totes/repr/src/pool.taut.html#L34"><span class="fn">take</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, length * ed.words)
+<a class="ln" id="L271" href="#L271">271</a>                        allocations := <span class="ty">Cons</span>(
+<a class="ln" id="L272" href="#L272">272</a>                          #(dst_data, length * ed.words),
+<a class="ln" id="L273" href="#L273">273</a>                          <span class="ty">Cons</span>(#(dst_head, <span class="num">3</span>), allocations)
+<a class="ln" id="L274" href="#L274">274</a>                        )
+<a class="ln" id="L275" href="#L275">275</a>                        <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, b, dst_head)
+<a class="ln" id="L276" href="#L276">276</a>                        <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, dst_head, dst_data)
+<a class="ln" id="L277" href="#L277">277</a>                        <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, dst_head + <span class="num">1</span>, length)
+<a class="ln" id="L278" href="#L278">278</a>                        <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, dst_head + <span class="num">2</span>, length)
+<a class="ln" id="L279" href="#L279">279</a>                        <span class="kw">var</span> i := length
+<a class="ln" id="L280" href="#L280">280</a>                        <span class="kw">while</span> i &gt; <span class="num">0</span> {
+<a class="ln" id="L281" href="#L281">281</a>                          i := i - <span class="num">1</span>
+<a class="ln" id="L282" href="#L282">282</a>                          <span class="kw">let</span> offset := i * ed.words
+<a class="ln" id="L283" href="#L283">283</a>                          <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L14"><span class="ty">Row</span></a>(elem, ed.id, data + offset, dst_data + offset))
+<a class="ln" id="L284" href="#L284">284</a>                        }
+<a class="ln" id="L285" href="#L285">285</a>                      }
+<a class="ln" id="L286" href="#L286">286</a>                    }
+<a class="ln" id="L287" href="#L287">287</a>                    <span class="ty">NFn</span>(_, _, _, _) =&gt; {
+<a class="ln" id="L288" href="#L288">288</a>                      <span class="kw">let</span> id := <a href="#L19"><span class="fn">word</span></a>(&amp;h, <a href="#L19"><span class="fn">word</span></a>(&amp;h, a) + <span class="num">1</span>)
+<a class="ln" id="L289" href="#L289">289</a>                      <span class="kw">if</span> parked &amp;&amp; id &gt;= <a href="../../../totes/repr/src/types.taut.html#L222"><span class="fn">host_base</span></a>() {
+<a class="ln" id="L290" href="#L290">290</a>                        <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L224"><span class="fn">host_function</span></a>(&amp;ts, id) {
+<a class="ln" id="L291" href="#L291">291</a>                          <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;unregistered host function&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L292" href="#L292">292</a>                          <span class="ty">Some</span>(f) =&gt; <span class="kw">if</span> <span class="fn">not</span>(f.saveable) { error := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;unsaveable host function: &quot;</span>, f.name)); go := <span class="kw">false</span> }
+<a class="ln" id="L293" href="#L293">293</a>                        }
+<a class="ln" id="L294" href="#L294">294</a>                      }
+<a class="ln" id="L295" href="#L295">295</a>                      <span class="kw">if</span> go { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L14"><span class="ty">Link</span></a>(<a href="#L11"><span class="ty">ClosureBox</span></a>, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), a, b)) }
+<a class="ln" id="L296" href="#L296">296</a>                    }
+<a class="ln" id="L297" href="#L297">297</a>                    _ =&gt; <span class="kw">match</span> d.variants {
+<a class="ln" id="L298" href="#L298">298</a>                      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L299" href="#L299">299</a>                      _ =&gt; <span class="kw">match</span> <a href="#L38"><span class="fn">variant_fields</span></a>(&amp;d.variants, <a href="#L36"><span class="fn">tag_at</span></a>(&amp;h, &amp;d, a)) {
+<a class="ln" id="L300" href="#L300">300</a>                        <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;invalid constructor&quot;</span>); go := <span class="kw">false</span> }
+<a class="ln" id="L301" href="#L301">301</a>                        <span class="ty">Some</span>(fs) =&gt; { <a href="#L43"><span class="fn">visit_fields</span></a>(fs, a, b, &amp;<span class="kw">mut</span> work) }
+<a class="ln" id="L302" href="#L302">302</a>                      }
+<a class="ln" id="L303" href="#L303">303</a>                    }
+<a class="ln" id="L304" href="#L304">304</a>                  }
+<a class="ln" id="L305" href="#L305">305</a>                }
+<a class="ln" id="L306" href="#L306">306</a>              }
+<a class="ln" id="L307" href="#L307">307</a>            }
+<a class="ln" id="L308" href="#L308">308</a>          }
+<a class="ln" id="L309" href="#L309">309</a>        }
+<a class="ln" id="L310" href="#L310">310</a>      }
+<a class="ln" id="L311" href="#L311">311</a>      <span class="kw">match</span> error {
+<a class="ln" id="L312" href="#L312">312</a>        <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(base)
+<a class="ln" id="L313" href="#L313">313</a>        <span class="ty">Some</span>(e) =&gt; {
+<a class="ln" id="L314" href="#L314">314</a>          <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;refs.borrow_words) &gt; original_borrows { <span class="kw">let</span> removed := <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> refs.borrow_words) }
+<a class="ln" id="L315" href="#L315">315</a>          <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;refs.controls) &gt; original_controls { <span class="kw">let</span> discarded := <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> refs.controls) }
+<a class="ln" id="L316" href="#L316">316</a>          <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;refs.entries) &gt; original_refs {
+<a class="ln" id="L317" href="#L317">317</a>            <span class="kw">let</span> removed := <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> refs.entries)
+<a class="ln" id="L318" href="#L318">318</a>          }
+<a class="ln" id="L319" href="#L319">319</a>          <a href="#L469"><span class="fn">rollback_retains</span></a>(&amp;<span class="kw">mut</span> h, retains)
+<a class="ln" id="L320" href="#L320">320</a>          <a href="#L477"><span class="fn">rollback_allocations</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, allocations)
+<a class="ln" id="L321" href="#L321">321</a>          <span class="ty">Err</span>(e)
+<a class="ln" id="L322" href="#L322">322</a>        }
+<a class="ln" id="L323" href="#L323">323</a>      }
+<a class="ln" id="L324" href="#L324">324</a>    }
+<a class="ln" id="L325" href="#L325">325</a>  }
+<a class="ln" id="L326" href="#L326">326</a>}
+<a class="ln" id="L327" href="#L327">327</a>
+<a class="ln" id="L328" href="#L328">328</a><span class="com">// As in `Task`, a type comes with its number among the rows.</span>
+<a class="ln" id="L329" href="#L329">329</a><span class="kw">enum</span> <span class="ty">DropTask</span> { <span class="ty">ObjectAt</span>(<a href="#L11"><span class="ty">Object</span></a>, u64, u64), <span class="ty">RowAt</span>(<span class="ty">NTy</span>, u64, u64), <span class="ty">FreeAt</span>(u64, u64) }
+<a class="ln" id="L330" href="#L330">330</a>
+<a class="ln" id="L331" href="#L331">331</a><span class="com">// The tasks of the fields `fs`, pushed so that the first field is on top.</span>
+<a class="ln" id="L332" href="#L332">332</a><span class="kw">fn</span> <span class="fn">drop_fields</span>(
+<a class="ln" id="L333" href="#L333">333</a>  <span class="var">h</span>: &amp;<a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L334" href="#L334">334</a>  <span class="var">fs</span>: &amp;<span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>),
+<a class="ln" id="L335" href="#L335">335</a>  <span class="var">at</span>: u64,
+<a class="ln" id="L336" href="#L336">336</a>  <span class="var">work</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(<a href="#L329"><span class="ty">DropTask</span></a>)
+<a class="ln" id="L337" href="#L337">337</a>): <span class="ty">Unit</span> ! {overflow} {
+<a class="ln" id="L338" href="#L338">338</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L339" href="#L339">339</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L340" href="#L340">340</a>    <span class="ty">Cons</span>(f, more) =&gt; {
+<a class="ln" id="L341" href="#L341">341</a>      <a href="#L332"><span class="fn">drop_fields</span></a>(&amp;h, more, at, &amp;<span class="kw">mut</span> work)
+<a class="ln" id="L342" href="#L342">342</a>      <span class="kw">let</span> slot := at + f.offset
+<a class="ln" id="L343" href="#L343">343</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <span class="kw">match</span> f.storage {
+<a class="ln" id="L344" href="#L344">344</a>        <span class="ty">NDirect</span> =&gt; <a href="#L329"><span class="ty">RowAt</span></a>(f.ty, f.row, slot),
+<a class="ln" id="L345" href="#L345">345</a>        _ =&gt; <a href="#L329"><span class="ty">ObjectAt</span></a>(<a href="#L11"><span class="ty">Box</span></a>(f.ty), f.row, <a href="#L19"><span class="fn">word</span></a>(&amp;h, slot))
+<a class="ln" id="L346" href="#L346">346</a>      })
+<a class="ln" id="L347" href="#L347">347</a>    }
+<a class="ln" id="L348" href="#L348">348</a>  }
+<a class="ln" id="L349" href="#L349">349</a>}
+<a class="ln" id="L350" href="#L350">350</a>
+<a class="ln" id="L351" href="#L351">351</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release</span>(
+<a class="ln" id="L352" href="#L352">352</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L353" href="#L353">353</a>  <span class="var">store</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>,
+<a class="ln" id="L354" href="#L354">354</a>  <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L355" href="#L355">355</a>  <span class="var">obj</span>: <a href="#L11"><span class="ty">Object</span></a>,
+<a class="ln" id="L356" href="#L356">356</a>  <span class="var">base</span>: u64
+<a class="ln" id="L357" href="#L357">357</a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L358" href="#L358">358</a>  <a href="#L388"><span class="fn">release_from</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> store, &amp;ts, <a href="#L329"><span class="ty">ObjectAt</span></a>(obj, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), base))
+<a class="ln" id="L359" href="#L359">359</a>}
+<a class="ln" id="L360" href="#L360">360</a>
+<a class="ln" id="L361" href="#L361">361</a><span class="com">// The same for a box of a value whose descriptor the caller holds (`d` is of `ts`).</span>
+<a class="ln" id="L362" href="#L362">362</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release_box_of</span>(
+<a class="ln" id="L363" href="#L363">363</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">store</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">d</span>: &amp;<a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, <span class="var">base</span>: u64
+<a class="ln" id="L364" href="#L364">364</a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L365" href="#L365">365</a>  <a href="#L388"><span class="fn">release_from</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> store, &amp;ts, <a href="#L329"><span class="ty">ObjectAt</span></a>(<a href="#L11"><span class="ty">Box</span></a>(d.ty), d.id, base))
+<a class="ln" id="L366" href="#L366">366</a>}
+<a class="ln" id="L367" href="#L367">367</a>
+<a class="ln" id="L368" href="#L368">368</a><span class="com">// Drop the contents of an initialized row, leaving the chunk allocated.</span>
+<a class="ln" id="L369" href="#L369">369</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release_row</span>(
+<a class="ln" id="L370" href="#L370">370</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">store</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">at</span>: u64
+<a class="ln" id="L371" href="#L371">371</a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L372" href="#L372">372</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, ty) {
+<a class="ln" id="L373" href="#L373">373</a>    <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L374" href="#L374">374</a>    <span class="ty">Some</span>(d) =&gt; {
+<a class="ln" id="L375" href="#L375">375</a>      <span class="kw">let</span> limit := <a href="../../../totes/repr/src/memory.taut.html#L6"><span class="fn">size</span></a>(&amp;h.mem)
+<a class="ln" id="L376" href="#L376">376</a>      at &lt;= limit &amp;&amp; d.words &lt;= limit - at &amp;&amp; <a href="#L388"><span class="fn">release_from</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> store, &amp;ts, <a href="#L329"><span class="ty">RowAt</span></a>(ty, d.id, at))
+<a class="ln" id="L377" href="#L377">377</a>    }
+<a class="ln" id="L378" href="#L378">378</a>  }
+<a class="ln" id="L379" href="#L379">379</a>}
+<a class="ln" id="L380" href="#L380">380</a><span class="com">// The same for a row whose descriptor the caller holds (`d` is of `ts`).</span>
+<a class="ln" id="L381" href="#L381">381</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release_row_of</span>(
+<a class="ln" id="L382" href="#L382">382</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">store</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">d</span>: &amp;<a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, <span class="var">at</span>: u64
+<a class="ln" id="L383" href="#L383">383</a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L384" href="#L384">384</a>  <span class="kw">let</span> limit := <a href="../../../totes/repr/src/memory.taut.html#L6"><span class="fn">size</span></a>(&amp;h.mem)
+<a class="ln" id="L385" href="#L385">385</a>  at &lt;= limit &amp;&amp; d.words &lt;= limit - at &amp;&amp; <a href="#L388"><span class="fn">release_from</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> store, &amp;ts, <a href="#L329"><span class="ty">RowAt</span></a>(d.ty, d.id, at))
+<a class="ln" id="L386" href="#L386">386</a>}
+<a class="ln" id="L387" href="#L387">387</a>
+<a class="ln" id="L388" href="#L388">388</a><span class="kw">fn</span> <span class="fn">release_from</span>(
+<a class="ln" id="L389" href="#L389">389</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">store</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">first</span>: <a href="#L329"><span class="ty">DropTask</span></a>
+<a class="ln" id="L390" href="#L390">390</a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L391" href="#L391">391</a>  <span class="kw">var</span> work: <span class="ty">Vec</span>(<a href="#L329"><span class="ty">DropTask</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L392" href="#L392">392</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, first)
+<a class="ln" id="L393" href="#L393">393</a>  <span class="kw">var</span> go := <span class="kw">true</span>
+<a class="ln" id="L394" href="#L394">394</a>  <span class="kw">var</span> ok := <span class="kw">true</span>
+<a class="ln" id="L395" href="#L395">395</a>  <span class="kw">while</span> go &amp;&amp; ok {
+<a class="ln" id="L396" href="#L396">396</a>    <span class="kw">match</span> <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> work) {
+<a class="ln" id="L397" href="#L397">397</a>      <span class="ty">None</span> =&gt; { go := <span class="kw">false</span> }
+<a class="ln" id="L398" href="#L398">398</a>      <span class="ty">Some</span>(task) =&gt; {
+<a class="ln" id="L399" href="#L399">399</a>        <span class="kw">match</span> task {
+<a class="ln" id="L400" href="#L400">400</a>          <span class="ty">FreeAt</span>(p, n) =&gt; { ok := <a href="../../../totes/repr/src/pool.taut.html#L70"><span class="fn">give</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> store, p, n) }
+<a class="ln" id="L401" href="#L401">401</a>          <span class="ty">RowAt</span>(t, row, at) =&gt; <span class="kw">match</span> t {
+<a class="ln" id="L402" href="#L402">402</a>            <span class="ty">NStd</span>(<span class="str">&quot;Slots&quot;</span>, args) =&gt; <span class="kw">match</span> <a href="#L522"><span class="fn">slots_layout</span></a>(&amp;ts, args) {
+<a class="ln" id="L403" href="#L403">403</a>              <span class="ty">None</span> =&gt; { ok := <span class="kw">false</span> }
+<a class="ln" id="L404" href="#L404">404</a>              <span class="ty">Some</span>(s) =&gt; { <a href="#L580"><span class="fn">drop_slots</span></a>(&amp;h, s, <a href="#L19"><span class="fn">word</span></a>(&amp;h, at), &amp;<span class="kw">mut</span> work) }
+<a class="ln" id="L405" href="#L405">405</a>            }
+<a class="ln" id="L406" href="#L406">406</a>            <span class="ty">NVec</span>(elem) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L213"><span class="fn">find_ref</span></a>(&amp;ts, elem) {
+<a class="ln" id="L407" href="#L407">407</a>              <span class="ty">None</span> =&gt; { ok := <span class="kw">false</span> }
+<a class="ln" id="L408" href="#L408">408</a>              <span class="ty">Some</span>(d) =&gt; {
+<a class="ln" id="L409" href="#L409">409</a>                <span class="kw">let</span> header := <a href="#L19"><span class="fn">word</span></a>(&amp;h, at)
+<a class="ln" id="L410" href="#L410">410</a>                <span class="kw">let</span> data := <a href="#L19"><span class="fn">word</span></a>(&amp;h, header)
+<a class="ln" id="L411" href="#L411">411</a>                <span class="kw">let</span> length := <a href="#L19"><span class="fn">word</span></a>(&amp;h, header + <span class="num">1</span>)
+<a class="ln" id="L412" href="#L412">412</a>                <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">FreeAt</span></a>(header, <span class="num">3</span>))
+<a class="ln" id="L413" href="#L413">413</a>                <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">FreeAt</span></a>(data, <a href="#L19"><span class="fn">word</span></a>(&amp;h, header + <span class="num">2</span>) * d.words))
+<a class="ln" id="L414" href="#L414">414</a>                <span class="kw">var</span> i := length
+<a class="ln" id="L415" href="#L415">415</a>                <span class="kw">while</span> i &gt; <span class="num">0</span> { i := i - <span class="num">1</span>; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">RowAt</span></a>(elem, d.id, data + i * d.words)) }
+<a class="ln" id="L416" href="#L416">416</a>              }
+<a class="ln" id="L417" href="#L417">417</a>            }
+<a class="ln" id="L418" href="#L418">418</a>            <span class="ty">NFn</span>(_, _, _, _) =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">ObjectAt</span></a>(<a href="#L11"><span class="ty">ClosureBox</span></a>, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), <a href="#L19"><span class="fn">word</span></a>(&amp;h, at))) }
+<a class="ln" id="L419" href="#L419">419</a>            <span class="ty">NText</span> =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">ObjectAt</span></a>(<a href="#L11"><span class="ty">StringBox</span></a>, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), <a href="#L19"><span class="fn">word</span></a>(&amp;h, at))) }
+<a class="ln" id="L420" href="#L420">420</a>            _ =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L212"><span class="fn">row_ref</span></a>(&amp;ts, <a href="../../../totes/repr/src/types.taut.html#L202"><span class="fn">number_at</span></a>(&amp;ts, row, &amp;t)) {
+<a class="ln" id="L421" href="#L421">421</a>              <span class="ty">None</span> =&gt; { ok := <span class="kw">false</span> }
+<a class="ln" id="L422" href="#L422">422</a>              <span class="ty">Some</span>(d) =&gt; <span class="kw">match</span> d.variants {
+<a class="ln" id="L423" href="#L423">423</a>                <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L424" href="#L424">424</a>                _ =&gt; <span class="kw">match</span> <a href="#L38"><span class="fn">variant_fields</span></a>(&amp;d.variants, <a href="#L36"><span class="fn">tag_at</span></a>(&amp;h, &amp;d, at)) { <span class="ty">None</span> =&gt; { ok := <span class="kw">false</span> }, <span class="ty">Some</span>(fs) =&gt; { <a href="#L332"><span class="fn">drop_fields</span></a>(&amp;h, fs, at, &amp;<span class="kw">mut</span> work) } }
+<a class="ln" id="L425" href="#L425">425</a>              }
+<a class="ln" id="L426" href="#L426">426</a>            }
+<a class="ln" id="L427" href="#L427">427</a>          }
+<a class="ln" id="L428" href="#L428">428</a>          <span class="ty">ObjectAt</span>(kind, row, p) =&gt; {
+<a class="ln" id="L429" href="#L429">429</a>            <span class="kw">let</span> count := <a href="#L19"><span class="fn">word</span></a>(&amp;h, p)
+<a class="ln" id="L430" href="#L430">430</a>            <span class="kw">if</span> count == <span class="num">1</span> {
+<a class="ln" id="L431" href="#L431">431</a>              <span class="kw">match</span> <a href="#L24"><span class="fn">object_size</span></a>(&amp;h, &amp;ts, kind, row, p) {
+<a class="ln" id="L432" href="#L432">432</a>                <span class="ty">None</span> =&gt; { ok := <span class="kw">false</span> }
+<a class="ln" id="L433" href="#L433">433</a>                <span class="ty">Some</span>(n) =&gt; {
+<a class="ln" id="L434" href="#L434">434</a>                  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">FreeAt</span></a>(p, n))
+<a class="ln" id="L435" href="#L435">435</a>                  <span class="kw">match</span> kind { <span class="ty">Box</span>(t) =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> work, <a href="#L329"><span class="ty">RowAt</span></a>(t, row, p + <span class="num">1</span>)) }, <span class="ty">StringBox</span> =&gt; {}, <span class="ty">ClosureBox</span> =&gt; <span class="kw">match</span> <a href="#L496"><span class="fn">capture_fields</span></a>(
+<a class="ln" id="L436" href="#L436">436</a>                    &amp;ts,
+<a class="ln" id="L437" href="#L437">437</a>                    <a href="#L19"><span class="fn">word</span></a>(&amp;h, p + <span class="num">1</span>)
+<a class="ln" id="L438" href="#L438">438</a>                  ) {
+<a class="ln" id="L439" href="#L439">439</a>                      <span class="ty">Some</span>(pair) =&gt; { <a href="#L332"><span class="fn">drop_fields</span></a>(&amp;h, &amp;pair.snd, p + <span class="num">2</span>, &amp;<span class="kw">mut</span> work) }
+<a class="ln" id="L440" href="#L440">440</a>                      <span class="ty">None</span> =&gt; { ok := <span class="kw">false</span> }
+<a class="ln" id="L441" href="#L441">441</a>                    } }
+<a class="ln" id="L442" href="#L442">442</a>                }
+<a class="ln" id="L443" href="#L443">443</a>              }
+<a class="ln" id="L444" href="#L444">444</a>            } <span class="kw">else</span> <span class="kw">if</span> count &gt; <span class="num">1</span> { <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, p, count - <span class="num">1</span>) }
+<a class="ln" id="L445" href="#L445">445</a>          }
+<a class="ln" id="L446" href="#L446">446</a>        }
+<a class="ln" id="L447" href="#L447">447</a>      }
+<a class="ln" id="L448" href="#L448">448</a>    }
+<a class="ln" id="L449" href="#L449">449</a>  }
+<a class="ln" id="L450" href="#L450">450</a>  ok
+<a class="ln" id="L451" href="#L451">451</a>}
+<a class="ln" id="L452" href="#L452">452</a>
+<a class="ln" id="L453" href="#L453">453</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release_references</span>(
+<a class="ln" id="L454" href="#L454">454</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L455" href="#L455">455</a>  <span class="var">store</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>,
+<a class="ln" id="L456" href="#L456">456</a>  <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L457" href="#L457">457</a>  <span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>
+<a class="ln" id="L458" href="#L458">458</a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L459" href="#L459">459</a>  <span class="kw">var</span> ok := <span class="kw">true</span>
+<a class="ln" id="L460" href="#L460">460</a>  <span class="kw">while</span> ok &amp;&amp; <span class="fn">Vec::len</span>(&amp;refs.entries) &gt; <span class="num">0</span> {
+<a class="ln" id="L461" href="#L461">461</a>    <span class="kw">match</span> <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> refs.entries) {
+<a class="ln" id="L462" href="#L462">462</a>      <span class="ty">None</span> =&gt; {},
+<a class="ln" id="L463" href="#L463">463</a>      <span class="ty">Some</span>(r) =&gt; { ok := <a href="#L351"><span class="fn">release</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> store, &amp;ts, r.obj, r.addr) }
+<a class="ln" id="L464" href="#L464">464</a>    }
+<a class="ln" id="L465" href="#L465">465</a>  }
+<a class="ln" id="L466" href="#L466">466</a>  ok
+<a class="ln" id="L467" href="#L467">467</a>}
+<a class="ln" id="L468" href="#L468">468</a>
+<a class="ln" id="L469" href="#L469">469</a><span class="kw">fn</span> <span class="fn">rollback_retains</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">entries</span>: <span class="ty">List</span>(u64)): <span class="ty">Unit</span> ! {overflow} {
+<a class="ln" id="L470" href="#L470">470</a>  <span class="kw">match</span> entries {
+<a class="ln" id="L471" href="#L471">471</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L472" href="#L472">472</a>    <span class="ty">Cons</span>(p, rest) =&gt; {
+<a class="ln" id="L473" href="#L473">473</a>      <span class="kw">let</span> count := <a href="#L19"><span class="fn">word</span></a>(&amp;h, p); <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, p, count - <span class="num">1</span>); <a href="#L469"><span class="fn">rollback_retains</span></a>(&amp;<span class="kw">mut</span> h, rest)
+<a class="ln" id="L474" href="#L474">474</a>    }
+<a class="ln" id="L475" href="#L475">475</a>  }
+<a class="ln" id="L476" href="#L476">476</a>}
+<a class="ln" id="L477" href="#L477">477</a><span class="kw">fn</span> <span class="fn">rollback_allocations</span>(
+<a class="ln" id="L478" href="#L478">478</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L479" href="#L479">479</a>  <span class="var">pool</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>,
+<a class="ln" id="L480" href="#L480">480</a>  <span class="var">entries</span>: <span class="ty">List</span>(u64 × u64)
+<a class="ln" id="L481" href="#L481">481</a>): <span class="ty">Unit</span> ! {overflow, div} {
+<a class="ln" id="L482" href="#L482">482</a>  <span class="kw">match</span> entries {
+<a class="ln" id="L483" href="#L483">483</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L484" href="#L484">484</a>    <span class="ty">Cons</span>(entry, rest) =&gt; {
+<a class="ln" id="L485" href="#L485">485</a>      <span class="kw">let</span> freed := <a href="../../../totes/repr/src/pool.taut.html#L70"><span class="fn">give</span></a>(
+<a class="ln" id="L486" href="#L486">486</a>        &amp;<span class="kw">mut</span> h,
+<a class="ln" id="L487" href="#L487">487</a>        &amp;<span class="kw">mut</span> pool,
+<a class="ln" id="L488" href="#L488">488</a>        entry.fst,
+<a class="ln" id="L489" href="#L489">489</a>        entry.snd
+<a class="ln" id="L490" href="#L490">490</a>      ); <a href="#L477"><span class="fn">rollback_allocations</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, rest)
+<a class="ln" id="L491" href="#L491">491</a>    }
+<a class="ln" id="L492" href="#L492">492</a>  }
+<a class="ln" id="L493" href="#L493">493</a>}
+<a class="ln" id="L494" href="#L494">494</a>
+<a class="ln" id="L495" href="#L495">495</a><span class="com">// The width of a function value's captured words and where each capture is.</span>
+<a class="ln" id="L496" href="#L496">496</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">capture_fields</span>(<span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">body</span>: u64): <span class="ty">Option</span>(u64 × <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>)) ! {div, overflow} {
+<a class="ln" id="L497" href="#L497">497</a>  <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L272"><span class="fn">capture_types</span></a>(&amp;ts, body) { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(xs) =&gt; <a href="#L499"><span class="fn">capture_offsets</span></a>(&amp;ts, xs, <span class="num">0</span>) }
+<a class="ln" id="L498" href="#L498">498</a>}
+<a class="ln" id="L499" href="#L499">499</a><span class="kw">fn</span> <span class="fn">capture_offsets</span>(
+<a class="ln" id="L500" href="#L500">500</a>  <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L501" href="#L501">501</a>  <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NTy</span>),
+<a class="ln" id="L502" href="#L502">502</a>  <span class="var">offset</span>: u64
+<a class="ln" id="L503" href="#L503">503</a>): <span class="ty">Option</span>(u64 × <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>)) ! {div, overflow} {
+<a class="ln" id="L504" href="#L504">504</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L505" href="#L505">505</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(#(offset, <span class="ty">Nil</span>))
+<a class="ln" id="L506" href="#L506">506</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, t) {
+<a class="ln" id="L507" href="#L507">507</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L508" href="#L508">508</a>      <span class="ty">Some</span>(d) =&gt; <span class="kw">match</span> <a href="#L499"><span class="fn">capture_offsets</span></a>(&amp;ts, rest, offset + d.words) {
+<a class="ln" id="L509" href="#L509">509</a>        <span class="ty">Some</span>(pair) =&gt; <span class="ty">Some</span>(
+<a class="ln" id="L510" href="#L510">510</a>          #(
+<a class="ln" id="L511" href="#L511">511</a>            pair.fst,
+<a class="ln" id="L512" href="#L512">512</a>            <span class="ty">Cons</span>(<span class="ty">Field</span> { ty: t, label: <span class="ty">None</span>, storage: <span class="ty">NDirect</span>, offset: offset, row: d.id }, pair.snd)
+<a class="ln" id="L513" href="#L513">513</a>          )
+<a class="ln" id="L514" href="#L514">514</a>        )
+<a class="ln" id="L515" href="#L515">515</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L516" href="#L516">516</a>      }
+<a class="ln" id="L517" href="#L517">517</a>    }
+<a class="ln" id="L518" href="#L518">518</a>  }
+<a class="ln" id="L519" href="#L519">519</a>}
+<a class="ln" id="L520" href="#L520">520</a>
+<a class="ln" id="L521" href="#L521">521</a><span class="kw">struct</span> <span class="ty">SlotsLayout</span> { state: <a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, marker: <a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a>, element: <a href="../../../totes/repr/src/descriptor.taut.html#L15"><span class="ty">Descriptor</span></a> }
+<a class="ln" id="L522" href="#L522">522</a><span class="kw">fn</span> <span class="fn">slots_layout</span>(<span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">NTy</span>)): <span class="ty">Option</span>(<a href="#L521"><span class="ty">SlotsLayout</span></a>) ! {div, overflow} {
+<a class="ln" id="L523" href="#L523">523</a>  <span class="kw">match</span> args {
+<a class="ln" id="L524" href="#L524">524</a>    <span class="ty">Cons</span>(s, <span class="ty">Cons</span>(m, <span class="ty">Cons</span>(a, <span class="ty">Nil</span>))) =&gt; <span class="kw">match</span> #(<a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, s), <a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, m), <a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, a)) {
+<a class="ln" id="L525" href="#L525">525</a>      #(<span class="ty">Some</span>(state), <span class="ty">Some</span>(marker), <span class="ty">Some</span>(element)) =&gt; <span class="ty">Some</span>(
+<a class="ln" id="L526" href="#L526">526</a>        <span class="ty">SlotsLayout</span> { state: state, marker: marker, element: element }
+<a class="ln" id="L527" href="#L527">527</a>      )
+<a class="ln" id="L528" href="#L528">528</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L529" href="#L529">529</a>    }
+<a class="ln" id="L530" href="#L530">530</a>    _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L531" href="#L531">531</a>  }
+<a class="ln" id="L532" href="#L532">532</a>}
+<a class="ln" id="L533" href="#L533">533</a><span class="kw">fn</span> <span class="fn">take_tracked</span>(
+<a class="ln" id="L534" href="#L534">534</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L535" href="#L535">535</a>  <span class="var">pool</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>,
+<a class="ln" id="L536" href="#L536">536</a>  <span class="var">n</span>: u64,
+<a class="ln" id="L537" href="#L537">537</a>  <span class="var">log</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(u64 × u64)
+<a class="ln" id="L538" href="#L538">538</a>): u64 ! {div, overflow} {
+<a class="ln" id="L539" href="#L539">539</a>  <span class="kw">let</span> p := <a href="../../../totes/repr/src/pool.taut.html#L34"><span class="fn">take</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, n)
+<a class="ln" id="L540" href="#L540">540</a>  *log := <span class="ty">Cons</span>(#(p, n), log)
+<a class="ln" id="L541" href="#L541">541</a>  p
+<a class="ln" id="L542" href="#L542">542</a>}
+<a class="ln" id="L543" href="#L543">543</a><span class="kw">fn</span> <span class="fn">copy_slots</span>(
+<a class="ln" id="L544" href="#L544">544</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L545" href="#L545">545</a>  <span class="var">pool</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>,
+<a class="ln" id="L546" href="#L546">546</a>  <span class="var">layout</span>: <a href="#L521"><span class="ty">SlotsLayout</span></a>,
+<a class="ln" id="L547" href="#L547">547</a>  <span class="var">src</span>: u64,
+<a class="ln" id="L548" href="#L548">548</a>  <span class="var">dst</span>: u64,
+<a class="ln" id="L549" href="#L549">549</a>  <span class="var">log</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(u64 × u64),
+<a class="ln" id="L550" href="#L550">550</a>  <span class="var">todo</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(<a href="#L14"><span class="ty">Task</span></a>)
+<a class="ln" id="L551" href="#L551">551</a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L552" href="#L552">552</a>  <span class="kw">let</span> old := <a href="#L19"><span class="fn">word</span></a>(&amp;h, src)
+<a class="ln" id="L553" href="#L553">553</a>  <span class="kw">let</span> cap := <a href="#L19"><span class="fn">word</span></a>(&amp;h, old + <span class="num">1</span>)
+<a class="ln" id="L554" href="#L554">554</a>  <span class="kw">let</span> fresh := <a href="#L533"><span class="fn">take_tracked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, <span class="num">5</span> + layout.state.words, &amp;<span class="kw">mut</span> log)
+<a class="ln" id="L555" href="#L555">555</a>  <span class="kw">let</span> values := <a href="#L533"><span class="fn">take_tracked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, cap * layout.element.words, &amp;<span class="kw">mut</span> log)
+<a class="ln" id="L556" href="#L556">556</a>  <span class="kw">let</span> flags := <a href="#L533"><span class="fn">take_tracked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, cap, &amp;<span class="kw">mut</span> log)
+<a class="ln" id="L557" href="#L557">557</a>  <span class="kw">let</span> marks := <a href="#L533"><span class="fn">take_tracked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, cap * layout.marker.words, &amp;<span class="kw">mut</span> log)
+<a class="ln" id="L558" href="#L558">558</a>  <span class="kw">let</span> vacant := <a href="#L533"><span class="fn">take_tracked</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> pool, layout.marker.words, &amp;<span class="kw">mut</span> log)
+<a class="ln" id="L559" href="#L559">559</a>  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, dst, fresh)
+<a class="ln" id="L560" href="#L560">560</a>  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh, values)
+<a class="ln" id="L561" href="#L561">561</a>  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh + <span class="num">1</span>, cap)
+<a class="ln" id="L562" href="#L562">562</a>  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh + <span class="num">2</span>, flags)
+<a class="ln" id="L563" href="#L563">563</a>  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh + <span class="num">3</span>, marks)
+<a class="ln" id="L564" href="#L564">564</a>  <a href="#L22"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> h, fresh + <span class="num">4</span>, vacant)
+<a class="ln" id="L565" href="#L565">565</a>  <span class="kw">let</span> old_flags := <a href="#L19"><span class="fn">word</span></a>(&amp;h, old + <span class="num">2</span>)
+<a class="ln" id="L566" href="#L566">566</a>  <span class="kw">let</span> copied := <a href="../../../totes/repr/src/memory.taut.html#L29"><span class="fn">copy_words</span></a>(&amp;<span class="kw">mut</span> h.mem, flags, old_flags, cap)
+<a class="ln" id="L567" href="#L567">567</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L14"><span class="ty">Row</span></a>(layout.marker.ty, layout.marker.id, <a href="#L19"><span class="fn">word</span></a>(&amp;h, old + <span class="num">4</span>), vacant))
+<a class="ln" id="L568" href="#L568">568</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L14"><span class="ty">Row</span></a>(layout.state.ty, layout.state.id, old + <span class="num">5</span>, fresh + <span class="num">5</span>))
+<a class="ln" id="L569" href="#L569">569</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L570" href="#L570">570</a>  <span class="kw">while</span> i &lt; cap {
+<a class="ln" id="L571" href="#L571">571</a>    <span class="kw">let</span> m := i * layout.marker.words
+<a class="ln" id="L572" href="#L572">572</a>    <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L14"><span class="ty">Row</span></a>(layout.marker.ty, layout.marker.id, <a href="#L19"><span class="fn">word</span></a>(&amp;h, old + <span class="num">3</span>) + m, marks + m))
+<a class="ln" id="L573" href="#L573">573</a>    <span class="kw">if</span> <a href="#L19"><span class="fn">word</span></a>(&amp;h, flags + i) == <span class="num">1</span> {
+<a class="ln" id="L574" href="#L574">574</a>      <span class="kw">let</span> a := i * layout.element.words
+<a class="ln" id="L575" href="#L575">575</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L14"><span class="ty">Row</span></a>(layout.element.ty, layout.element.id, <a href="#L19"><span class="fn">word</span></a>(&amp;h, old) + a, values + a))
+<a class="ln" id="L576" href="#L576">576</a>    }
+<a class="ln" id="L577" href="#L577">577</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L578" href="#L578">578</a>  }
+<a class="ln" id="L579" href="#L579">579</a>}
+<a class="ln" id="L580" href="#L580">580</a><span class="kw">fn</span> <span class="fn">drop_slots</span>(
+<a class="ln" id="L581" href="#L581">581</a>  <span class="var">h</span>: &amp;<a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>,
+<a class="ln" id="L582" href="#L582">582</a>  <span class="var">layout</span>: <a href="#L521"><span class="ty">SlotsLayout</span></a>,
+<a class="ln" id="L583" href="#L583">583</a>  <span class="var">head</span>: u64,
+<a class="ln" id="L584" href="#L584">584</a>  <span class="var">todo</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(<a href="#L329"><span class="ty">DropTask</span></a>)
+<a class="ln" id="L585" href="#L585">585</a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L586" href="#L586">586</a>  <span class="kw">let</span> cap := <a href="#L19"><span class="fn">word</span></a>(&amp;h, head + <span class="num">1</span>)
+<a class="ln" id="L587" href="#L587">587</a>  <span class="kw">let</span> values := <a href="#L19"><span class="fn">word</span></a>(&amp;h, head)
+<a class="ln" id="L588" href="#L588">588</a>  <span class="kw">let</span> flags := <a href="#L19"><span class="fn">word</span></a>(&amp;h, head + <span class="num">2</span>)
+<a class="ln" id="L589" href="#L589">589</a>  <span class="kw">let</span> marks := <a href="#L19"><span class="fn">word</span></a>(&amp;h, head + <span class="num">3</span>)
+<a class="ln" id="L590" href="#L590">590</a>  <span class="kw">let</span> vacant := <a href="#L19"><span class="fn">word</span></a>(&amp;h, head + <span class="num">4</span>)
+<a class="ln" id="L591" href="#L591">591</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">FreeAt</span></a>(head, <span class="num">5</span> + layout.state.words))
+<a class="ln" id="L592" href="#L592">592</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">FreeAt</span></a>(flags, cap))
+<a class="ln" id="L593" href="#L593">593</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">FreeAt</span></a>(values, cap * layout.element.words))
+<a class="ln" id="L594" href="#L594">594</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">FreeAt</span></a>(vacant, layout.marker.words))
+<a class="ln" id="L595" href="#L595">595</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">FreeAt</span></a>(marks, cap * layout.marker.words))
+<a class="ln" id="L596" href="#L596">596</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">RowAt</span></a>(layout.marker.ty, layout.marker.id, vacant))
+<a class="ln" id="L597" href="#L597">597</a>  <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">RowAt</span></a>(layout.state.ty, layout.state.id, head + <span class="num">5</span>))
+<a class="ln" id="L598" href="#L598">598</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L599" href="#L599">599</a>  <span class="kw">while</span> i &lt; cap {
+<a class="ln" id="L600" href="#L600">600</a>    <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">RowAt</span></a>(layout.marker.ty, layout.marker.id, marks + i * layout.marker.words))
+<a class="ln" id="L601" href="#L601">601</a>    <span class="kw">if</span> <a href="#L19"><span class="fn">word</span></a>(&amp;h, flags + i) == <span class="num">1</span> { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> todo, <a href="#L329"><span class="ty">RowAt</span></a>(layout.element.ty, layout.element.id, values + i * layout.element.words)) }
+<a class="ln" id="L602" href="#L602">602</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L603" href="#L603">603</a>  }
+<a class="ln" id="L604" href="#L604">604</a>}
+<a class="ln" id="L605" href="#L605">605</a>
+<a class="ln" id="L606" href="#L606">606</a><span class="com">// Destination words containing continuation links discovered by the same</span>
+<a class="ln" id="L607" href="#L607">607</a><span class="com">// descriptor walk that copied the frame. The fiber owns their relocation.</span>
+<a class="ln" id="L608" href="#L608">608</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">pop_control_ref</span>(<span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>): <span class="ty">Option</span>(u64) { <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> refs.controls) }
+<a class="ln" id="L609" href="#L609">609</a>
+<a class="ln" id="L610" href="#L610">610</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_parked_local</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pages.taut.html#L8"><span class="ty">Heap</span></a>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <a href="../../../totes/repr/src/pool.taut.html#L9"><span class="ty">Pool</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">src</span>: u64, <span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L611" href="#L611">611</a>  <a href="#L151"><span class="fn">transfer</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, ty, <a href="../../../totes/repr/src/descriptor.taut.html#L16"><span class="fn">no_row</span></a>(), src, &amp;<span class="kw">mut</span> refs, <span class="kw">true</span>, <span class="ty">None</span>, <span class="kw">true</span>)
+<a class="ln" id="L612" href="#L612">612</a>}
+<a class="ln" id="L613" href="#L613">613</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">pop_borrow</span>(<span class="var">refs</span>: &amp;<span class="kw">mut</span> <a href="#L16"><span class="ty">References</span></a>): <span class="ty">Option</span>(u64) { <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> refs.borrow_words) }
+<a class="ln" id="L614" href="#L614">614</a>
+<a class="ln" id="L615" href="#L615">615</a><span class="com">// The store links a fiber retained, each one counted reference, oldest</span>
+<a class="ln" id="L616" href="#L616">616</a><span class="com">// first: what the heap audit counts as owners of those boxes.</span>
+<a class="ln" id="L617" href="#L617">617</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">retained_links</span>(<span class="var">refs</span>: &amp;<a href="#L16"><span class="ty">References</span></a>): <span class="ty">List</span>(<a href="#L15"><span class="ty">External</span></a>) ! {div, overflow} {
+<a class="ln" id="L618" href="#L618">618</a>  <span class="kw">var</span> i := <span class="fn">Vec::len</span>(&amp;refs.entries)
+<a class="ln" id="L619" href="#L619">619</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<a href="#L15"><span class="ty">External</span></a>) := <span class="ty">Nil</span>
+<a class="ln" id="L620" href="#L620">620</a>  <span class="kw">while</span> i &gt; <span class="num">0</span> {
+<a class="ln" id="L621" href="#L621">621</a>    i := i - <span class="num">1</span>
+<a class="ln" id="L622" href="#L622">622</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;refs.entries, i) { <span class="ty">Some</span>(r) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">External</span> { obj: r.obj, addr: r.addr }, out) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L623" href="#L623">623</a>  }
+<a class="ln" id="L624" href="#L624">624</a>  out
+<a class="ln" id="L625" href="#L625">625</a>}
+</code></pre>
+</html>

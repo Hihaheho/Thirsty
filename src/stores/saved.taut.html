@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/stores/saved.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../index.html">index</a> / src/stores/saved.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span>, heap, mark, rewind }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::pool { <span class="ty">Pool</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::types { <span class="ty">Types</span>, at }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> repr::value_io { to_flat }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> store2::value { <span class="ty">Value</span>, <span class="ty">TypeKey</span>, state_type }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> store2::world { catalog, load_type_key, meta, primary_namespace, replace_version, version_of }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> store2::version { <span class="ty">Version</span>, pin }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> store2::export { <span class="ty">Saved</span>, <span class="ty">SavedState</span>, rev_export, states_export }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> store2::restore { rev_restore }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> store2::live { namespace_tick }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;worlds.taut&quot;</span> { <span class="ty">Numbering</span>, <span class="ty">StateKeys</span>, <span class="ty">WorldStore</span>, <span class="ty">TypeName</span>, descriptor_of_type, store_inner, store_inner_mut, type_key, type_name }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;write.taut&quot;</span> { loaded_handle, value_of_flat }
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// What a namespace holds, written out and read back, on store2 (the same API</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// as src/stores/saved.taut). store2 exports `Value`s in the order</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// `encode` expects; each is loaded into a scratch heap of its own for `encode`, and a</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// decoded value is flattened back into a `Value` for the restore.</span>
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">SavedRow</span>(<span class="ty">A</span>: <span class="ty">Shared</span>) { <span class="ty">RowArchetype</span>(<span class="ty">List</span>(<a href="../../src/stores/worlds.taut.html#L57"><span class="ty">TypeName</span></a>)), <span class="ty">RowEntity</span>(u64), <span class="ty">RowComponent</span>(<a href="../../src/stores/worlds.taut.html#L57"><span class="ty">TypeName</span></a>, u64, <span class="ty">A</span>) }
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">SavedCell</span>(<span class="ty">A</span>: <span class="ty">Shared</span>) { owner: <span class="ty">Text</span>, key: <a href="../../src/stores/worlds.taut.html#L57"><span class="ty">TypeName</span></a>, version: u64, value: <span class="ty">A</span> }
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Exported</span>(<span class="ty">A</span>: <span class="ty">Shared</span>) { tick: i64, active: <span class="ty">Bool</span>, next_id: u64, rows: <span class="ty">List</span>(<a href="#L24"><span class="ty">SavedRow</span></a>(<span class="ty">A</span>)), cells: <span class="ty">List</span>(<a href="#L25"><span class="ty">SavedCell</span></a>(<span class="ty">A</span>)) }
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">names_of</span>(<span class="var">ks</span>: <span class="ty">List</span>(<span class="ty">TypeKey</span>)): <span class="ty">List</span>(<a href="../../src/stores/worlds.taut.html#L57"><span class="ty">TypeName</span></a>) { <span class="kw">match</span> ks { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(k, rest) =&gt; <span class="ty">Cons</span>(<a href="../../src/stores/worlds.taut.html#L60"><span class="fn">type_name</span></a>(k), <a href="#L28"><span class="fn">names_of</span></a>(rest)) } }
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">fn</span> <span class="fn">keys_of</span>(<span class="var">ns</span>: <span class="ty">List</span>(<a href="../../src/stores/worlds.taut.html#L57"><span class="ty">TypeName</span></a>)): <span class="ty">List</span>(<span class="ty">TypeKey</span>) { <span class="kw">match</span> ns { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(n, rest) =&gt; <span class="ty">Cons</span>(<a href="../../src/stores/worlds.taut.html#L59"><span class="fn">type_key</span></a>(n), <a href="#L29"><span class="fn">keys_of</span></a>(rest)) } }
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// One stored value of world type `ty` given to `encode`.</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">fn</span> <span class="fn">encoded</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L33" href="#L33">33</a>  <span class="var">scratch</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">ty</span>: u64, <span class="var">v</span>: &amp;<span class="ty">Value</span>,
+<a class="ln" id="L34" href="#L34">34</a>  <span class="var">encode</span>: (&amp;<span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">Handle</span>) -&gt; <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L35" href="#L35">35</a>): <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">let</span> checkpoint := <span class="fn">mark</span>(&amp;scratch)
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">let</span> out := <span class="kw">match</span> <a href="../../src/stores/write.taut.html#L108"><span class="fn">loaded_handle</span></a>(&amp;<span class="kw">mut</span> scratch, &amp;ts, &amp;n, ty, &amp;v) { <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">Ok</span>(x) =&gt; <span class="fn">encode</span>(&amp;scratch, &amp;ts, x) }
+<a class="ln" id="L38" href="#L38">38</a>  <span class="fn">rewind</span>(&amp;<span class="kw">mut</span> scratch, checkpoint)
+<a class="ln" id="L39" href="#L39">39</a>  out
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">fn</span> <span class="fn">rows_out</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L42" href="#L42">42</a>  <span class="var">scratch</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Saved</span>(u64 × <span class="ty">Value</span>)),
+<a class="ln" id="L43" href="#L43">43</a>  <span class="var">encode</span>: (&amp;<span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">Handle</span>) -&gt; <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L44" href="#L44">44</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L24"><span class="ty">SavedRow</span></a>(<span class="ty">A</span>)), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<a href="#L24"><span class="ty">SavedRow</span></a>(<span class="ty">A</span>)) := <span class="ty">Nil</span>
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">var</span> rest := xs
+<a class="ln" id="L48" href="#L48">48</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L49" href="#L49">49</a>  <span class="kw">while</span> more &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L50" href="#L50">50</a>    <span class="kw">match</span> rest {
+<a class="ln" id="L51" href="#L51">51</a>      <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L52" href="#L52">52</a>      <span class="ty">Cons</span>(x, tail) =&gt; {
+<a class="ln" id="L53" href="#L53">53</a>        <span class="kw">match</span> x {
+<a class="ln" id="L54" href="#L54">54</a>          <span class="ty">SavedArchetype</span>(ks) =&gt; { out := <span class="ty">Cons</span>(<a href="#L24"><span class="ty">RowArchetype</span></a>(<a href="#L28"><span class="fn">names_of</span></a>(ks)), out) }
+<a class="ln" id="L55" href="#L55">55</a>          <span class="ty">SavedEntity</span>(id) =&gt; { out := <span class="ty">Cons</span>(<a href="#L24"><span class="ty">RowEntity</span></a>(id), out) }
+<a class="ln" id="L56" href="#L56">56</a>          <span class="ty">SavedComponent</span>(k, version, tv) =&gt; <span class="kw">match</span> <a href="#L32"><span class="fn">encoded</span></a>(&amp;<span class="kw">mut</span> scratch, &amp;ts, &amp;n, tv.fst, &amp;tv.snd, encode) {
+<a class="ln" id="L57" href="#L57">57</a>            <span class="ty">Ok</span>(a) =&gt; { out := <span class="ty">Cons</span>(<a href="#L24"><span class="ty">RowComponent</span></a>(<a href="../../src/stores/worlds.taut.html#L60"><span class="fn">type_name</span></a>(k), version, a), out) }
+<a class="ln" id="L58" href="#L58">58</a>            <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }
+<a class="ln" id="L59" href="#L59">59</a>          }
+<a class="ln" id="L60" href="#L60">60</a>        }
+<a class="ln" id="L61" href="#L61">61</a>        rest := tail
+<a class="ln" id="L62" href="#L62">62</a>      }
+<a class="ln" id="L63" href="#L63">63</a>    }
+<a class="ln" id="L64" href="#L64">64</a>  }
+<a class="ln" id="L65" href="#L65">65</a>  <span class="kw">match</span> error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(out)) }
+<a class="ln" id="L66" href="#L66">66</a>}
+<a class="ln" id="L67" href="#L67">67</a><span class="kw">fn</span> <span class="fn">cells_out</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L68" href="#L68">68</a>  <span class="var">scratch</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">s</span>: &amp;<a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">SavedState</span>(u64 × <span class="ty">Value</span>)),
+<a class="ln" id="L69" href="#L69">69</a>  <span class="var">encode</span>: (&amp;<span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">Handle</span>) -&gt; <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L70" href="#L70">70</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L25"><span class="ty">SavedCell</span></a>(<span class="ty">A</span>)), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L71" href="#L71">71</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<a href="#L25"><span class="ty">SavedCell</span></a>(<span class="ty">A</span>)) := <span class="ty">Nil</span>
+<a class="ln" id="L72" href="#L72">72</a>  <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L73" href="#L73">73</a>  <span class="kw">var</span> rest := xs
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">while</span> more &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L76" href="#L76">76</a>    <span class="kw">match</span> rest {
+<a class="ln" id="L77" href="#L77">77</a>      <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L78" href="#L78">78</a>      <span class="ty">Cons</span>(c, tail) =&gt; {
+<a class="ln" id="L79" href="#L79">79</a>        <span class="kw">match</span> <span class="fn">state_type</span>(<span class="fn">catalog</span>(<a href="../../src/stores/worlds.taut.html#L34"><span class="fn">store_inner</span></a>(s)), c.value.fst) {
+<a class="ln" id="L80" href="#L80">80</a>          <span class="ty">None</span> =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;a State cell has no type&quot;</span>) }
+<a class="ln" id="L81" href="#L81">81</a>          <span class="ty">Some</span>(ty) =&gt; <span class="kw">match</span> <a href="#L32"><span class="fn">encoded</span></a>(&amp;<span class="kw">mut</span> scratch, &amp;ts, &amp;n, ty, &amp;c.value.snd, encode) {
+<a class="ln" id="L82" href="#L82">82</a>            <span class="ty">Ok</span>(a) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">SavedCell</span> { owner: c.owner, key: <a href="../../src/stores/worlds.taut.html#L60"><span class="fn">type_name</span></a>(c.key), version: c.version, value: a }, out) }
+<a class="ln" id="L83" href="#L83">83</a>            <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }
+<a class="ln" id="L84" href="#L84">84</a>          }
+<a class="ln" id="L85" href="#L85">85</a>        }
+<a class="ln" id="L86" href="#L86">86</a>        rest := tail
+<a class="ln" id="L87" href="#L87">87</a>      }
+<a class="ln" id="L88" href="#L88">88</a>    }
+<a class="ln" id="L89" href="#L89">89</a>  }
+<a class="ln" id="L90" href="#L90">90</a>  <span class="kw">match</span> error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(out)) }
+<a class="ln" id="L91" href="#L91">91</a>}
+<a class="ln" id="L92" href="#L92">92</a>
+<a class="ln" id="L93" href="#L93">93</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">export_namespace</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L94" href="#L94">94</a>  <span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">s</span>: &amp;<a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">ns</span>: u64,
+<a class="ln" id="L95" href="#L95">95</a>  <span class="var">encode</span>: (&amp;<span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">Handle</span>) -&gt; <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L96" href="#L96">96</a>): <span class="ty">Option</span>(<span class="ty">Result</span>(<a href="#L26"><span class="ty">Exported</span></a>(<span class="ty">A</span>), <span class="ty">Text</span>)) ! {div, overflow} {
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">let</span> w := <a href="../../src/stores/worlds.taut.html#L34"><span class="fn">store_inner</span></a>(s)
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">match</span> #(<span class="fn">meta</span>(&amp;w, ns), <span class="fn">version_of</span>(&amp;w, ns)) {
+<a class="ln" id="L99" href="#L99">99</a>    #(<span class="ty">Some</span>(m), <span class="ty">Some</span>(v)) =&gt; {
+<a class="ln" id="L100" href="#L100">100</a>      <span class="kw">let</span> keep := (<span class="var">k</span>: u64, <span class="var">x</span>: &amp;<span class="ty">Value</span>) =&gt; <span class="ty">Ok</span>(#(k, <span class="ty">Value</span> { words: x.words, blob: x.blob }))
+<a class="ln" id="L101" href="#L101">101</a>      <span class="kw">var</span> scratch := <span class="fn">heap</span>(<span class="kw">false</span>)
+<a class="ln" id="L102" href="#L102">102</a>      <span class="ty">Some</span>(<span class="kw">match</span> #(<span class="fn">namespace_tick</span>(&amp;w, ns), <span class="fn">rev_export</span>(<span class="fn">catalog</span>(&amp;w), &amp;v, keep), <span class="fn">states_export</span>(<span class="fn">catalog</span>(&amp;w), &amp;v, keep)) {
+<a class="ln" id="L103" href="#L103">103</a>        #(<span class="ty">Ok</span>(tick), <span class="ty">Ok</span>(rows), <span class="ty">Ok</span>(states)) =&gt; <span class="kw">match</span> #(<a href="#L41"><span class="fn">rows_out</span></a>(&amp;<span class="kw">mut</span> scratch, &amp;ts, &amp;n, rows, encode), <a href="#L67"><span class="fn">cells_out</span></a>(&amp;<span class="kw">mut</span> scratch, &amp;ts, &amp;n, s, states, encode)) {
+<a class="ln" id="L104" href="#L104">104</a>          #(<span class="ty">Ok</span>(rs), <span class="ty">Ok</span>(cs)) =&gt; <span class="ty">Ok</span>(<span class="ty">Exported</span> { tick: tick, active: m.active, next_id: m.next_id, rows: rs, cells: cs })
+<a class="ln" id="L105" href="#L105">105</a>          #(<span class="ty">Err</span>(e), _) | #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L106" href="#L106">106</a>        }
+<a class="ln" id="L107" href="#L107">107</a>        #(<span class="ty">Err</span>(e), _, _) | #(_, <span class="ty">Err</span>(e), _) | #(_, _, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L108" href="#L108">108</a>      })
+<a class="ln" id="L109" href="#L109">109</a>    }
+<a class="ln" id="L110" href="#L110">110</a>    _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L111" href="#L111">111</a>  }
+<a class="ln" id="L112" href="#L112">112</a>}
+<a class="ln" id="L113" href="#L113">113</a>
+<a class="ln" id="L114" href="#L114">114</a><span class="com">// A saved namespace built beside the running one (store2's restored version).</span>
+<a class="ln" id="L115" href="#L115">115</a><span class="kw">pub</span> <span class="kw">struct</span> <span class="ty">Restored</span> { ns: u64, version: <span class="ty">Version</span> }
+<a class="ln" id="L116" href="#L116">116</a>
+<a class="ln" id="L117" href="#L117">117</a><span class="com">// One saved value of the stored type `name` decoded in the run area and</span>
+<a class="ln" id="L118" href="#L118">118</a><span class="com">// flattened into a `Value`; the run area is rewound after.</span>
+<a class="ln" id="L119" href="#L119">119</a><span class="kw">fn</span> <span class="fn">decoded</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L120" href="#L120">120</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">s</span>: &amp;<a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">name</span>: <a href="../../src/stores/worlds.taut.html#L57"><span class="ty">TypeName</span></a>, <span class="var">v</span>: <span class="ty">A</span>,
+<a class="ln" id="L121" href="#L121">121</a>  <span class="var">decode</span>: (&amp;<span class="kw">mut</span> <span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">NTy</span>, <span class="ty">A</span>) -&gt; <span class="ty">Result</span>(<span class="ty">Handle</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L122" href="#L122">122</a>): <span class="ty">Result</span>(<span class="ty">Value</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L123" href="#L123">123</a>  <span class="kw">match</span> <span class="fn">load_type_key</span>(<a href="../../src/stores/worlds.taut.html#L34"><span class="fn">store_inner</span></a>(s), <a href="../../src/stores/worlds.taut.html#L59"><span class="fn">type_key</span></a>(name)) {
+<a class="ln" id="L124" href="#L124">124</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a saved value of a type the generation does not describe&quot;</span>)
+<a class="ln" id="L125" href="#L125">125</a>    <span class="ty">Some</span>(ty) =&gt; <span class="kw">match</span> <a href="../../src/stores/worlds.taut.html#L46"><span class="fn">descriptor_of_type</span></a>(&amp;n, ty) {
+<a class="ln" id="L126" href="#L126">126</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a saved value of a type the generation does not describe&quot;</span>)
+<a class="ln" id="L127" href="#L127">127</a>      <span class="ty">Some</span>(k) =&gt; <span class="kw">match</span> <span class="fn">at</span>(&amp;ts, k) {
+<a class="ln" id="L128" href="#L128">128</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a saved value of a type the generation does not describe&quot;</span>)
+<a class="ln" id="L129" href="#L129">129</a>        <span class="ty">Some</span>(d) =&gt; {
+<a class="ln" id="L130" href="#L130">130</a>          <span class="kw">let</span> checkpoint := <span class="fn">mark</span>(&amp;h)
+<a class="ln" id="L131" href="#L131">131</a>          <span class="kw">let</span> out := <span class="kw">match</span> <span class="fn">decode</span>(&amp;<span class="kw">mut</span> h, &amp;ts, d.ty, v) {
+<a class="ln" id="L132" href="#L132">132</a>            <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L133" href="#L133">133</a>            <span class="ty">Ok</span>(x) =&gt; <span class="kw">match</span> <span class="fn">to_flat</span>(&amp;h, &amp;ts, &amp;d, x.addr) { <span class="ty">Ok</span>(f) =&gt; <span class="ty">Ok</span>(<a href="../../src/stores/write.taut.html#L88"><span class="fn">value_of_flat</span></a>(f)), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L134" href="#L134">134</a>          }
+<a class="ln" id="L135" href="#L135">135</a>          <span class="fn">rewind</span>(&amp;<span class="kw">mut</span> h, checkpoint)
+<a class="ln" id="L136" href="#L136">136</a>          out
+<a class="ln" id="L137" href="#L137">137</a>        }
+<a class="ln" id="L138" href="#L138">138</a>      }
+<a class="ln" id="L139" href="#L139">139</a>    }
+<a class="ln" id="L140" href="#L140">140</a>  }
+<a class="ln" id="L141" href="#L141">141</a>}
+<a class="ln" id="L142" href="#L142">142</a><span class="kw">fn</span> <span class="fn">rows_in</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L143" href="#L143">143</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">s</span>: &amp;<a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="#L24"><span class="ty">SavedRow</span></a>(<span class="ty">A</span>)),
+<a class="ln" id="L144" href="#L144">144</a>  <span class="var">decode</span>: (&amp;<span class="kw">mut</span> <span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">NTy</span>, <span class="ty">A</span>) -&gt; <span class="ty">Result</span>(<span class="ty">Handle</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L145" href="#L145">145</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">Saved</span>(<span class="ty">Value</span>)), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L146" href="#L146">146</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<span class="ty">Saved</span>(<span class="ty">Value</span>)) := <span class="ty">Nil</span>
+<a class="ln" id="L147" href="#L147">147</a>  <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L148" href="#L148">148</a>  <span class="kw">var</span> rest := xs
+<a class="ln" id="L149" href="#L149">149</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L150" href="#L150">150</a>  <span class="kw">while</span> more &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L151" href="#L151">151</a>    <span class="kw">match</span> rest {
+<a class="ln" id="L152" href="#L152">152</a>      <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L153" href="#L153">153</a>      <span class="ty">Cons</span>(x, tail) =&gt; {
+<a class="ln" id="L154" href="#L154">154</a>        <span class="kw">match</span> x {
+<a class="ln" id="L155" href="#L155">155</a>          <span class="ty">RowArchetype</span>(ns) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">SavedArchetype</span>(<a href="#L29"><span class="fn">keys_of</span></a>(ns)), out) }
+<a class="ln" id="L156" href="#L156">156</a>          <span class="ty">RowEntity</span>(id) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">SavedEntity</span>(id), out) }
+<a class="ln" id="L157" href="#L157">157</a>          <span class="ty">RowComponent</span>(name, version, a) =&gt; <span class="kw">match</span> <a href="#L119"><span class="fn">decoded</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, &amp;n, s, name, a, decode) {
+<a class="ln" id="L158" href="#L158">158</a>            <span class="ty">Ok</span>(v) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">SavedComponent</span>(<a href="../../src/stores/worlds.taut.html#L59"><span class="fn">type_key</span></a>(name), version, v), out) }
+<a class="ln" id="L159" href="#L159">159</a>            <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }
+<a class="ln" id="L160" href="#L160">160</a>          }
+<a class="ln" id="L161" href="#L161">161</a>        }
+<a class="ln" id="L162" href="#L162">162</a>        rest := tail
+<a class="ln" id="L163" href="#L163">163</a>      }
+<a class="ln" id="L164" href="#L164">164</a>    }
+<a class="ln" id="L165" href="#L165">165</a>  }
+<a class="ln" id="L166" href="#L166">166</a>  <span class="kw">match</span> error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(out)) }
+<a class="ln" id="L167" href="#L167">167</a>}
+<a class="ln" id="L168" href="#L168">168</a><span class="kw">fn</span> <span class="fn">cells_in</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L169" href="#L169">169</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">s</span>: &amp;<a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="#L25"><span class="ty">SavedCell</span></a>(<span class="ty">A</span>)),
+<a class="ln" id="L170" href="#L170">170</a>  <span class="var">decode</span>: (&amp;<span class="kw">mut</span> <span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">NTy</span>, <span class="ty">A</span>) -&gt; <span class="ty">Result</span>(<span class="ty">Handle</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L171" href="#L171">171</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<span class="ty">SavedState</span>(<span class="ty">Value</span>)), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L172" href="#L172">172</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<span class="ty">SavedState</span>(<span class="ty">Value</span>)) := <span class="ty">Nil</span>
+<a class="ln" id="L173" href="#L173">173</a>  <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L174" href="#L174">174</a>  <span class="kw">var</span> rest := xs
+<a class="ln" id="L175" href="#L175">175</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L176" href="#L176">176</a>  <span class="kw">while</span> more &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L177" href="#L177">177</a>    <span class="kw">match</span> rest {
+<a class="ln" id="L178" href="#L178">178</a>      <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L179" href="#L179">179</a>      <span class="ty">Cons</span>(c, tail) =&gt; {
+<a class="ln" id="L180" href="#L180">180</a>        <span class="kw">match</span> <a href="#L119"><span class="fn">decoded</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, &amp;n, s, c.key, c.value, decode) {
+<a class="ln" id="L181" href="#L181">181</a>          <span class="ty">Ok</span>(v) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">SavedState</span> { owner: c.owner, key: <a href="../../src/stores/worlds.taut.html#L59"><span class="fn">type_key</span></a>(c.key), version: c.version, value: v }, out) }
+<a class="ln" id="L182" href="#L182">182</a>          <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }
+<a class="ln" id="L183" href="#L183">183</a>        }
+<a class="ln" id="L184" href="#L184">184</a>        rest := tail
+<a class="ln" id="L185" href="#L185">185</a>      }
+<a class="ln" id="L186" href="#L186">186</a>    }
+<a class="ln" id="L187" href="#L187">187</a>  }
+<a class="ln" id="L188" href="#L188">188</a>  <span class="kw">match</span> error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(out)) }
+<a class="ln" id="L189" href="#L189">189</a>}
+<a class="ln" id="L190" href="#L190">190</a>
+<a class="ln" id="L191" href="#L191">191</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">restore_primary</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(
+<a class="ln" id="L192" href="#L192">192</a>  <span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">s</span>: &amp;<span class="kw">mut</span> <a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>,
+<a class="ln" id="L193" href="#L193">193</a>  <span class="var">rows</span>: <span class="ty">List</span>(<a href="#L24"><span class="ty">SavedRow</span></a>(<span class="ty">A</span>)), <span class="var">next_id</span>: u64, <span class="var">cells</span>: <span class="ty">List</span>(<a href="#L25"><span class="ty">SavedCell</span></a>(<span class="ty">A</span>)), <span class="var">tick</span>: i64,
+<a class="ln" id="L194" href="#L194">194</a>  <span class="var">decode</span>: (&amp;<span class="kw">mut</span> <span class="ty">Heap</span>, &amp;<span class="ty">Types</span>, <span class="ty">NTy</span>, <span class="ty">A</span>) -&gt; <span class="ty">Result</span>(<span class="ty">Handle</span>, <span class="ty">Text</span>) ! {div, overflow}
+<a class="ln" id="L195" href="#L195">195</a>): <span class="ty">Result</span>(<a href="#L115"><span class="ty">Restored</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L196" href="#L196">196</a>  <span class="kw">let</span> ns := <span class="fn">primary_namespace</span>(<a href="../../src/stores/worlds.taut.html#L34"><span class="fn">store_inner</span></a>(s))
+<a class="ln" id="L197" href="#L197">197</a>  <span class="kw">match</span> #(<a href="#L142"><span class="fn">rows_in</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, &amp;n, s, rows, decode), <a href="#L168"><span class="fn">cells_in</span></a>(&amp;<span class="kw">mut</span> h, &amp;ts, &amp;n, s, cells, decode)) {
+<a class="ln" id="L198" href="#L198">198</a>    #(<span class="ty">Ok</span>(rs), <span class="ty">Ok</span>(cs)) =&gt; <span class="kw">match</span> <span class="fn">rev_restore</span>(<a href="../../src/stores/worlds.taut.html#L35"><span class="fn">store_inner_mut</span></a>(&amp;<span class="kw">mut</span> s), ns, rs, next_id, cs, tick, (<span class="var">t</span>: u64, <span class="var">v</span>: <span class="ty">Value</span>) =&gt; <span class="ty">Ok</span>(v)) {
+<a class="ln" id="L199" href="#L199">199</a>      <span class="ty">Ok</span>(r) =&gt; <span class="ty">Ok</span>(<span class="ty">Restored</span> { ns: r.namespace, version: r.version })
+<a class="ln" id="L200" href="#L200">200</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L201" href="#L201">201</a>    }
+<a class="ln" id="L202" href="#L202">202</a>    #(<span class="ty">Err</span>(e), _) | #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L203" href="#L203">203</a>  }
+<a class="ln" id="L204" href="#L204">204</a>}
+<a class="ln" id="L205" href="#L205">205</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">restored_namespace</span>(<span class="var">r</span>: &amp;<a href="#L115"><span class="ty">Restored</span></a>): u64 { r.ns }
+<a class="ln" id="L206" href="#L206">206</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">install_restore</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">k</span>: &amp;<a href="../../src/stores/worlds.taut.html#L53"><span class="ty">StateKeys</span></a>, <span class="var">s</span>: &amp;<span class="kw">mut</span> <a href="../../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">r</span>: &amp;<a href="#L115"><span class="ty">Restored</span></a>, <span class="var">next_id</span>: u64): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L207" href="#L207">207</a>  <span class="kw">if</span> next_id &lt; r.version.bound { <span class="ty">Err</span>(<span class="str">&quot;saved next ID precedes a live entity&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L208" href="#L208">208</a>    <span class="kw">match</span> <span class="fn">meta</span>(<a href="../../src/stores/worlds.taut.html#L34"><span class="fn">store_inner</span></a>(s), r.ns) {
+<a class="ln" id="L209" href="#L209">209</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;unknown namespace&quot;</span>)
+<a class="ln" id="L210" href="#L210">210</a>      <span class="ty">Some</span>(_) =&gt; <span class="fn">replace_version</span>(<a href="../../src/stores/worlds.taut.html#L35"><span class="fn">store_inner_mut</span></a>(&amp;<span class="kw">mut</span> s), r.ns, <span class="fn">pin</span>(&amp;r.version), next_id)
+<a class="ln" id="L211" href="#L211">211</a>    }
+<a class="ln" id="L212" href="#L212">212</a>  }
+<a class="ln" id="L213" href="#L213">213</a>}
+<a class="ln" id="L214" href="#L214">214</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">discard_restore</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">n</span>: &amp;<a href="../../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">k</span>: &amp;<a href="../../src/stores/worlds.taut.html#L53"><span class="ty">StateKeys</span></a>, <span class="var">r</span>: <a href="#L115"><span class="ty">Restored</span></a>): <span class="ty">Unit</span> ! {div, overflow} {}
+</code></pre>
+</html>

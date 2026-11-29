@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/text.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/text.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> repr::memory { <span class="ty">Memory</span>, read_word }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::descriptor { <span class="ty">Descriptor</span>, <span class="ty">Field</span>, <span class="ty">Variant</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::types { <span class="ty">Types</span>, find }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> repr::inspect { payload, tag }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> repr::word { word_float, word_int }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> repr::text { get_text }
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// The text of a stored value, read from its words by its descriptor. It is</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// the text src/inspect.taut gives for the same value (`--dump`, and the</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// reference files compare it): a constructed value is its constructor and its</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// parts in parentheses, a Text is quoted.</span>
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">fn</span> <span class="fn">word_at</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">addr</span>: u64): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) {
+<a class="ln" id="L18" href="#L18">18</a>  <span class="kw">match</span> <span class="fn">read_word</span>(&amp;m, addr) { <span class="ty">Some</span>(w) =&gt; <span class="ty">Ok</span>(w), <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored value lies outside the heap&quot;</span>) }
+<a class="ln" id="L19" href="#L19">19</a>}
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">chosen</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">addr</span>: u64): <span class="ty">Result</span>(<span class="ty">Option</span>(<span class="ty">Variant</span>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L22" href="#L22">22</a>  <span class="kw">match</span> <span class="fn">find</span>(&amp;ts, ty) {
+<a class="ln" id="L23" href="#L23">23</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored value has a type the generation does not describe&quot;</span>)
+<a class="ln" id="L24" href="#L24">24</a>    <span class="ty">Some</span>(d) =&gt; <span class="kw">match</span> d.variants {
+<a class="ln" id="L25" href="#L25">25</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">None</span>)
+<a class="ln" id="L26" href="#L26">26</a>      vs =&gt; <span class="kw">match</span> <span class="fn">tag</span>(&amp;m, ty, addr) {
+<a class="ln" id="L27" href="#L27">27</a>        <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored value lies outside the heap&quot;</span>)
+<a class="ln" id="L28" href="#L28">28</a>        <span class="ty">Some</span>(n) =&gt; <span class="kw">match</span> <span class="fn">List::nth</span>(&amp;vs, <span class="fn">Nat::of_u64</span>(n)) {
+<a class="ln" id="L29" href="#L29">29</a>          <span class="ty">Some</span>(v) =&gt; <span class="ty">Ok</span>(<span class="ty">Some</span>(v))
+<a class="ln" id="L30" href="#L30">30</a>          <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored value has a constructor its type does not have&quot;</span>)
+<a class="ln" id="L31" href="#L31">31</a>        }
+<a class="ln" id="L32" href="#L32">32</a>      }
+<a class="ln" id="L33" href="#L33">33</a>    }
+<a class="ln" id="L34" href="#L34">34</a>  }
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">mutual</span> {
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">scalar</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">addr</span>: u64): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L39" href="#L39">39</a>    <span class="kw">match</span> ty {
+<a class="ln" id="L40" href="#L40">40</a>      <span class="ty">NUnit</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;()&quot;</span>)
+<a class="ln" id="L41" href="#L41">41</a>      <span class="ty">NInt</span>(_) =&gt; <span class="kw">match</span> <a href="#L17"><span class="fn">word_at</span></a>(&amp;m, addr) { <span class="ty">Ok</span>(w) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::of_i64</span>(<span class="fn">word_int</span>(w))), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L42" href="#L42">42</a>      <span class="ty">NBool</span> =&gt; <span class="kw">match</span> <a href="#L17"><span class="fn">word_at</span></a>(&amp;m, addr) { <span class="ty">Ok</span>(w) =&gt; <span class="ty">Ok</span>(<span class="kw">if</span> w == <span class="num">0</span> { <span class="str">&quot;false&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;true&quot;</span> }), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L43" href="#L43">43</a>      <span class="ty">NFloat</span> =&gt; <span class="kw">match</span> <a href="#L17"><span class="fn">word_at</span></a>(&amp;m, addr) { <span class="ty">Ok</span>(w) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::of_float</span>(<span class="fn">word_float</span>(w))), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L44" href="#L44">44</a>      <span class="ty">NText</span> =&gt; <span class="kw">match</span> <a href="#L17"><span class="fn">word_at</span></a>(&amp;m, addr) {
+<a class="ln" id="L45" href="#L45">45</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L46" href="#L46">46</a>        <span class="ty">Ok</span>(p) =&gt; <span class="kw">match</span> <span class="fn">get_text</span>(&amp;m, p) { <span class="ty">Some</span>(t) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;\&quot;&quot;</span>, t, <span class="str">&quot;\&quot;&quot;</span>])), <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored Text is not a Text box&quot;</span>) }
+<a class="ln" id="L47" href="#L47">47</a>      }
+<a class="ln" id="L48" href="#L48">48</a>      _ =&gt; <span class="kw">match</span> <a href="#L21"><span class="fn">chosen</span></a>(&amp;m, &amp;ts, ty, addr) {
+<a class="ln" id="L49" href="#L49">49</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L50" href="#L50">50</a>        <span class="com">// A value without constructors that is no scalar: a function value.</span>
+<a class="ln" id="L51" href="#L51">51</a>        <span class="ty">Ok</span>(<span class="ty">None</span>) =&gt; <span class="ty">Ok</span>(<span class="str">&quot;?&quot;</span>)
+<a class="ln" id="L52" href="#L52">52</a>        <span class="ty">Ok</span>(<span class="ty">Some</span>(v)) =&gt; <span class="kw">match</span> v.fields {
+<a class="ln" id="L53" href="#L53">53</a>          <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(v.name)
+<a class="ln" id="L54" href="#L54">54</a>          fs =&gt; <span class="kw">match</span> <a href="#L67"><span class="fn">scalar_parts</span></a>(&amp;m, &amp;ts, fs, addr) { <span class="ty">Ok</span>(parts) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [v.name, <span class="str">&quot;(&quot;</span>, parts, <span class="str">&quot;)&quot;</span>])), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L55" href="#L55">55</a>        }
+<a class="ln" id="L56" href="#L56">56</a>      }
+<a class="ln" id="L57" href="#L57">57</a>    }
+<a class="ln" id="L58" href="#L58">58</a>  }
+<a class="ln" id="L59" href="#L59">59</a>
+<a class="ln" id="L60" href="#L60">60</a>  <span class="kw">fn</span> <span class="fn">field_scalar</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">f</span>: <span class="ty">Field</span>, <span class="var">base</span>: u64): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L61" href="#L61">61</a>    <span class="kw">match</span> <span class="fn">payload</span>(&amp;m, base + f.offset, f.storage) {
+<a class="ln" id="L62" href="#L62">62</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored value lies outside the heap&quot;</span>)
+<a class="ln" id="L63" href="#L63">63</a>      <span class="ty">Some</span>(p) =&gt; <a href="#L38"><span class="fn">scalar</span></a>(&amp;m, &amp;ts, f.ty, p)
+<a class="ln" id="L64" href="#L64">64</a>    }
+<a class="ln" id="L65" href="#L65">65</a>  }
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a>  <span class="kw">fn</span> <span class="fn">scalar_parts</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Field</span>), <span class="var">base</span>: u64): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L68" href="#L68">68</a>    <span class="kw">match</span> fs {
+<a class="ln" id="L69" href="#L69">69</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L70" href="#L70">70</a>      <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">match</span> <a href="#L60"><span class="fn">field_scalar</span></a>(&amp;m, &amp;ts, f, base) {
+<a class="ln" id="L71" href="#L71">71</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L72" href="#L72">72</a>        <span class="ty">Ok</span>(value) =&gt; {
+<a class="ln" id="L73" href="#L73">73</a>          <span class="kw">let</span> one := <span class="kw">match</span> f.label { <span class="ty">None</span> =&gt; value, <span class="ty">Some</span>(l) =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [l, <span class="str">&quot;=&quot;</span>, value]) }
+<a class="ln" id="L74" href="#L74">74</a>          <span class="kw">match</span> rest {
+<a class="ln" id="L75" href="#L75">75</a>            <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(one)
+<a class="ln" id="L76" href="#L76">76</a>            _ =&gt; <span class="kw">match</span> <a href="#L67"><span class="fn">scalar_parts</span></a>(&amp;m, &amp;ts, rest, base) { <span class="ty">Ok</span>(more) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [one, <span class="str">&quot; &quot;</span>, more])), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L77" href="#L77">77</a>          }
+<a class="ln" id="L78" href="#L78">78</a>        }
+<a class="ln" id="L79" href="#L79">79</a>      }
+<a class="ln" id="L80" href="#L80">80</a>    }
+<a class="ln" id="L81" href="#L81">81</a>  }
+<a class="ln" id="L82" href="#L82">82</a>}
+<a class="ln" id="L83" href="#L83">83</a>
+<a class="ln" id="L84" href="#L84">84</a><span class="kw">fn</span> <span class="fn">render_fields</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">Field</span>), <span class="var">base</span>: u64): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L86" href="#L86">86</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L87" href="#L87">87</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">match</span> <a href="#L60"><span class="fn">field_scalar</span></a>(&amp;m, &amp;ts, f, base) {
+<a class="ln" id="L88" href="#L88">88</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L89" href="#L89">89</a>      <span class="ty">Ok</span>(value) =&gt; {
+<a class="ln" id="L90" href="#L90">90</a>        <span class="kw">let</span> entry := <span class="fn">concat</span>(<span class="fn">concat</span>(<span class="kw">match</span> f.label { <span class="ty">Some</span>(l) =&gt; l, <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span> }, <span class="str">&quot;=&quot;</span>), value)
+<a class="ln" id="L91" href="#L91">91</a>        <span class="kw">match</span> rest {
+<a class="ln" id="L92" href="#L92">92</a>          <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(entry)
+<a class="ln" id="L93" href="#L93">93</a>          _ =&gt; <span class="kw">match</span> <a href="#L84"><span class="fn">render_fields</span></a>(&amp;m, &amp;ts, rest, base) { <span class="ty">Ok</span>(more) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [entry, <span class="str">&quot;, &quot;</span>, more])), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L94" href="#L94">94</a>        }
+<a class="ln" id="L95" href="#L95">95</a>      }
+<a class="ln" id="L96" href="#L96">96</a>    }
+<a class="ln" id="L97" href="#L97">97</a>  }
+<a class="ln" id="L98" href="#L98">98</a>}
+<a class="ln" id="L99" href="#L99">99</a>
+<a class="ln" id="L100" href="#L100">100</a><span class="com">// A component or State value: its constructor when it is an enum's (a</span>
+<a class="ln" id="L101" href="#L101">101</a><span class="com">// struct's is `Mk`), then its fields by name.</span>
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">render_value</span>(<span class="var">m</span>: &amp;<span class="ty">Memory</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">addr</span>: u64): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L103" href="#L103">103</a>  <span class="kw">match</span> <a href="#L21"><span class="fn">chosen</span></a>(&amp;m, &amp;ts, ty, addr) {
+<a class="ln" id="L104" href="#L104">104</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L105" href="#L105">105</a>    <span class="ty">Ok</span>(<span class="ty">None</span>) =&gt; <a href="#L38"><span class="fn">scalar</span></a>(&amp;m, &amp;ts, ty, addr)
+<a class="ln" id="L106" href="#L106">106</a>    <span class="ty">Ok</span>(<span class="ty">Some</span>(v)) =&gt; <span class="kw">match</span> <a href="#L84"><span class="fn">render_fields</span></a>(&amp;m, &amp;ts, v.fields, addr) {
+<a class="ln" id="L107" href="#L107">107</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L108" href="#L108">108</a>      <span class="ty">Ok</span>(fields) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="kw">if</span> v.name == <span class="str">&quot;Mk&quot;</span> { <span class="str">&quot;&quot;</span> } <span class="kw">else</span> { <span class="fn">concat</span>(v.name, <span class="str">&quot; &quot;</span>) }, <span class="str">&quot;{&quot;</span>, fields, <span class="str">&quot;}&quot;</span>]))
+<a class="ln" id="L109" href="#L109">109</a>    }
+<a class="ln" id="L110" href="#L110">110</a>  }
+<a class="ln" id="L111" href="#L111">111</a>}
+</code></pre>
+</html>

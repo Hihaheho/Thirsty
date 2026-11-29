@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/macros/src/effect.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/macros/src/effect.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::builtin::macro
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;common.taut&quot;</span> {
+<a class="ln" id="L4" href="#L4">4</a>  <span class="ty">AttrSpec</span>,
+<a class="ln" id="L5" href="#L5">5</a>  call_qual,
+<a class="ln" id="L6" href="#L6">6</a>  qual,
+<a class="ln" id="L7" href="#L7">7</a>  copy_fn,
+<a class="ln" id="L8" href="#L8">8</a>  count,
+<a class="ln" id="L9" href="#L9">9</a>  execution_enum,
+<a class="ln" id="L10" href="#L10">10</a>  execution_match,
+<a class="ln" id="L11" href="#L11">11</a>  first_borrow,
+<a class="ln" id="L12" href="#L12">12</a>  first_ident,
+<a class="ln" id="L13" href="#L13">13</a>  first_type,
+<a class="ln" id="L14" href="#L14">14</a>  fn_shell,
+<a class="ln" id="L15" href="#L15">15</a>  only_stmt,
+<a class="ln" id="L16" href="#L16">16</a>  with_effects,
+<a class="ln" id="L17" href="#L17">17</a>  with_row_of,
+<a class="ln" id="L18" href="#L18">18</a>  parse_attr,
+<a class="ln" id="L19" href="#L19">19</a>  placement_named,
+<a class="ln" id="L20" href="#L20">20</a>  without_row_entry,
+<a class="ln" id="L21" href="#L21">21</a>  split_placement,
+<a class="ln" id="L22" href="#L22">22</a>  require_params,
+<a class="ln" id="L23" href="#L23">23</a>  require_result,
+<a class="ln" id="L24" href="#L24">24</a>  types_of,
+<a class="ln" id="L25" href="#L25">25</a>}
+<a class="ln" id="L26" href="#L26">26</a>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// `@effect!(&quot;heal&quot;)` or `@effect!(&quot;heal, ω&quot;)` on a function, or</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// `@effect!(#(&quot;heal&quot;, placement))` with the `Placement` it runs in.</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// An effect whose result is `Unit` is a game action: it also gets</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// `thirsty_action_&lt;name&gt;(arg)` (see `action_fn`), and</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// `thirsty_placement_&lt;name&gt;()` when the attribute gives a placement or the</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// row names `^primary_only`.</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">//</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// The replaced function takes only the first parameter. It calls a function</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// inside `{fn}_sealed` that performs a `pub(handle)` effect and, on `Execute`,</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// runs the original body (kept as `{fn}_body`). `Ret` returns without that body.</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// Resume defaults to `&lt;=1`. `ω` or `omega` after a comma asks for `resume ω`.</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="com">//</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// Not generated: a re-export of the operation under the bare function name</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="com">// (`pub import` does not see the generated member), named constructor fields,</span>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// execution-level rows, or a scheduler.</span>
+<a class="ln" id="L42" href="#L42">42</a>
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">fn</span> <span class="fn">effect_stmt</span>(
+<a class="ln" id="L44" href="#L44">44</a>  <span class="var">omega</span>: <span class="ty">Bool</span>,
+<a class="ln" id="L45" href="#L45">45</a>  <span class="var">eff</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L46" href="#L46">46</a>  <span class="var">arg</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L47" href="#L47">47</a>  <span class="var">arg_ty</span>: <span class="ty">SynExpr</span>,
+<a class="ln" id="L48" href="#L48">48</a>  <span class="var">ty</span>: <span class="ty">SynIdent</span>
+<a class="ln" id="L49" href="#L49">49</a>): <span class="ty">SynStmt</span> ! {macro_error} {
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">let</span> quoted := <span class="kw">if</span> omega {
+<a class="ln" id="L51" href="#L51">51</a>    <span class="kw">quote</span> stmts {
+<a class="ln" id="L52" href="#L52">52</a>      <span class="kw">effect</span> <span class="fn">$eff</span>(<span class="var">$arg</span>: $arg_ty): $ty <span class="kw">resume</span> <span class="kw">ω</span>
+<a class="ln" id="L53" href="#L53">53</a>    }
+<a class="ln" id="L54" href="#L54">54</a>  } <span class="kw">else</span> {
+<a class="ln" id="L55" href="#L55">55</a>    <span class="kw">quote</span> stmts {
+<a class="ln" id="L56" href="#L56">56</a>      <span class="kw">effect</span> <span class="fn">$eff</span>(<span class="var">$arg</span>: $arg_ty): $ty <span class="kw">resume</span> &lt;=<span class="num">1</span>
+<a class="ln" id="L57" href="#L57">57</a>    }
+<a class="ln" id="L58" href="#L58">58</a>  }
+<a class="ln" id="L59" href="#L59">59</a>  <a href="../../../totes/macros/src/common.taut.html#L250"><span class="fn">only_stmt</span></a>(quoted, arg.span)
+<a class="ln" id="L60" href="#L60">60</a>}
+<a class="ln" id="L61" href="#L61">61</a>
+<a class="ln" id="L62" href="#L62">62</a><span class="kw">fn</span> <span class="fn">expand_effect</span>(<span class="var">spec</span>: <a href="../../../totes/macros/src/common.taut.html#L6"><span class="ty">AttrSpec</span></a>, <span class="var">placement</span>: <span class="ty">Option</span>(<span class="ty">SynExpr</span>), <span class="var">authored</span>: <span class="ty">SynFn</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error, div} {
+<a class="ln" id="L63" href="#L63">63</a>  <span class="kw">let</span> placed := <a href="../../../totes/macros/src/common.taut.html#L579"><span class="fn">placement_named</span></a>(&amp;authored, <span class="fn">concat</span>(<span class="str">&quot;thirsty_placement_&quot;</span>, spec.name), placement)
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">let</span> f := <a href="../../../totes/macros/src/common.taut.html#L619"><span class="fn">without_row_entry</span></a>(<a href="../../../totes/macros/src/common.taut.html#L619"><span class="fn">without_row_entry</span></a>(authored, <span class="str">&quot;primary_only&quot;</span>), <span class="str">&quot;world&quot;</span>)
+<a class="ln" id="L65" href="#L65">65</a>  <a href="../../../totes/macros/src/common.taut.html#L222"><span class="fn">require_params</span></a>(f)
+<a class="ln" id="L66" href="#L66">66</a>  <span class="kw">let</span> result := <a href="../../../totes/macros/src/common.taut.html#L215"><span class="fn">require_result</span></a>(f)
+<a class="ln" id="L67" href="#L67">67</a>  <span class="kw">let</span> at := f.span
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">let</span> arg := <a href="../../../totes/macros/src/common.taut.html#L229"><span class="fn">first_ident</span></a>(f.params, at, <span class="str">&quot;effect! needs the caller argument&quot;</span>)
+<a class="ln" id="L69" href="#L69">69</a>  <span class="kw">let</span> tys := <a href="../../../totes/macros/src/common.taut.html#L132"><span class="fn">types_of</span></a>(f.param_types, at)
+<a class="ln" id="L70" href="#L70">70</a>  <span class="kw">let</span> arg_ty := <a href="../../../totes/macros/src/common.taut.html#L236"><span class="fn">first_type</span></a>(tys, at)
+<a class="ln" id="L71" href="#L71">71</a>  <span class="kw">let</span> nparams := <a href="../../../totes/macros/src/common.taut.html#L125"><span class="fn">count</span></a>(f.params)
+<a class="ln" id="L72" href="#L72">72</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L73" href="#L73">73</a>  <span class="kw">let</span> fname := f.name.name
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">let</span> body_name := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(fname, <span class="str">&quot;_body&quot;</span>))
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">let</span> run_name := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(fname, <span class="str">&quot;_run&quot;</span>))
+<a class="ln" id="L76" href="#L76">76</a>  <span class="kw">let</span> mod_name := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(fname, <span class="str">&quot;_sealed&quot;</span>))
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">let</span> eff := <span class="fn">Syn::decl_name</span>(model, spec.name)
+<a class="ln" id="L78" href="#L78">78</a>  <span class="kw">let</span> sealed_row := <span class="fn">concat</span>(<span class="fn">concat</span>(fname, <span class="str">&quot;_sealed::&quot;</span>), spec.name)
+<a class="ln" id="L79" href="#L79">79</a>  <span class="kw">let</span> enum_ty := <span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Execution&quot;</span>)
+<a class="ln" id="L80" href="#L80">80</a>  <span class="kw">let</span> performed := <span class="ty">ExPerform</span>(eff, <span class="ty">Cons</span>(<span class="ty">ExVar</span>(arg), <span class="ty">Nil</span>), at)
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">let</span> run_body := <a href="../../../totes/macros/src/common.taut.html#L189"><span class="fn">execution_match</span></a>(performed, model, body_name, nparams, at)
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">let</span> run := <a href="../../../totes/macros/src/common.taut.html#L314"><span class="fn">with_row_of</span></a>(<a href="../../../totes/macros/src/common.taut.html#L265"><span class="fn">fn_shell</span></a>(run_name, arg, <a href="../../../totes/macros/src/common.taut.html#L243"><span class="fn">first_borrow</span></a>(f.r#borrows), arg_ty, result, run_body, at), sealed_row, f.effects)
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">let</span> declared := <a href="#L43"><span class="fn">effect_stmt</span></a>(spec.omega, eff, arg, arg_ty, enum_ty)
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">let</span> data := <a href="../../../totes/macros/src/common.taut.html#L167"><span class="fn">execution_enum</span></a>(model, tys, result, at)
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">let</span> module_stmt := <span class="ty">StModule</span>(
+<a class="ln" id="L86" href="#L86">86</a>    mod_name,
+<a class="ln" id="L87" href="#L87">87</a>    <span class="kw">true</span>,
+<a class="ln" id="L88" href="#L88">88</a>    <span class="ty">Cons</span>(data, <span class="ty">Cons</span>(declared, <span class="ty">Cons</span>(run, <span class="ty">Nil</span>))),
+<a class="ln" id="L89" href="#L89">89</a>    <span class="ty">Cons</span>(<span class="str">&quot;pub(open) &quot;</span>, <span class="ty">Cons</span>(<span class="str">&quot;pub(handle) &quot;</span>, <span class="ty">Cons</span>(<span class="str">&quot;pub &quot;</span>, <span class="ty">Nil</span>))),
+<a class="ln" id="L90" href="#L90">90</a>    at
+<a class="ln" id="L91" href="#L91">91</a>  )
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">let</span> path := <span class="fn">concat</span>(<span class="fn">concat</span>(<span class="fn">concat</span>(fname, <span class="str">&quot;_sealed::&quot;</span>), fname), <span class="str">&quot;_run&quot;</span>)
+<a class="ln" id="L93" href="#L93">93</a>  <span class="kw">let</span> outer := <a href="../../../totes/macros/src/common.taut.html#L314"><span class="fn">with_row_of</span></a>(<a href="../../../totes/macros/src/common.taut.html#L265"><span class="fn">fn_shell</span></a>(
+<a class="ln" id="L94" href="#L94">94</a>    <span class="fn">Syn::decl_name</span>(model, fname),
+<a class="ln" id="L95" href="#L95">95</a>    arg,
+<a class="ln" id="L96" href="#L96">96</a>    <a href="../../../totes/macros/src/common.taut.html#L243"><span class="fn">first_borrow</span></a>(f.r#borrows),
+<a class="ln" id="L97" href="#L97">97</a>    arg_ty,
+<a class="ln" id="L98" href="#L98">98</a>    result,
+<a class="ln" id="L99" href="#L99">99</a>    <a href="../../../totes/macros/src/common.taut.html#L261"><span class="fn">call_qual</span></a>(model, path, arg, at),
+<a class="ln" id="L100" href="#L100">100</a>    at
+<a class="ln" id="L101" href="#L101">101</a>  ), sealed_row, f.effects)
+<a class="ln" id="L102" href="#L102">102</a>  <span class="kw">let</span> action := <span class="kw">if</span> <a href="#L152"><span class="fn">returns_unit</span></a>(result) { <span class="ty">Cons</span>(<a href="#L125"><span class="fn">action_fn</span></a>(f, spec.name, arg, arg_ty, result, eff, at), placed) } <span class="kw">else</span> { placed }
+<a class="ln" id="L103" href="#L103">103</a>  <span class="ty">Cons</span>(<a href="../../../totes/macros/src/common.taut.html#L293"><span class="fn">copy_fn</span></a>(f, body_name), <span class="ty">Cons</span>(module_stmt, <span class="ty">Cons</span>(outer, action)))
+<a class="ln" id="L104" href="#L104">104</a>}
+<a class="ln" id="L105" href="#L105">105</a>
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">pub</span> <span class="kw">macro</span> <span class="kw">fn</span> <span class="fn">r#effect</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>, <span class="var">s</span>: <span class="ty">SynStmt</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error, div} {
+<a class="ln" id="L107" href="#L107">107</a>  <span class="kw">match</span> s {
+<a class="ln" id="L108" href="#L108">108</a>    <span class="ty">StFn</span>(f) =&gt; {
+<a class="ln" id="L109" href="#L109">109</a>      <span class="kw">let</span> parts := <a href="../../../totes/macros/src/common.taut.html#L489"><span class="fn">split_placement</span></a>(e)
+<a class="ln" id="L110" href="#L110">110</a>      <span class="kw">let</span> spec := <a href="../../../totes/macros/src/common.taut.html#L89"><span class="fn">parse_attr</span></a>(parts.fst)
+<a class="ln" id="L111" href="#L111">111</a>      <span class="kw">if</span> spec.name == f.name.name {
+<a class="ln" id="L112" href="#L112">112</a>        <a href="#L62"><span class="fn">expand_effect</span></a>(spec, parts.snd, f)
+<a class="ln" id="L113" href="#L113">113</a>      } <span class="kw">else</span> {
+<a class="ln" id="L114" href="#L114">114</a>        <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;the attribute name must match the function name&quot;</span>)
+<a class="ln" id="L115" href="#L115">115</a>      }
+<a class="ln" id="L116" href="#L116">116</a>    }
+<a class="ln" id="L117" href="#L117">117</a>    other =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;effect! goes on a fn&quot;</span>)
+<a class="ln" id="L118" href="#L118">118</a>  }
+<a class="ln" id="L119" href="#L119">119</a>}
+<a class="ln" id="L120" href="#L120">120</a>
+<a class="ln" id="L121" href="#L121">121</a><span class="com">// `thirsty_action_&lt;name&gt;(arg)`: the handler that names the operation of the</span>
+<a class="ln" id="L122" href="#L122">122</a><span class="com">// effect, so the engine finds the game action in the compiled NIR (it reads</span>
+<a class="ln" id="L123" href="#L123">123</a><span class="com">// the one arm of the handler). It takes the row of the authored function and</span>
+<a class="ln" id="L124" href="#L124">124</a><span class="com">// the span of it.</span>
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">fn</span> <span class="fn">action_fn</span>(<span class="var">f</span>: <span class="ty">SynFn</span>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">arg</span>: <span class="ty">SynIdent</span>, <span class="var">arg_ty</span>: <span class="ty">SynExpr</span>, <span class="var">result</span>: <span class="ty">SynExpr</span>, <span class="var">eff</span>: <span class="ty">SynIdent</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynStmt</span> ! {macro_error} {
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L127" href="#L127">127</a>  <span class="kw">let</span> action := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(<span class="str">&quot;thirsty_action_&quot;</span>, name))
+<a class="ln" id="L128" href="#L128">128</a>  <span class="kw">let</span> fun := <span class="fn">Syn::decl_name</span>(model, f.name.name)
+<a class="ln" id="L129" href="#L129">129</a>  <span class="kw">let</span> op := <a href="../../../totes/macros/src/common.taut.html#L257"><span class="fn">qual</span></a>(model, <span class="fn">concat</span>(<span class="fn">concat</span>(f.name.name, <span class="str">&quot;_sealed::&quot;</span>), name))
+<a class="ln" id="L130" href="#L130">130</a>  <span class="kw">let</span> ret := <a href="../../../totes/macros/src/common.taut.html#L257"><span class="fn">qual</span></a>(model, <span class="fn">concat</span>(f.name.name, <span class="str">&quot;_sealed::Execution::Ret&quot;</span>))
+<a class="ln" id="L131" href="#L131">131</a>  <span class="kw">let</span> quoted := <span class="kw">quote</span> stmts {
+<a class="ln" id="L132" href="#L132">132</a>    <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">$action</span>(<span class="var">$arg</span>: $arg_ty): $result {
+<a class="ln" id="L133" href="#L133">133</a>      <span class="kw">handle</span> { <span class="fn">$fun</span>($arg) } <span class="kw">with</span> {
+<a class="ln" id="L134" href="#L134">134</a>        <span class="fn">$op</span>(_input), k =&gt; <span class="fn">k</span>(<span class="fn">$ret</span>(#()))
+<a class="ln" id="L135" href="#L135">135</a>        <span class="kw">return</span> v =&gt; v
+<a class="ln" id="L136" href="#L136">136</a>      }
+<a class="ln" id="L137" href="#L137">137</a>    }
+<a class="ln" id="L138" href="#L138">138</a>  }
+<a class="ln" id="L139" href="#L139">139</a>  <span class="kw">match</span> <a href="../../../totes/macros/src/common.taut.html#L338"><span class="fn">with_effects</span></a>(<a href="../../../totes/macros/src/common.taut.html#L250"><span class="fn">only_stmt</span></a>(quoted, at), f.effects) {
+<a class="ln" id="L140" href="#L140">140</a>    <span class="ty">StFn</span>(g) =&gt; <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L141" href="#L141">141</a>      name: g.name, generics: g.generics, generic_types: g.generic_types, bounds: g.bounds,
+<a class="ln" id="L142" href="#L142">142</a>      params: g.params, r#borrows: g.r#borrows, param_types: g.param_types, result: g.result,
+<a class="ln" id="L143" href="#L143">143</a>      effects: g.effects, where_: g.where_, body: g.body, span: at, unused: g.unused,
+<a class="ln" id="L144" href="#L144">144</a>      unused_params: g.unused_params, unused_generics: g.unused_generics,
+<a class="ln" id="L145" href="#L145">145</a>    })
+<a class="ln" id="L146" href="#L146">146</a>    other =&gt; other
+<a class="ln" id="L147" href="#L147">147</a>  }
+<a class="ln" id="L148" href="#L148">148</a>}
+<a class="ln" id="L149" href="#L149">149</a>
+<a class="ln" id="L150" href="#L150">150</a><span class="com">// Only an effect whose result is `Unit` is a game action: its handler resumes</span>
+<a class="ln" id="L151" href="#L151">151</a><span class="com">// with `Ret(#())`.</span>
+<a class="ln" id="L152" href="#L152">152</a><span class="kw">fn</span> <span class="fn">returns_unit</span>(<span class="var">result</span>: <span class="ty">SynExpr</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L153" href="#L153">153</a>  <span class="kw">match</span> result {
+<a class="ln" id="L154" href="#L154">154</a>    <span class="ty">ExVar</span>(id) =&gt; id.name == <span class="str">&quot;Unit&quot;</span>
+<a class="ln" id="L155" href="#L155">155</a>    <span class="ty">ExUnit</span>(_) =&gt; <span class="kw">true</span>
+<a class="ln" id="L156" href="#L156">156</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L157" href="#L157">157</a>  }
+<a class="ln" id="L158" href="#L158">158</a>}
+</code></pre>
+</html>

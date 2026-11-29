@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/storable.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/storable.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// Registration rejects a stored type that holds a function, by type</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// (src/storable.taut): the message names the type and the field.</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::base
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> nir::model { <span class="ty">NCtor</span>, <span class="ty">NData</span>, <span class="ty">NField</span>, <span class="ty">NIndirect</span>, <span class="ty">NKindWord</span>, <span class="ty">NTy</span>, <span class="ty">NWidth</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;../src/storable.taut&quot;</span> { stored_type_problem }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;../src/schema.taut&quot;</span> { check_schemas }
+<a class="ln" id="L8" href="#L8">8</a>
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">fn</span> <span class="fn">record</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">NField</span>)): <span class="ty">NData</span> {
+<a class="ln" id="L10" href="#L10">10</a>  <span class="ty">NData</span> { name: name, generics: <span class="ty">Nil</span>, kind: <span class="ty">NKShared</span>, is_struct: <span class="kw">true</span>, is_clone: <span class="kw">true</span>, is_copy: <span class="kw">false</span>, is_linear: <span class="kw">false</span>,
+<a class="ln" id="L11" href="#L11">11</a>    is_view: <span class="kw">false</span>, is_host: <span class="kw">false</span>, shown: name, ctors: [<span class="ty">NCtor</span> { name: <span class="str">&quot;Mk&quot;</span>, fields: fields }] }
+<a class="ln" id="L12" href="#L12">12</a>}
+<a class="ln" id="L13" href="#L13">13</a>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">fn</span> <span class="fn">field</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">NField</span> { <span class="ty">NField</span> { name: <span class="ty">Some</span>(name), ty: ty, indirect: <span class="ty">NDirect</span> } }
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">fn</span> <span class="fn">datas</span>(): <span class="ty">List</span>(<span class="ty">NData</span>) {
+<a class="ln" id="L17" href="#L17">17</a>  [
+<a class="ln" id="L18" href="#L18">18</a>    <a href="#L9"><span class="fn">record</span></a>(<span class="str">&quot;Plan&quot;</span>, [<a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;count&quot;</span>, <span class="ty">NInt</span>(<span class="ty">NW64</span>)), <a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;step&quot;</span>, <span class="ty">NFn</span>([<span class="ty">NInt</span>(<span class="ty">NW64</span>)], <span class="ty">NInt</span>(<span class="ty">NW64</span>), <span class="str">&quot;&quot;</span>, <span class="str">&quot;&quot;</span>))]),
+<a class="ln" id="L19" href="#L19">19</a>    <a href="#L9"><span class="fn">record</span></a>(<span class="str">&quot;Holder&quot;</span>, [<a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;plans&quot;</span>, <span class="ty">NData</span>(<span class="str">&quot;List&quot;</span>, [<span class="ty">NData</span>(<span class="str">&quot;Plan&quot;</span>, <span class="ty">Nil</span>)])), <a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;name&quot;</span>, <span class="ty">NText</span>)]),
+<a class="ln" id="L20" href="#L20">20</a>    <a href="#L9"><span class="fn">record</span></a>(<span class="str">&quot;Fine&quot;</span>, [<a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;n&quot;</span>, <span class="ty">NInt</span>(<span class="ty">NW64</span>)), <a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;names&quot;</span>, <span class="ty">NData</span>(<span class="str">&quot;List&quot;</span>, [<span class="ty">NText</span>]))]),
+<a class="ln" id="L21" href="#L21">21</a>  ]
+<a class="ln" id="L22" href="#L22">22</a>}
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">storable_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {})} {
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;storable.taut::a WorldState type with a function field is rejected, naming the field&quot;</span>, () =&gt; {
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">let</span> ds := <a href="#L16"><span class="fn">datas</span></a>()
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">match</span> <a href="../src/storable.taut.html#L149"><span class="fn">stored_type_problem</span></a>(&amp;ds, <span class="str">&quot;WorldState&quot;</span>, &amp;<span class="ty">NData</span>(<span class="str">&quot;Plan&quot;</span>, <span class="ty">Nil</span>)) {
+<a class="ln" id="L28" href="#L28">28</a>    <span class="ty">Some</span>(m) =&gt; <span class="fn">expect</span>(m == <span class="str">&quot;WorldState type Plan cannot be stored: Plan.step holds a function&quot;</span>, m)
+<a class="ln" id="L29" href="#L29">29</a>    <span class="ty">None</span> =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;accepted&quot;</span>)
+<a class="ln" id="L30" href="#L30">30</a>  }
+<a class="ln" id="L31" href="#L31">31</a>})
+<a class="ln" id="L32" href="#L32">32</a>}
+<a class="ln" id="L33" href="#L33">33</a>
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">fn</span> <span class="fn">storable_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {})} {
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;storable.taut::a function nested in a list of another type is found&quot;</span>, () =&gt; {
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">let</span> ds := <a href="#L16"><span class="fn">datas</span></a>()
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">match</span> <a href="../src/storable.taut.html#L149"><span class="fn">stored_type_problem</span></a>(&amp;ds, <span class="str">&quot;component&quot;</span>, &amp;<span class="ty">NData</span>(<span class="str">&quot;Holder&quot;</span>, <span class="ty">Nil</span>)) {
+<a class="ln" id="L38" href="#L38">38</a>    <span class="ty">Some</span>(m) =&gt; <span class="fn">expect</span>(m == <span class="str">&quot;component type Holder cannot be stored: Plan.step holds a function&quot;</span>, m)
+<a class="ln" id="L39" href="#L39">39</a>    <span class="ty">None</span> =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;accepted&quot;</span>)
+<a class="ln" id="L40" href="#L40">40</a>  }
+<a class="ln" id="L41" href="#L41">41</a>})
+<a class="ln" id="L42" href="#L42">42</a>}
+<a class="ln" id="L43" href="#L43">43</a>
+<a class="ln" id="L44" href="#L44">44</a><span class="kw">fn</span> <span class="fn">storable_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {})} {
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;storable.taut::a type of data only is accepted&quot;</span>, () =&gt; {
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">let</span> ds := <a href="#L16"><span class="fn">datas</span></a>()
+<a class="ln" id="L47" href="#L47">47</a>  <span class="fn">expect</span>(<span class="kw">match</span> <a href="../src/storable.taut.html#L149"><span class="fn">stored_type_problem</span></a>(&amp;ds, <span class="str">&quot;State&quot;</span>, &amp;<span class="ty">NData</span>(<span class="str">&quot;Fine&quot;</span>, <span class="ty">Nil</span>)) { <span class="ty">Some</span>(_) =&gt; <span class="kw">false</span>, <span class="ty">None</span> =&gt; <span class="kw">true</span> }, <span class="str">&quot;rejected&quot;</span>)
+<a class="ln" id="L48" href="#L48">48</a>})
+<a class="ln" id="L49" href="#L49">49</a>}
+<a class="ln" id="L50" href="#L50">50</a>
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">storable_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {})} {
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;registration checks a State operation even with no registered components&quot;</span>, () =&gt; {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="kw">let</span> source := <span class="str">&quot;op 0 state_set(): Unit resume 1\nfn main@0(): Unit O = perform state_set() resume 1 instance&lt;&amp;i64&gt;() -&gt; Unit legacy: Unit&quot;</span>
+<a class="ln" id="L55" href="#L55">55</a>    <span class="kw">match</span> <a href="../src/schema.taut.html#L251"><span class="fn">check_schemas</span></a>(source, <span class="ty">Nil</span>, <span class="ty">Nil</span>) {
+<a class="ln" id="L56" href="#L56">56</a>      <span class="ty">Err</span>(reason) =&gt; <span class="fn">expect</span>(<span class="fn">Text::starts_with</span>(reason, <span class="str">&quot;State type &quot;</span>) &amp;&amp; <span class="fn">Text::ends_with</span>(reason, <span class="str">&quot; holds a reference&quot;</span>), reason)
+<a class="ln" id="L57" href="#L57">57</a>      <span class="ty">Ok</span>(_) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;accepted borrowed State&quot;</span>)
+<a class="ln" id="L58" href="#L58">58</a>    }
+<a class="ln" id="L59" href="#L59">59</a>  })
+<a class="ln" id="L60" href="#L60">60</a>  <span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;registration rejects an Array field using the heap layout diagnostic&quot;</span>, () =&gt; {
+<a class="ln" id="L61" href="#L61">61</a>    <span class="kw">let</span> ds := [<a href="#L9"><span class="fn">record</span></a>(<span class="str">&quot;Grid&quot;</span>, [<a href="#L14"><span class="fn">field</span></a>(<span class="str">&quot;cells&quot;</span>, <span class="ty">NArray</span>(<span class="ty">NInt</span>(<span class="ty">NW64</span>)))])]
+<a class="ln" id="L62" href="#L62">62</a>    <span class="kw">match</span> <a href="../src/storable.taut.html#L149"><span class="fn">stored_type_problem</span></a>(&amp;ds, <span class="str">&quot;component&quot;</span>, &amp;<span class="ty">NData</span>(<span class="str">&quot;Grid&quot;</span>, <span class="ty">Nil</span>)) {
+<a class="ln" id="L63" href="#L63">63</a>      <span class="ty">Some</span>(reason) =&gt; <span class="fn">expect</span>(reason == <span class="str">&quot;component type Grid cannot be stored: Grid.cells: 配置が決まっていない型 Array(i64)（LLVM backend の Values に Array の配置がない）&quot;</span>, reason)
+<a class="ln" id="L64" href="#L64">64</a>      <span class="ty">None</span> =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;accepted Array field&quot;</span>)
+<a class="ln" id="L65" href="#L65">65</a>    }
+<a class="ln" id="L66" href="#L66">66</a>  })
+<a class="ln" id="L67" href="#L67">67</a>  <a href="#L24"><span class="fn">storable_test_1</span></a>()
+<a class="ln" id="L68" href="#L68">68</a>  <a href="#L34"><span class="fn">storable_test_2</span></a>()
+<a class="ln" id="L69" href="#L69">69</a>  <a href="#L44"><span class="fn">storable_test_3</span></a>()
+<a class="ln" id="L70" href="#L70">70</a>}
+</code></pre>
+</html>

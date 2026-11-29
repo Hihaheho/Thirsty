@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/scan.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/scan.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;value.taut&quot;</span> { <span class="ty">Layout</span>, <span class="ty">Registry</span>, layout_of, word_at }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;chunk.taut&quot;</span> { <span class="ty">Chunk</span>, stride, has }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;pages.taut&quot;</span> { page_at, page_count }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;nodes.taut&quot;</span> { at }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;version.taut&quot;</span> { <span class="ty">Version</span>, arch_at, type_column, ids_of }
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// The chunk-by-chunk scan of parallel.md §2: the caller takes one run per</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// page (the chunk of each column it reads and the present bits) and reads</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// its 64 rows from the chunks it holds, without a lookup per row.</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Run</span> { page: u64, present: u64, ids: <a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>, cols: <span class="ty">List</span>(<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>) }
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// The runs of archetype `arch` of `v` for columns `types`, in page order.</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">runs</span>(<span class="var">v</span>: &amp;<a href="../../../totes/store2/src/version.taut.html#L20"><span class="ty">Version</span></a>, <span class="var">arch</span>: u64, <span class="var">types</span>: <span class="ty">List</span>(u64)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L11"><span class="ty">Run</span></a>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L14" href="#L14">14</a>  <span class="kw">match</span> <a href="../../../totes/store2/src/version.taut.html#L36"><span class="fn">arch_at</span></a>(&amp;v, arch) {
+<a class="ln" id="L15" href="#L15">15</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;unknown archetype&quot;</span>)
+<a class="ln" id="L16" href="#L16">16</a>    <span class="ty">Some</span>(x) =&gt; {
+<a class="ln" id="L17" href="#L17">17</a>      <span class="kw">var</span> cols: <span class="ty">List</span>(u64) := <span class="ty">Nil</span>
+<a class="ln" id="L18" href="#L18">18</a>      <span class="kw">var</span> rest := types
+<a class="ln" id="L19" href="#L19">19</a>      <span class="kw">var</span> bad := <span class="kw">false</span>
+<a class="ln" id="L20" href="#L20">20</a>      <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L21" href="#L21">21</a>      <span class="kw">while</span> more { <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }, <span class="ty">Cons</span>(t, tail) =&gt; { <span class="kw">match</span> <a href="../../../totes/store2/src/version.taut.html#L38"><span class="fn">type_column</span></a>(&amp;x.types, t) { <span class="ty">Some</span>(c) =&gt; { cols := <span class="ty">Cons</span>(c, cols) }, <span class="ty">None</span> =&gt; { bad := <span class="kw">true</span> } }; rest := tail } } }
+<a class="ln" id="L22" href="#L22">22</a>      <span class="kw">if</span> bad { <span class="ty">Err</span>(<span class="str">&quot;the archetype has no such column&quot;</span>) } <span class="kw">else</span> {
+<a class="ln" id="L23" href="#L23">23</a>        <span class="kw">let</span> order := <span class="fn">List::reverse</span>(cols)
+<a class="ln" id="L24" href="#L24">24</a>        <span class="kw">var</span> out: <span class="ty">List</span>(<a href="#L11"><span class="ty">Run</span></a>) := <span class="ty">Nil</span>
+<a class="ln" id="L25" href="#L25">25</a>        <span class="kw">var</span> p := <a href="../../../totes/store2/src/pages.taut.html#L16"><span class="fn">page_count</span></a>(&amp;x.pages)
+<a class="ln" id="L26" href="#L26">26</a>        <span class="kw">while</span> p &gt; <span class="num">0</span> {
+<a class="ln" id="L27" href="#L27">27</a>          p := p - <span class="num">1</span>
+<a class="ln" id="L28" href="#L28">28</a>          <span class="kw">match</span> <a href="../../../totes/store2/src/pages.taut.html#L18"><span class="fn">page_at</span></a>(&amp;x.pages, p) {
+<a class="ln" id="L29" href="#L29">29</a>            <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L30" href="#L30">30</a>            <span class="ty">Some</span>(pg) =&gt; <span class="kw">match</span> <a href="../../../totes/store2/src/version.taut.html#L45"><span class="fn">ids_of</span></a>(&amp;pg) {
+<a class="ln" id="L31" href="#L31">31</a>              <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L32" href="#L32">32</a>              <span class="ty">Some</span>(idc) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">Run</span> { page: p, present: idc.present, ids: idc, cols: <a href="#L54"><span class="fn">chunks_of</span></a>(&amp;pg.cols, order) }, out) }
+<a class="ln" id="L33" href="#L33">33</a>            }
+<a class="ln" id="L34" href="#L34">34</a>          }
+<a class="ln" id="L35" href="#L35">35</a>        }
+<a class="ln" id="L36" href="#L36">36</a>        <span class="ty">Ok</span>(out)
+<a class="ln" id="L37" href="#L37">37</a>      }
+<a class="ln" id="L38" href="#L38">38</a>    }
+<a class="ln" id="L39" href="#L39">39</a>  }
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">run_entity</span>(<span class="var">r</span>: &amp;<a href="#L11"><span class="ty">Run</span></a>, <span class="var">slot</span>: u64): u64 ! {div, overflow} { <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;r.ids.words, slot * <span class="num">2</span> + <span class="num">1</span>) }
+<a class="ln" id="L42" href="#L42">42</a><span class="com">// Row `slot` of chunk `c` (layout `l`) into `buf`: its version, then its</span>
+<a class="ln" id="L43" href="#L43">43</a><span class="com">// row words (and, for a boxed layout, its blob address).</span>
+<a class="ln" id="L44" href="#L44">44</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">row_words</span>(<span class="var">c</span>: &amp;<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64, <span class="var">buf</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u64)): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="../../../totes/store2/src/chunk.taut.html#L33"><span class="fn">has</span></a>(c.present, slot)) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L46" href="#L46">46</a>    <span class="kw">let</span> base := slot * <a href="../../../totes/store2/src/chunk.taut.html#L31"><span class="fn">stride</span></a>(&amp;l)
+<a class="ln" id="L47" href="#L47">47</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L48" href="#L48">48</a>    <span class="kw">while</span> i &lt; <a href="../../../totes/store2/src/chunk.taut.html#L31"><span class="fn">stride</span></a>(&amp;l) { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> buf, <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, base + i)); i := i + <span class="num">1</span> }
+<a class="ln" id="L49" href="#L49">49</a>    <span class="kw">true</span>
+<a class="ln" id="L50" href="#L50">50</a>  }
+<a class="ln" id="L51" href="#L51">51</a>}
+<a class="ln" id="L52" href="#L52">52</a><span class="com">// Word `k` of the row in `slot` of chunk `c`: the inner loop of a scan.</span>
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">row_word</span>(<span class="var">c</span>: &amp;<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>, <span class="var">l</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L13"><span class="ty">Layout</span></a>, <span class="var">slot</span>: u64, <span class="var">k</span>: u64): u64 ! {div, overflow} { <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;c.words, slot * <a href="../../../totes/store2/src/chunk.taut.html#L31"><span class="fn">stride</span></a>(&amp;l) + <span class="num">1</span> + k) }
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">chunks_of</span>(<span class="var">cols</span>: &amp;<span class="ty">Vec</span>(<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>), <span class="var">order</span>: <span class="ty">List</span>(u64)): <span class="ty">List</span>(<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>) {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">match</span> order { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(c, rest) =&gt; <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;cols, c) { <span class="ty">Some</span>(ch) =&gt; <span class="ty">Cons</span>(ch, <a href="#L54"><span class="fn">chunks_of</span></a>(&amp;cols, rest)), <span class="ty">None</span> =&gt; <a href="#L54"><span class="fn">chunks_of</span></a>(&amp;cols, rest) } }
+<a class="ln" id="L56" href="#L56">56</a>}
+</code></pre>
+</html>

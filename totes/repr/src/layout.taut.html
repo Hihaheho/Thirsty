@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/layout.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/layout.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> llvm::layout { l_any_borrow_ty }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span>, n_ty_parts, n_ty_word }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">fn</span> <span class="fn">type_head</span>(<span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Text</span> {
+<a class="ln" id="L7" href="#L7">7</a>  <span class="kw">match</span> t {
+<a class="ln" id="L8" href="#L8">8</a>    <span class="ty">NInt</span>(_) =&gt; <span class="fn">n_ty_word</span>(t)
+<a class="ln" id="L9" href="#L9">9</a>    <span class="ty">NBool</span> =&gt; <span class="str">&quot;Bool&quot;</span>
+<a class="ln" id="L10" href="#L10">10</a>    <span class="ty">NText</span> =&gt; <span class="str">&quot;Text&quot;</span>
+<a class="ln" id="L11" href="#L11">11</a>    <span class="ty">NUnit</span> =&gt; <span class="str">&quot;Unit&quot;</span>
+<a class="ln" id="L12" href="#L12">12</a>    <span class="ty">NNever</span> =&gt; <span class="str">&quot;Never&quot;</span>
+<a class="ln" id="L13" href="#L13">13</a>    <span class="ty">NFloat</span> =&gt; <span class="str">&quot;Float&quot;</span>
+<a class="ln" id="L14" href="#L14">14</a>    <span class="ty">NFloat32</span> =&gt; <span class="str">&quot;Float32&quot;</span>
+<a class="ln" id="L15" href="#L15">15</a>    <span class="ty">NBuf</span> =&gt; <span class="str">&quot;Buf&quot;</span>
+<a class="ln" id="L16" href="#L16">16</a>    <span class="ty">NShown</span> =&gt; <span class="str">&quot;Shown&quot;</span>
+<a class="ln" id="L17" href="#L17">17</a>    <span class="ty">NVec</span>(_) =&gt; <span class="str">&quot;Vec&quot;</span>
+<a class="ln" id="L18" href="#L18">18</a>    <span class="ty">NArray</span>(_) =&gt; <span class="str">&quot;Array&quot;</span>
+<a class="ln" id="L19" href="#L19">19</a>    <span class="ty">NSlice</span>(_) =&gt; <span class="str">&quot;Slice&quot;</span>
+<a class="ln" id="L20" href="#L20">20</a>    <span class="ty">NOption</span>(_) =&gt; <span class="str">&quot;Option&quot;</span>
+<a class="ln" id="L21" href="#L21">21</a>    <span class="ty">NInfo</span>(_) =&gt; <span class="str">&quot;Info&quot;</span>
+<a class="ln" id="L22" href="#L22">22</a>    <span class="ty">NBudgetAnswer</span>(_) =&gt; <span class="str">&quot;BudgetAnswer&quot;</span>
+<a class="ln" id="L23" href="#L23">23</a>    <span class="ty">NResult</span>(_, _) =&gt; <span class="str">&quot;Result&quot;</span>
+<a class="ln" id="L24" href="#L24">24</a>    <span class="ty">NPair</span>(_, _) =&gt; <span class="str">&quot;Pair&quot;</span>
+<a class="ln" id="L25" href="#L25">25</a>    <span class="ty">NSharedVar</span>(_, _) =&gt; <span class="str">&quot;SharedVar&quot;</span>
+<a class="ln" id="L26" href="#L26">26</a>    <span class="ty">NStd</span>(name, _) =&gt; name
+<a class="ln" id="L27" href="#L27">27</a>    <span class="ty">NUnion</span>(id) =&gt; <span class="fn">concat</span>(<span class="str">&quot;union &quot;</span>, <span class="fn">Text::of_nat</span>(id))
+<a class="ln" id="L28" href="#L28">28</a>    <span class="ty">NFn</span>(_, _, _, _) =&gt; <span class="str">&quot;fn&quot;</span>
+<a class="ln" id="L29" href="#L29">29</a>    <span class="ty">NRef</span>(_) =&gt; <span class="str">&quot;&amp;&quot;</span>
+<a class="ln" id="L30" href="#L30">30</a>    <span class="ty">NRefMut</span>(_) =&gt; <span class="str">&quot;&amp;mut&quot;</span>
+<a class="ln" id="L31" href="#L31">31</a>    <span class="ty">NData</span>(name, _) =&gt; name
+<a class="ln" id="L32" href="#L32">32</a>    <span class="ty">NParam</span>(name) =&gt; name
+<a class="ln" id="L33" href="#L33">33</a>  }
+<a class="ln" id="L34" href="#L34">34</a>}
+<a class="ln" id="L35" href="#L35">35</a>
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">mutual</span> {
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">type_name</span>(<span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L38" href="#L38">38</a>    <span class="kw">match</span> <span class="fn">n_ty_parts</span>(t) {
+<a class="ln" id="L39" href="#L39">39</a>      <span class="ty">Nil</span> =&gt; <a href="#L6"><span class="fn">type_head</span></a>(t)
+<a class="ln" id="L40" href="#L40">40</a>      <span class="ty">Cons</span>(x, xs) =&gt; <span class="fn">Text::concat_all</span>([<a href="#L6"><span class="fn">type_head</span></a>(t), <span class="str">&quot;(&quot;</span>, <a href="#L37"><span class="fn">type_name</span></a>(x), <a href="#L44"><span class="fn">remaining_names</span></a>(xs), <span class="str">&quot;)&quot;</span>])
+<a class="ln" id="L41" href="#L41">41</a>    }
+<a class="ln" id="L42" href="#L42">42</a>  }
+<a class="ln" id="L43" href="#L43">43</a>
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">fn</span> <span class="fn">remaining_names</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NTy</span>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L45" href="#L45">45</a>    <span class="kw">match</span> xs {
+<a class="ln" id="L46" href="#L46">46</a>      <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L47" href="#L47">47</a>      <span class="ty">Cons</span>(x, rest) =&gt; <span class="fn">Text::concat_all</span>([<span class="str">&quot;, &quot;</span>, <a href="#L37"><span class="fn">type_name</span></a>(x), <a href="#L44"><span class="fn">remaining_names</span></a>(rest)])
+<a class="ln" id="L48" href="#L48">48</a>    }
+<a class="ln" id="L49" href="#L49">49</a>  }
+<a class="ln" id="L50" href="#L50">50</a>}
+<a class="ln" id="L51" href="#L51">51</a>
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">fn</span> <span class="fn">missing</span>(<span class="var">t</span>: <span class="ty">NTy</span>, <span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L53" href="#L53">53</a>  <span class="ty">Some</span>(<span class="fn">Text::concat_all</span>([<span class="str">&quot;配置が決まっていない型 &quot;</span>, <a href="#L37"><span class="fn">type_name</span></a>(t), <span class="str">&quot;（&quot;</span>, reason, <span class="str">&quot;）&quot;</span>]))
+<a class="ln" id="L54" href="#L54">54</a>}
+<a class="ln" id="L55" href="#L55">55</a>
+<a class="ln" id="L56" href="#L56">56</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">layout_refusal</span>(<span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">match</span> t {
+<a class="ln" id="L58" href="#L58">58</a>    <span class="ty">NShown</span> =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;Values は Shown の幅だけを定め、参照先の配置を定めていない&quot;</span>)
+<a class="ln" id="L59" href="#L59">59</a>    <span class="ty">NFloat32</span> =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;Float32 のビット配置が文書にない&quot;</span>)
+<a class="ln" id="L60" href="#L60">60</a>    <span class="ty">NArray</span>(_) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend の Values に Array の配置がない&quot;</span>)
+<a class="ln" id="L61" href="#L61">61</a>    <span class="ty">NSlice</span>(_) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend の Values に Slice の配置がない&quot;</span>)
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">NBuf</span> =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend の Values に Buf の配置がない&quot;</span>)
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">NUnion</span>(_) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend は union の配置に対応していない&quot;</span>)
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">NInfo</span>(_) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend は budget の配置に対応していない&quot;</span>)
+<a class="ln" id="L65" href="#L65">65</a>    <span class="ty">NBudgetAnswer</span>(_) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend は budget の配置に対応していない&quot;</span>)
+<a class="ln" id="L66" href="#L66">66</a>    <span class="ty">NSharedVar</span>(_, _) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;closure と共有する var の配置がない&quot;</span>)
+<a class="ln" id="L67" href="#L67">67</a>    <span class="ty">NParam</span>(_) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;型引数が具体化されていない&quot;</span>)
+<a class="ln" id="L68" href="#L68">68</a>    <span class="ty">NVec</span>(<span class="ty">NRef</span>(_)) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend は借用を要素とする Vec に対応していない&quot;</span>)
+<a class="ln" id="L69" href="#L69">69</a>    <span class="ty">NVec</span>(<span class="ty">NRefMut</span>(_)) =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend は借用を要素とする Vec に対応していない&quot;</span>)
+<a class="ln" id="L70" href="#L70">70</a>    <span class="ty">NStd</span>(<span class="str">&quot;$type&quot;</span>, <span class="ty">Nil</span>) =&gt; <span class="ty">None</span>
+<a class="ln" id="L71" href="#L71">71</a>    <span class="ty">NStd</span>(<span class="str">&quot;$continuation&quot;</span>, <span class="ty">Cons</span>(_, <span class="ty">Cons</span>(_, <span class="ty">Nil</span>))) =&gt; <span class="ty">None</span>
+<a class="ln" id="L72" href="#L72">72</a>    <span class="ty">NStd</span>(name, args) =&gt; <span class="kw">if</span> name == <span class="str">&quot;Slots&quot;</span> {
+<a class="ln" id="L73" href="#L73">73</a>      <span class="kw">match</span> args {
+<a class="ln" id="L74" href="#L74">74</a>        <span class="ty">Cons</span>(_, <span class="ty">Cons</span>(_, <span class="ty">Cons</span>(_, <span class="ty">Nil</span>))) =&gt; <span class="kw">if</span> <span class="fn">l_any_borrow_ty</span>(args) { <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;LLVM backend は借用を含む Slots に対応していない&quot;</span>) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L75" href="#L75">75</a>        _ =&gt; <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;Slots は state・mark・element の三つの型を必要とする&quot;</span>)
+<a class="ln" id="L76" href="#L76">76</a>      }
+<a class="ln" id="L77" href="#L77">77</a>    } <span class="kw">else</span> { <a href="#L52"><span class="fn">missing</span></a>(t, <span class="str">&quot;この組み込み型固有の配置がない&quot;</span>) }
+<a class="ln" id="L78" href="#L78">78</a>    _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>}
+</code></pre>
+</html>

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/api/src/entity_spec.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/api/src/entity_spec.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// Values built by the author functions before the registry is applied.</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">UpdatePolicy</span> {
+<a class="ln" id="L3" href="#L3">3</a>  <span class="ty">Force</span>,
+<a class="ln" id="L4" href="#L4">4</a>  <span class="ty">NeverUpdate</span>,
+<a class="ln" id="L5" href="#L5">5</a>  <span class="ty">KeepDirty</span>,
+<a class="ln" id="L6" href="#L6">6</a>}
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// The value of a declared field: an `i64`, a `Bool`, a `Float` or a `Text`.</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// `InitUnstored(reason)` stands for a field of any other type, which a</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// declaration cannot give (`@component!` writes it; see `init_unstored`).</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">InitScalar</span> {
+<a class="ln" id="L12" href="#L12">12</a>  <span class="ty">InitInt</span>(i64),
+<a class="ln" id="L13" href="#L13">13</a>  <span class="ty">InitBool</span>(<span class="ty">Bool</span>),
+<a class="ln" id="L14" href="#L14">14</a>  <span class="ty">InitFloat</span>(<span class="ty">Float</span>),
+<a class="ln" id="L15" href="#L15">15</a>  <span class="ty">InitText</span>(<span class="ty">Text</span>),
+<a class="ln" id="L16" href="#L16">16</a>  <span class="ty">InitUnstored</span>(<span class="ty">Text</span>),
+<a class="ln" id="L17" href="#L17">17</a>}
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// A named field of a declared component value. The engine builds the stored</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// component from these in the order of its type (`src/placement.taut`).</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">InitField</span> {
+<a class="ln" id="L22" href="#L22">22</a>  name: <span class="ty">Text</span>,
+<a class="ln" id="L23" href="#L23">23</a>  value: <a href="#L11"><span class="ty">InitScalar</span></a>,
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">InitValue</span> {
+<a class="ln" id="L27" href="#L27">27</a>  variant: <span class="ty">Option</span>(<span class="ty">Text</span>),
+<a class="ln" id="L28" href="#L28">28</a>  fields: <span class="ty">List</span>(<a href="#L21"><span class="ty">InitField</span></a>),
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">FieldUpdate</span> {
+<a class="ln" id="L32" href="#L32">32</a>  name: <span class="ty">Text</span>,
+<a class="ln" id="L33" href="#L33">33</a>  update: <a href="#L2"><span class="ty">UpdatePolicy</span></a>,
+<a class="ln" id="L34" href="#L34">34</a>}
+<a class="ln" id="L35" href="#L35">35</a>
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ComponentType</span> {
+<a class="ln" id="L37" href="#L37">37</a>  id: <span class="ty">Text</span>,
+<a class="ln" id="L38" href="#L38">38</a>  type_name: <span class="ty">Text</span>,
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ComponentInit</span> {
+<a class="ln" id="L42" href="#L42">42</a>  id: <span class="ty">Text</span>,
+<a class="ln" id="L43" href="#L43">43</a>  type_name: <span class="ty">Text</span>,
+<a class="ln" id="L44" href="#L44">44</a>  value: <a href="#L26"><span class="ty">InitValue</span></a>,
+<a class="ln" id="L45" href="#L45">45</a>  update: <a href="#L2"><span class="ty">UpdatePolicy</span></a>,
+<a class="ln" id="L46" href="#L46">46</a>  field_updates: <span class="ty">List</span>(<a href="#L31"><span class="ty">FieldUpdate</span></a>),
+<a class="ln" id="L47" href="#L47">47</a>}
+<a class="ln" id="L48" href="#L48">48</a>
+<a class="ln" id="L49" href="#L49">49</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">TemplateRef</span> {
+<a class="ln" id="L50" href="#L50">50</a>  id: <span class="ty">Text</span>,
+<a class="ln" id="L51" href="#L51">51</a>}
+<a class="ln" id="L52" href="#L52">52</a>
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">TemplateSpec</span> {
+<a class="ln" id="L54" href="#L54">54</a>  inherits: <span class="ty">List</span>(<a href="#L49"><span class="ty">TemplateRef</span></a>),
+<a class="ln" id="L55" href="#L55">55</a>  components: <span class="ty">List</span>(<a href="#L41"><span class="ty">ComponentInit</span></a>),
+<a class="ln" id="L56" href="#L56">56</a>}
+<a class="ln" id="L57" href="#L57">57</a>
+<a class="ln" id="L58" href="#L58">58</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">EntitySpec</span> {
+<a class="ln" id="L59" href="#L59">59</a>  definition: <a href="#L53"><span class="ty">TemplateSpec</span></a>,
+<a class="ln" id="L60" href="#L60">60</a>  update: <a href="#L2"><span class="ty">UpdatePolicy</span></a>,
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Declaration</span> {
+<a class="ln" id="L64" href="#L64">64</a>  <span class="ty">DeclaredTemplate</span>(<a href="#L49"><span class="ty">TemplateRef</span></a>, <a href="#L53"><span class="ty">TemplateSpec</span></a>),
+<a class="ln" id="L65" href="#L65">65</a>  <span class="ty">DeclaredEntity</span>(<span class="ty">Text</span>, <a href="#L58"><span class="ty">EntitySpec</span></a>),
+<a class="ln" id="L66" href="#L66">66</a>}
+<a class="ln" id="L67" href="#L67">67</a>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">init_int</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">value</span>: i64): <a href="#L21"><span class="ty">InitField</span></a> {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="ty">InitField</span> { name: name, value: <a href="#L12"><span class="ty">InitInt</span></a>(value) }
+<a class="ln" id="L70" href="#L70">70</a>}
+<a class="ln" id="L71" href="#L71">71</a>
+<a class="ln" id="L72" href="#L72">72</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">init_bool</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">value</span>: <span class="ty">Bool</span>): <a href="#L21"><span class="ty">InitField</span></a> {
+<a class="ln" id="L73" href="#L73">73</a>  <span class="ty">InitField</span> { name: name, value: <a href="#L13"><span class="ty">InitBool</span></a>(value) }
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a>
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">init_float</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">value</span>: <span class="ty">Float</span>): <a href="#L21"><span class="ty">InitField</span></a> {
+<a class="ln" id="L77" href="#L77">77</a>  <span class="ty">InitField</span> { name: name, value: <a href="#L14"><span class="ty">InitFloat</span></a>(value) }
+<a class="ln" id="L78" href="#L78">78</a>}
+<a class="ln" id="L79" href="#L79">79</a>
+<a class="ln" id="L80" href="#L80">80</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">init_text</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">value</span>: <span class="ty">Text</span>): <a href="#L21"><span class="ty">InitField</span></a> {
+<a class="ln" id="L81" href="#L81">81</a>  <span class="ty">InitField</span> { name: name, value: <a href="#L15"><span class="ty">InitText</span></a>(value) }
+<a class="ln" id="L82" href="#L82">82</a>}
+<a class="ln" id="L83" href="#L83">83</a>
+<a class="ln" id="L84" href="#L84">84</a><span class="com">// A field the declaration cannot give: `@component!` writes it for a field</span>
+<a class="ln" id="L85" href="#L85">85</a><span class="com">// whose type is not `i64`, `Bool`, `Float` or `Text`. Declaring such a</span>
+<a class="ln" id="L86" href="#L86">86</a><span class="com">// component in an entity is rejected with `reason`; systems still insert it.</span>
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">init_unstored</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">reason</span>: <span class="ty">Text</span>): <a href="#L21"><span class="ty">InitField</span></a> {
+<a class="ln" id="L88" href="#L88">88</a>  <span class="ty">InitField</span> { name: name, value: <a href="#L16"><span class="ty">InitUnstored</span></a>(reason) }
+<a class="ln" id="L89" href="#L89">89</a>}
+<a class="ln" id="L90" href="#L90">90</a>
+<a class="ln" id="L91" href="#L91">91</a><span class="com">// A component type. `@component!(&quot;feature::name&quot;) =&gt; instance Component` on</span>
+<a class="ln" id="L92" href="#L92">92</a><span class="com">// a struct or an enum writes the instance: `registered()` is its ID and type</span>
+<a class="ln" id="L93" href="#L93">93</a><span class="com">// name (the engine reads the registration from this method's export), and</span>
+<a class="ln" id="L94" href="#L94">94</a><span class="com">// `stored(value)` is the value as the engine stores it.</span>
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">pub(open)</span> <span class="kw">class</span> <span class="ty">Component</span>(<span class="ty">T</span>: <span class="ty">Shared</span>) {
+<a class="ln" id="L96" href="#L96">96</a>  <span class="kw">fn</span> <span class="fn">registered</span>(): <a href="#L36"><span class="ty">ComponentType</span></a>
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">fn</span> <span class="fn">stored</span>(<span class="var">value</span>: <span class="ty">T</span>): <a href="#L26"><span class="ty">InitValue</span></a>
+<a class="ln" id="L98" href="#L98">98</a>}
+<a class="ln" id="L99" href="#L99">99</a>
+<a class="ln" id="L100" href="#L100">100</a><span class="com">// A component of an entity or template declaration:</span>
+<a class="ln" id="L101" href="#L101">101</a><span class="com">// `components: [init(Position { x: 1, y: 2 }), init(Chop {})]`.</span>
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">init</span>&lt;<span class="ty">T</span>: <span class="ty">Shared</span>&gt;(<span class="var">value</span>: <span class="ty">T</span>): <a href="#L41"><span class="ty">ComponentInit</span></a> <span class="kw">where</span> <span class="ty">Component</span>(<span class="ty">T</span>) {
+<a class="ln" id="L103" href="#L103">103</a>  <span class="kw">let</span> ty := <span class="ty">Component</span>(<span class="ty">T</span>)::registered()
+<a class="ln" id="L104" href="#L104">104</a>  <span class="ty">ComponentInit</span> { id: ty.id, type_name: ty.type_name, value: <span class="ty">Component</span>(<span class="ty">T</span>)::stored(value), update: <a href="#L5"><span class="ty">KeepDirty</span></a>, field_updates: <span class="ty">Nil</span> }
+<a class="ln" id="L105" href="#L105">105</a>}
+</code></pre>
+</html>

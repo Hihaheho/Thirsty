@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/sharing.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/sharing.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// One execution of a system for several namespaces (namespaces.md</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// 「namespace 間での実行の共有」). Run from thirsty/ with read access to</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// fixtures/ and permission to invoke the compiler. fixtures/sharing: main</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// has sharing::a (primary) and sharing::b, branched from it and made active</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// here. In each tick, in this order: `count` counts Ticks, `age` grows every</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// Age, `step` moves every mover by its Vel, `whoami` keeps its namespace's</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// slot, `census` counts the movers of both namespaces, `sleepy` waits two</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// ticks, `bomb` overflows at Ticks 6, and `nudge`, in sharing::b only, grows</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// every Vel. fixtures/lanes is cases/namespaces.taut's.</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;../src/stores/worlds.taut&quot;</span> { same_column_of }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;../src/sharing.taut&quot;</span> { <span class="ty">ShareRule</span>, <span class="ty">Unshared</span> }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;../src/placement.taut&quot;</span> { <span class="ty">BoundType</span> }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { branched, dump_of, heap_check, started, step, stepped, with_active }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { parse_project }
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L26" href="#L26">26</a>}
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">fn</span> <span class="fn">boot_of</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">share</span>: <span class="ty">Bool</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
+<a class="ln" id="L29" href="#L29">29</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L30" href="#L30">30</a>} {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">handle</span> {
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">let</span> project := <a href="#L24"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/Thirsty.eure&quot;</span>))))
+<a class="ln" id="L33" href="#L33">33</a>    <span class="kw">var</span> e := <a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L24"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages))))
+<a class="ln" id="L34" href="#L34">34</a>    e.share := share
+<a class="ln" id="L35" href="#L35">35</a>    e
+<a class="ln" id="L36" href="#L36">36</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L37" href="#L37">37</a>}
+<a class="ln" id="L38" href="#L38">38</a><span class="com">// sharing::b as a snapshot of sharing::a, active.</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">fn</span> <span class="fn">both</span>(<span class="var">share</span>: <span class="ty">Bool</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
+<a class="ln" id="L40" href="#L40">40</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L41" href="#L41">41</a>} {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">let</span> e := <a href="#L28"><span class="fn">boot_of</span></a>(<span class="str">&quot;fixtures/sharing&quot;</span>, share)
+<a class="ln" id="L43" href="#L43">43</a>  <a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L142"><span class="fn">with_active</span></a>(<a href="#L24"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L137"><span class="fn">branched</span></a>(e, <span class="str">&quot;main&quot;</span>, <span class="str">&quot;sharing::b&quot;</span>, <span class="str">&quot;sharing::a&quot;</span>)), <span class="str">&quot;main&quot;</span>, <span class="str">&quot;sharing::b&quot;</span>, <span class="kw">true</span>))
+<a class="ln" id="L44" href="#L44">44</a>}
+<a class="ln" id="L45" href="#L45">45</a>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">fn</span> <span class="fn">steps</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">if</span> n &lt;= <span class="num">0</span> { e } <span class="kw">else</span> { <a href="#L46"><span class="fn">steps</span></a>(<a href="#L24"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e)), n - <span class="num">1</span>) }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">world_type</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">id</span>: <span class="ty">Text</span>): u64 ! {scenario_failed} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;unbound component &quot;</span>, id)), <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">if</span> t.id == id { t.world } <span class="kw">else</span> { <a href="#L50"><span class="fn">world_type</span></a>(rest, id) } }
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a><span class="com">// Whether sharing::a and sharing::b hold component `id` as the same blocks.</span>
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">shared_column</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">let</span> ty := <a href="#L50"><span class="fn">world_type</span></a>(&amp;e.generation.types, id)
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, <span class="num">0</span>) { <span class="ty">Some</span>(r) =&gt; <a href="../src/stores/worlds.taut.html#L239"><span class="fn">same_column_of</span></a>(&amp;e.heap, &amp;r.named, <span class="num">0</span>, <span class="num">1</span>, ty), <span class="ty">None</span> =&gt; <span class="kw">false</span> }
+<a class="ln" id="L57" href="#L57">57</a>}
+<a class="ln" id="L58" href="#L58">58</a><span class="kw">fn</span> <span class="fn">shares</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="../src/sharing.taut.html#L40"><span class="ty">ShareRule</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(r, rest) =&gt; r.name == name || <a href="#L58"><span class="fn">shares</span></a>(rest, name) } }
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">fn</span> <span class="fn">why</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="../src/sharing.taut.html#L42"><span class="ty">Unshared</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Cons</span>(r, rest) =&gt; <span class="kw">if</span> r.name == name { r.why } <span class="kw">else</span> { <a href="#L59"><span class="fn">why</span></a>(rest, name) } } }
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">fn</span> <span class="fn">dump</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Text</span> ! {div, overflow} { <span class="kw">match</span> <a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;e) { <span class="ty">Ok</span>(t) =&gt; t, <span class="ty">Err</span>(m) =&gt; <span class="fn">concat</span>(<span class="str">&quot;the dump failed: &quot;</span>, m) } }
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="com">// Steps `on` and `off` together `n` times; the number of steps whose</span>
+<a class="ln" id="L64" href="#L64">64</a><span class="com">// outcome or dump differ.</span>
+<a class="ln" id="L65" href="#L65">65</a><span class="kw">fn</span> <span class="fn">differing</span>(<span class="var">on</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">off</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): i64 ! {div, overflow, scenario_failed} {
+<a class="ln" id="L66" href="#L66">66</a>  <span class="kw">if</span> n &lt;= <span class="num">0</span> { <span class="num">0</span> } <span class="kw">else</span> {
+<a class="ln" id="L67" href="#L67">67</a>    <span class="kw">let</span> a := <a href="#L24"><span class="fn">result</span></a>(<span class="fn">stepped</span>(on))
+<a class="ln" id="L68" href="#L68">68</a>    <span class="kw">let</span> b := <a href="#L24"><span class="fn">result</span></a>(<span class="fn">stepped</span>(off))
+<a class="ln" id="L69" href="#L69">69</a>    (<span class="kw">if</span> <a href="#L61"><span class="fn">dump</span></a>(&amp;a) == <a href="#L61"><span class="fn">dump</span></a>(&amp;b) { <span class="num">0</span> } <span class="kw">else</span> { <span class="num">1</span> }) + <a href="#L65"><span class="fn">differing</span></a>(a, b, n - <span class="num">1</span>)
+<a class="ln" id="L70" href="#L70">70</a>  }
+<a class="ln" id="L71" href="#L71">71</a>}
+<a class="ln" id="L72" href="#L72">72</a>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">fn</span> <span class="fn">sharing_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;sharing.taut::two namespaces of the same version run a system once and hold what it wrote as the same blocks&quot;</span>, () =&gt; {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">handle</span> {
+<a class="ln" id="L76" href="#L76">76</a>    <span class="kw">let</span> start := <a href="#L39"><span class="fn">both</span></a>(<span class="kw">true</span>)
+<a class="ln" id="L77" href="#L77">77</a>    <span class="fn">expect</span>(<a href="#L54"><span class="fn">shared_column</span></a>(&amp;start, <span class="str">&quot;sharing::pos&quot;</span>) &amp;&amp; <a href="#L54"><span class="fn">shared_column</span></a>(&amp;start, <span class="str">&quot;sharing::vel&quot;</span>), <span class="str">&quot;the branch shares every column&quot;</span>)
+<a class="ln" id="L78" href="#L78">78</a>    <span class="kw">let</span> one := <a href="#L46"><span class="fn">steps</span></a>(start, <span class="num">1</span>)
+<a class="ln" id="L79" href="#L79">79</a>    <span class="com">// count, age, step and bomb ran in sharing::a only; sharing::b took them.</span>
+<a class="ln" id="L80" href="#L80">80</a>    <span class="fn">expect</span>(one.taken == <span class="num">4</span>, <span class="fn">concat</span>(<span class="str">&quot;four executions taken, not &quot;</span>, <span class="fn">Text::of_u64</span>(one.taken)))
+<a class="ln" id="L81" href="#L81">81</a>    <span class="fn">expect</span>(<a href="#L54"><span class="fn">shared_column</span></a>(&amp;one, <span class="str">&quot;sharing::pos&quot;</span>) &amp;&amp; <a href="#L54"><span class="fn">shared_column</span></a>(&amp;one, <span class="str">&quot;sharing::age&quot;</span>), <span class="str">&quot;Pos and Age are still the same blocks&quot;</span>)
+<a class="ln" id="L82" href="#L82">82</a>    <span class="fn">expect</span>(<span class="fn">not</span>(<a href="#L54"><span class="fn">shared_column</span></a>(&amp;one, <span class="str">&quot;sharing::vel&quot;</span>)), <span class="str">&quot;nudge made sharing::b's Vel its own&quot;</span>)
+<a class="ln" id="L83" href="#L83">83</a>    <span class="fn">expect</span>(<span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;one) { <span class="ty">Ok</span>(_) =&gt; <span class="kw">true</span>, <span class="ty">Err</span>(_) =&gt; <span class="kw">false</span> }, <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;one) { <span class="ty">Ok</span>(_) =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Err</span>(m) =&gt; m })
+<a class="ln" id="L84" href="#L84">84</a>  } <span class="kw">with</span> {
+<a class="ln" id="L85" href="#L85">85</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L86" href="#L86">86</a>  }
+<a class="ln" id="L87" href="#L87">87</a>})
+<a class="ln" id="L88" href="#L88">88</a>}
+<a class="ln" id="L89" href="#L89">89</a>
+<a class="ln" id="L90" href="#L90">90</a><span class="kw">fn</span> <span class="fn">sharing_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L91" href="#L91">91</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;sharing.taut::a system that reads a column one namespace changed runs in each; one that reads only the same versions still runs once&quot;</span>, () =&gt; {
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">handle</span> {
+<a class="ln" id="L93" href="#L93">93</a>    <span class="kw">let</span> one := <a href="#L46"><span class="fn">steps</span></a>(<a href="#L39"><span class="fn">both</span></a>(<span class="kw">true</span>), <span class="num">1</span>)
+<a class="ln" id="L94" href="#L94">94</a>    <span class="kw">let</span> two := <a href="#L46"><span class="fn">steps</span></a>(one, <span class="num">1</span>)
+<a class="ln" id="L95" href="#L95">95</a>    <span class="com">// count, age and bomb are taken again; step reads Vel, which differs.</span>
+<a class="ln" id="L96" href="#L96">96</a>    <span class="fn">expect</span>(two.taken == <span class="num">7</span>, <span class="fn">concat</span>(<span class="str">&quot;seven executions taken, not &quot;</span>, <span class="fn">Text::of_u64</span>(two.taken)))
+<a class="ln" id="L97" href="#L97">97</a>    <span class="fn">expect</span>(<a href="#L54"><span class="fn">shared_column</span></a>(&amp;two, <span class="str">&quot;sharing::age&quot;</span>), <span class="str">&quot;Age is still the same blocks&quot;</span>)
+<a class="ln" id="L98" href="#L98">98</a>    <span class="fn">expect</span>(<span class="fn">not</span>(<a href="#L54"><span class="fn">shared_column</span></a>(&amp;two, <span class="str">&quot;sharing::pos&quot;</span>)), <span class="str">&quot;step wrote Pos in each namespace&quot;</span>)
+<a class="ln" id="L99" href="#L99">99</a>    <span class="fn">expect</span>(<span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;two) { <span class="ty">Ok</span>(_) =&gt; <span class="kw">true</span>, <span class="ty">Err</span>(_) =&gt; <span class="kw">false</span> }, <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;two) { <span class="ty">Ok</span>(_) =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Err</span>(m) =&gt; m })
+<a class="ln" id="L100" href="#L100">100</a>  } <span class="kw">with</span> {
+<a class="ln" id="L101" href="#L101">101</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L102" href="#L102">102</a>  }
+<a class="ln" id="L103" href="#L103">103</a>})
+<a class="ln" id="L104" href="#L104">104</a>}
+<a class="ln" id="L105" href="#L105">105</a>
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">fn</span> <span class="fn">sharing_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L107" href="#L107">107</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;sharing.taut::a system with query_across, one that reads entity.namespace and one that waits do not share&quot;</span>, () =&gt; {
+<a class="ln" id="L108" href="#L108">108</a>  <span class="kw">handle</span> {
+<a class="ln" id="L109" href="#L109">109</a>    <span class="kw">let</span> e := <a href="#L39"><span class="fn">both</span></a>(<span class="kw">true</span>)
+<a class="ln" id="L110" href="#L110">110</a>    <span class="kw">let</span> rules := e.sharing.rules
+<a class="ln" id="L111" href="#L111">111</a>    <span class="kw">let</span> refused := e.sharing.refused
+<a class="ln" id="L112" href="#L112">112</a>    <span class="fn">expect</span>(<a href="#L58"><span class="fn">shares</span></a>(&amp;rules, <span class="str">&quot;sharing.systems::count&quot;</span>) &amp;&amp; <a href="#L58"><span class="fn">shares</span></a>(&amp;rules, <span class="str">&quot;sharing.systems::step&quot;</span>) &amp;&amp; <a href="#L58"><span class="fn">shares</span></a>(&amp;rules, <span class="str">&quot;sharing.systems::nudge&quot;</span>), <span class="str">&quot;count, step and nudge may share&quot;</span>)
+<a class="ln" id="L113" href="#L113">113</a>    <span class="fn">expect</span>(<a href="#L59"><span class="fn">why</span></a>(&amp;refused, <span class="str">&quot;sharing.systems::census&quot;</span>) == <span class="str">&quot;performs query_across&quot;</span>, <a href="#L59"><span class="fn">why</span></a>(&amp;refused, <span class="str">&quot;sharing.systems::census&quot;</span>))
+<a class="ln" id="L114" href="#L114">114</a>    <span class="fn">expect</span>(<a href="#L59"><span class="fn">why</span></a>(&amp;refused, <span class="str">&quot;sharing.systems::whoami&quot;</span>) == <span class="str">&quot;reads the slot of a namespace&quot;</span>, <a href="#L59"><span class="fn">why</span></a>(&amp;refused, <span class="str">&quot;sharing.systems::whoami&quot;</span>))
+<a class="ln" id="L115" href="#L115">115</a>    <span class="com">// The design shares a system that waits up to its wait; this engine does</span>
+<a class="ln" id="L116" href="#L116">116</a>    <span class="com">// not share it at all (the continuation would hold sharing::a's entities).</span>
+<a class="ln" id="L117" href="#L117">117</a>    <span class="fn">expect</span>(<a href="#L59"><span class="fn">why</span></a>(&amp;refused, <span class="str">&quot;sharing.systems::sleepy&quot;</span>) == <span class="str">&quot;performs wait&quot;</span>, <a href="#L59"><span class="fn">why</span></a>(&amp;refused, <span class="str">&quot;sharing.systems::sleepy&quot;</span>))
+<a class="ln" id="L118" href="#L118">118</a>  } <span class="kw">with</span> {
+<a class="ln" id="L119" href="#L119">119</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L120" href="#L120">120</a>  }
+<a class="ln" id="L121" href="#L121">121</a>})
+<a class="ln" id="L122" href="#L122">122</a>}
+<a class="ln" id="L123" href="#L123">123</a>
+<a class="ln" id="L124" href="#L124">124</a><span class="kw">fn</span> <span class="fn">sharing_test_4</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;sharing.taut::a failing step with sharing ends and rolls back as it does without&quot;</span>, () =&gt; {
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">handle</span> {
+<a class="ln" id="L127" href="#L127">127</a>    <span class="kw">var</span> on := <a href="#L46"><span class="fn">steps</span></a>(<a href="#L39"><span class="fn">both</span></a>(<span class="kw">true</span>), <span class="num">5</span>)
+<a class="ln" id="L128" href="#L128">128</a>    <span class="kw">var</span> off := <a href="#L46"><span class="fn">steps</span></a>(<a href="#L39"><span class="fn">both</span></a>(<span class="kw">false</span>), <span class="num">5</span>)
+<a class="ln" id="L129" href="#L129">129</a>    <span class="kw">let</span> before := <a href="#L61"><span class="fn">dump</span></a>(&amp;on)
+<a class="ln" id="L130" href="#L130">130</a>    <span class="fn">expect</span>(before == <a href="#L61"><span class="fn">dump</span></a>(&amp;off), <span class="str">&quot;the same five ticks&quot;</span>)
+<a class="ln" id="L131" href="#L131">131</a>    <span class="com">// bomb overflows in sharing::a at the sixth tick: the step fails and</span>
+<a class="ln" id="L132" href="#L132">132</a>    <span class="com">// what it did in both namespaces is taken back.</span>
+<a class="ln" id="L133" href="#L133">133</a>    <span class="kw">let</span> a := <a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> on)
+<a class="ln" id="L134" href="#L134">134</a>    <span class="kw">let</span> b := <a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> off)
+<a class="ln" id="L135" href="#L135">135</a>    <span class="fn">expect</span>(a == b &amp;&amp; a != <span class="ty">Ok</span>(()), <span class="str">&quot;the same failure&quot;</span>)
+<a class="ln" id="L136" href="#L136">136</a>    <span class="fn">expect</span>(<a href="#L61"><span class="fn">dump</span></a>(&amp;on) == before &amp;&amp; <a href="#L61"><span class="fn">dump</span></a>(&amp;off) == before, <span class="str">&quot;both engines are as before the step&quot;</span>)
+<a class="ln" id="L137" href="#L137">137</a>    <span class="fn">expect</span>(<span class="kw">match</span> on.done { <span class="ty">Nil</span> =&gt; <span class="kw">true</span>, _ =&gt; <span class="kw">false</span> } &amp;&amp; <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;on) { <span class="ty">Ok</span>(_) =&gt; <span class="kw">true</span>, <span class="ty">Err</span>(_) =&gt; <span class="kw">false</span> }, <span class="str">&quot;nothing kept for sharing, the heap checks&quot;</span>)
+<a class="ln" id="L138" href="#L138">138</a>    <span class="fn">expect</span>(<a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> on) == <a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> off), <span class="str">&quot;the next step fails the same way&quot;</span>)
+<a class="ln" id="L139" href="#L139">139</a>  } <span class="kw">with</span> {
+<a class="ln" id="L140" href="#L140">140</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L141" href="#L141">141</a>  }
+<a class="ln" id="L142" href="#L142">142</a>})
+<a class="ln" id="L143" href="#L143">143</a>}
+<a class="ln" id="L144" href="#L144">144</a>
+<a class="ln" id="L145" href="#L145">145</a><span class="kw">fn</span> <span class="fn">sharing_test_5</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L146" href="#L146">146</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;sharing.taut::sharing off gives the same dump at every tick&quot;</span>, () =&gt; {
+<a class="ln" id="L147" href="#L147">147</a>  <span class="kw">handle</span> {
+<a class="ln" id="L148" href="#L148">148</a>    <span class="fn">expect</span>(<a href="#L65"><span class="fn">differing</span></a>(<a href="#L39"><span class="fn">both</span></a>(<span class="kw">true</span>), <a href="#L39"><span class="fn">both</span></a>(<span class="kw">false</span>), <span class="num">5</span>) == <span class="num">0</span>, <span class="str">&quot;fixtures/sharing differs&quot;</span>)
+<a class="ln" id="L149" href="#L149">149</a>    <span class="com">// fixtures/lanes: lanes::b is branched and made active by content at tick 5.</span>
+<a class="ln" id="L150" href="#L150">150</a>    <span class="fn">expect</span>(<a href="#L65"><span class="fn">differing</span></a>(<a href="#L28"><span class="fn">boot_of</span></a>(<span class="str">&quot;fixtures/lanes&quot;</span>, <span class="kw">true</span>), <a href="#L28"><span class="fn">boot_of</span></a>(<span class="str">&quot;fixtures/lanes&quot;</span>, <span class="kw">false</span>), <span class="num">12</span>) == <span class="num">0</span>, <span class="str">&quot;fixtures/lanes differs&quot;</span>)
+<a class="ln" id="L151" href="#L151">151</a>  } <span class="kw">with</span> {
+<a class="ln" id="L152" href="#L152">152</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L153" href="#L153">153</a>  }
+<a class="ln" id="L154" href="#L154">154</a>})
+<a class="ln" id="L155" href="#L155">155</a>}
+<a class="ln" id="L156" href="#L156">156</a>
+<a class="ln" id="L157" href="#L157">157</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L158" href="#L158">158</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">sharing_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L159" href="#L159">159</a>  <a href="#L73"><span class="fn">sharing_test_1</span></a>()
+<a class="ln" id="L160" href="#L160">160</a>  <a href="#L90"><span class="fn">sharing_test_2</span></a>()
+<a class="ln" id="L161" href="#L161">161</a>  <a href="#L106"><span class="fn">sharing_test_3</span></a>()
+<a class="ln" id="L162" href="#L162">162</a>  <a href="#L124"><span class="fn">sharing_test_4</span></a>()
+<a class="ln" id="L163" href="#L163">163</a>  <a href="#L145"><span class="fn">sharing_test_5</span></a>()
+<a class="ln" id="L164" href="#L164">164</a>}
+</code></pre>
+</html>

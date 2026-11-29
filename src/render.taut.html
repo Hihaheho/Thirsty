@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/render.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/render.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::pool { <span class="ty">Pool</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> repr::transfer { <span class="ty">External</span>, <span class="ty">Object</span>, copy_out, references, release }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">StoreAudit</span>, audit_held_box }
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// `present_frame(T)` (worlds.md 「描画はコンテンツ」): the hand-over of a</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// world's frame to the host program. The engine keeps the latest value per</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// world until the host takes it (src/run.taut, after each tick); the host's</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// rendering pipeline reads it where it lies with its `decode` (totes/pipeline).</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// A value presented by an execution that fails afterwards is dropped with</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// the rest of what that execution did (src/driver.taut `Guard`).</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">//</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// The presented value is made in the run area of the execution that</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// presents it, which is given back when that execution ends. So it is</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// written out into the store area here (repr.md §5 「実行の外へ出る値」: only</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// what lies in the run area is copied, what is already in the store is</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// shared), as one box the engine owns until it is taken or replaced.</span>
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// A kept value: the box at `base` holds a value of type `ty`, presented by</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// world `world`.</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Presented</span> { world: <span class="ty">Text</span>, ty: <span class="ty">NTy</span>, base: u64 }
+<a class="ln" id="L28" href="#L28">28</a>
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">fn</span> <span class="fn">freed</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">f</span>: &amp;<a href="#L27"><span class="ty">Presented</span></a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L30" href="#L30">30</a>  <span class="fn">release</span>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, <span class="ty">Box</span>(f.ty), f.base)
+<a class="ln" id="L31" href="#L31">31</a>}
+<a class="ln" id="L32" href="#L32">32</a>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// World `world` presents `x`: `frames` with it added at the end. What the</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// world presented before stays in the list, behind it, until the step that</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// presented has ended (`latest_frames`): the execution that presents may</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// still fail, and then what it presented is dropped and the value before is</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// the world's latest again (`frames_back_to`).</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">present</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>), <span class="var">world</span>: <span class="ty">Text</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">var</span> refs := <span class="fn">references</span>()
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">match</span> <span class="fn">copy_out</span>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, x.ty, x.addr, &amp;<span class="kw">mut</span> refs, <span class="kw">false</span>) {
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;present_frame cannot keep the value: &quot;</span>, m))
+<a class="ln" id="L42" href="#L42">42</a>    <span class="ty">Ok</span>(base) =&gt; <span class="ty">Ok</span>(<span class="fn">List::append</span>(frames, [<span class="ty">Presented</span> { world: world, ty: x.ty, base: base }]))
+<a class="ln" id="L43" href="#L43">43</a>  }
+<a class="ln" id="L44" href="#L44">44</a>}
+<a class="ln" id="L45" href="#L45">45</a>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">fn</span> <span class="fn">presents_later</span>(<span class="var">rest</span>: &amp;<span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>), <span class="var">world</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(f, more) =&gt; f.world == world || <a href="#L46"><span class="fn">presents_later</span></a>(more, world) }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="com">// The latest value of each world as (world ID, value), in the order the</span>
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// worlds last presented; readable until the values are released.</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">frame_values</span>(<span class="var">frames</span>: &amp;<span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">Handle</span>) ! {overflow} {
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">match</span> frames {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L55" href="#L55">55</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> <a href="#L46"><span class="fn">presents_later</span></a>(rest, f.world) { <a href="#L52"><span class="fn">frame_values</span></a>(rest) } <span class="kw">else</span> { <span class="ty">Cons</span>(#(f.world, <span class="ty">Handle</span> { ty: f.ty, addr: f.base + <span class="num">1</span> }), <a href="#L52"><span class="fn">frame_values</span></a>(rest)) }
+<a class="ln" id="L56" href="#L56">56</a>  }
+<a class="ln" id="L57" href="#L57">57</a>}
+<a class="ln" id="L58" href="#L58">58</a>
+<a class="ln" id="L59" href="#L59">59</a><span class="com">// `frames` with only the latest value of each world; the others are freed.</span>
+<a class="ln" id="L60" href="#L60">60</a><span class="com">// For the end of a step, when nothing can take a presented value back.</span>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">latest_frames</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>)): <span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>) ! {div, overflow} {
+<a class="ln" id="L62" href="#L62">62</a>  <span class="kw">match</span> frames {
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> <a href="#L46"><span class="fn">presents_later</span></a>(&amp;rest, f.world) {
+<a class="ln" id="L65" href="#L65">65</a>      <span class="kw">let</span> gone := <a href="#L29"><span class="fn">freed</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;f)
+<a class="ln" id="L66" href="#L66">66</a>      <a href="#L61"><span class="fn">latest_frames</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, rest)
+<a class="ln" id="L67" href="#L67">67</a>    } <span class="kw">else</span> { <span class="ty">Cons</span>(f, <a href="#L61"><span class="fn">latest_frames</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, rest)) }
+<a class="ln" id="L68" href="#L68">68</a>  }
+<a class="ln" id="L69" href="#L69">69</a>}
+<a class="ln" id="L70" href="#L70">70</a>
+<a class="ln" id="L71" href="#L71">71</a><span class="com">// The first `count` of `frames`; what was presented after them is freed.</span>
+<a class="ln" id="L72" href="#L72">72</a><span class="com">// For an execution that failed after it presented.</span>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">frames_back_to</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>), <span class="var">count</span>: u64): <span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>) ! {div, overflow} {
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">match</span> frames {
+<a class="ln" id="L75" href="#L75">75</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L76" href="#L76">76</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> count == <span class="num">0</span> {
+<a class="ln" id="L77" href="#L77">77</a>      <span class="kw">let</span> gone := <a href="#L29"><span class="fn">freed</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;f)
+<a class="ln" id="L78" href="#L78">78</a>      <a href="#L73"><span class="fn">frames_back_to</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, rest, <span class="num">0</span>)
+<a class="ln" id="L79" href="#L79">79</a>    } <span class="kw">else</span> { <span class="ty">Cons</span>(f, <a href="#L73"><span class="fn">frames_back_to</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, rest, count - <span class="num">1</span>)) }
+<a class="ln" id="L80" href="#L80">80</a>  }
+<a class="ln" id="L81" href="#L81">81</a>}
+<a class="ln" id="L82" href="#L82">82</a>
+<a class="ln" id="L83" href="#L83">83</a><span class="com">// Frees the kept values (every one, also those a later one replaced), once</span>
+<a class="ln" id="L84" href="#L84">84</a><span class="com">// the host has read them. False when one of</span>
+<a class="ln" id="L85" href="#L85">85</a><span class="com">// them could not be freed.</span>
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release_frames</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <span class="ty">Heap</span>, <span class="var">p</span>: &amp;<span class="kw">mut</span> <span class="ty">Pool</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">frames</span>: <span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>)): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L87" href="#L87">87</a>  <span class="kw">match</span> frames {
+<a class="ln" id="L88" href="#L88">88</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L89" href="#L89">89</a>    <span class="ty">Cons</span>(f, rest) =&gt; {
+<a class="ln" id="L90" href="#L90">90</a>      <span class="kw">let</span> one := <a href="#L29"><span class="fn">freed</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, &amp;f)
+<a class="ln" id="L91" href="#L91">91</a>      <a href="#L86"><span class="fn">release_frames</span></a>(&amp;<span class="kw">mut</span> h, &amp;<span class="kw">mut</span> p, &amp;ts, rest) &amp;&amp; one
+<a class="ln" id="L92" href="#L92">92</a>    }
+<a class="ln" id="L93" href="#L93">93</a>  }
+<a class="ln" id="L94" href="#L94">94</a>}
+<a class="ln" id="L95" href="#L95">95</a>
+<a class="ln" id="L96" href="#L96">96</a><span class="com">// The kept values as owners in store2's audit (totes/store2/src/audit.taut).</span>
+<a class="ln" id="L97" href="#L97">97</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">audit_frames</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">a</span>: &amp;<span class="kw">mut</span> <a href="../src/stores/worlds.taut.html#L244"><span class="ty">StoreAudit</span></a>, <span class="var">frames</span>: &amp;<span class="ty">List</span>(<a href="#L27"><span class="ty">Presented</span></a>)): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">match</span> frames {
+<a class="ln" id="L99" href="#L99">99</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L100" href="#L100">100</a>    <span class="ty">Cons</span>(f, rest) =&gt; {
+<a class="ln" id="L101" href="#L101">101</a>      <a href="../src/stores/worlds.taut.html#L252"><span class="fn">audit_held_box</span></a>(&amp;h, &amp;ts, &amp;<span class="kw">mut</span> a, <span class="ty">External</span> { obj: <span class="ty">Box</span>(f.ty), addr: f.base })
+<a class="ln" id="L102" href="#L102">102</a>      <a href="#L97"><span class="fn">audit_frames</span></a>(&amp;h, &amp;ts, &amp;<span class="kw">mut</span> a, rest)
+<a class="ln" id="L103" href="#L103">103</a>    }
+<a class="ln" id="L104" href="#L104">104</a>  }
+<a class="ln" id="L105" href="#L105">105</a>}
+</code></pre>
+</html>

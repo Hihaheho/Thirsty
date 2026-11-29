@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/api/src/worlds.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/api/src/worlds.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// Registration of worlds and namespaces (docs/design/worlds.md).</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">//</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// `@world!(&quot;feature::name&quot;) =&gt; fn Name::world` and</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// `@namespace!(#(Name::world, &quot;feature::name&quot;)) =&gt; fn Name::namespace` build</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// these values. IDs are written qualified by the declaring feature; the engine</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// checks the prefix against the package that registers them. Content names a</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// namespace by calling the imported def.</span>
+<a class="ln" id="L8" href="#L8">8</a>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// `saved`: whether a save holds this world (persistence.md 「save と load」);</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// `@world!(#(&quot;feature::name&quot;, unsaved))` declares a world that it does not.</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// `free`: its clock runs free (`@world!(#(&quot;feature::name&quot;, free))`,</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// concurrency.md 「今の実装」); otherwise it takes one step per tick of main.</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// `paused`: it starts paused (`@world!(#(&quot;feature::name&quot;, paused))`, worlds.md</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// 「paused な world」); content resumes it with `resume_world`.</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">WorldDeclaration</span> { id: <span class="ty">Text</span>, saved: <span class="ty">Bool</span>, free: <span class="ty">Bool</span>, paused: <span class="ty">Bool</span> }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// `primary` marks the namespace that is primary when the world starts;</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// `active` a non-primary one that is active from the start</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// (`@namespace!(#(World::world, &quot;feature::name&quot;, active))`, namespaces.md).</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// The primary is always active.</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">NamespaceDeclaration</span> { world: <span class="ty">Text</span>, id: <span class="ty">Text</span>, primary: <span class="ty">Bool</span>, active: <span class="ty">Bool</span> }
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">WorldRegistration</span> {
+<a class="ln" id="L24" href="#L24">24</a>  <span class="ty">RegisteredWorld</span>(<a href="#L15"><span class="ty">WorldDeclaration</span></a>),
+<a class="ln" id="L25" href="#L25">25</a>  <span class="ty">RegisteredNamespace</span>(<a href="#L21"><span class="ty">NamespaceDeclaration</span></a>),
+<a class="ln" id="L26" href="#L26">26</a>}
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">world_registration</span>(<span class="var">w</span>: <a href="#L15"><span class="ty">WorldDeclaration</span></a>): <a href="#L23"><span class="ty">WorldRegistration</span></a> ! {} { <a href="#L24"><span class="ty">RegisteredWorld</span></a>(w) }
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">namespace_registration</span>(<span class="var">n</span>: <a href="#L21"><span class="ty">NamespaceDeclaration</span></a>): <a href="#L23"><span class="ty">WorldRegistration</span></a> ! {} { <a href="#L25"><span class="ty">RegisteredNamespace</span></a>(n) }
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// The default world. The engine declares it; a game adds namespaces to it.</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">pub</span> <span class="kw">struct</span> <span class="ty">Main</span> {}
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">Main::world</span>(): <a href="#L15"><span class="ty">WorldDeclaration</span></a> ! {} { <span class="ty">WorldDeclaration</span> { id: <span class="str">&quot;main&quot;</span>, saved: <span class="kw">true</span>, free: <span class="kw">false</span>, paused: <span class="kw">false</span> } }
+<a class="ln" id="L34" href="#L34">34</a>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// `trigger: PhaseDone(World, Phase)` subscribes to `World` (the struct carrying</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// `@world!`) finishing `Phase` (a marker type named after the phase).</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// `@trigger!` writes the subscription in its registration (`api::entries`).</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="com">// `while_paused`: `@trigger!(&quot;name, while_paused&quot;)`, the trigger also fires</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// while its own world is paused (worlds.md 「paused な world」).</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">PhaseDone</span>(<span class="ty">W</span>: <span class="ty">Shared</span>, <span class="ty">P</span>: <span class="ty">Shared</span>) {}
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">PhaseSubscription</span> { world: <span class="ty">Text</span>, phase: <span class="ty">Text</span>, while_paused: <span class="ty">Bool</span> }
+<a class="ln" id="L42" href="#L42">42</a>
+<a class="ln" id="L43" href="#L43">43</a><span class="com">// A world that content reads with `query_in_world(W, T)`: the world's ID and</span>
+<a class="ln" id="L44" href="#L44">44</a><span class="com">// the name of its struct `W` as written in the effect row.</span>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">WorldRead</span> { world: <span class="ty">Text</span>, name: <span class="ty">Text</span> }
+</code></pre>
+</html>

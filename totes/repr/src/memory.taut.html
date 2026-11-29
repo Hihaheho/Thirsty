@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/memory.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/memory.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// Addresses are word indices. A zero-width row may start at the end.</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">pub</span> <span class="kw">struct</span> <span class="ty">Memory</span> { words: <span class="ty">Vec</span>(u64) }
+<a class="ln" id="L3" href="#L3">3</a>
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">memory</span>(): <a href="#L2"><span class="ty">Memory</span></a> { <span class="ty">Memory</span> { words: <span class="fn">Vec::new</span>() } }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">size</span>(<span class="var">m</span>: &amp;<a href="#L2"><span class="ty">Memory</span></a>): u64 { <span class="fn">Vec::len</span>(&amp;m.words) }
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">reserve_words</span>(<span class="var">m</span>: &amp;<span class="kw">mut</span> <a href="#L2"><span class="ty">Memory</span></a>, <span class="var">count</span>: u64): u64 ! {div, overflow} {
+<a class="ln" id="L9" href="#L9">9</a>  <span class="kw">let</span> start := <a href="#L6"><span class="fn">size</span></a>(&amp;m)
+<a class="ln" id="L10" href="#L10">10</a>  <span class="kw">let</span> end := start + count
+<a class="ln" id="L11" href="#L11">11</a>  <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;m.words) &lt; end { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> m.words, <span class="num">0</span>) }
+<a class="ln" id="L12" href="#L12">12</a>  start
+<a class="ln" id="L13" href="#L13">13</a>}
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">read_word</span>(<span class="var">m</span>: &amp;<a href="#L2"><span class="ty">Memory</span></a>, <span class="var">at</span>: u64): <span class="ty">Option</span>(u64) {
+<a class="ln" id="L16" href="#L16">16</a>  <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;m.words, at) { <span class="ty">Some</span>(p) =&gt; <span class="ty">Some</span>(p), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L17" href="#L17">17</a>}
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">write_word</span>(<span class="var">m</span>: &amp;<span class="kw">mut</span> <a href="#L2"><span class="ty">Memory</span></a>, <span class="var">at</span>: u64, <span class="var">value</span>: u64): <span class="ty">Bool</span> {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> m.words, at) {
+<a class="ln" id="L21" href="#L21">21</a>    <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L22" href="#L22">22</a>    <span class="ty">Some</span>(p) =&gt; { *p := value; <span class="kw">true</span> }
+<a class="ln" id="L23" href="#L23">23</a>  }
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// `count` words from `src` to `dst`; the two may overlap. Nearly every copy</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// is of a few words (a slot, a small row), and those are done without a</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// loop: all read, then all written.</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_words</span>(<span class="var">m</span>: &amp;<span class="kw">mut</span> <a href="#L2"><span class="ty">Memory</span></a>, <span class="var">dst</span>: u64, <span class="var">src</span>: u64, <span class="var">count</span>: u64): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">let</span> len := <a href="#L6"><span class="fn">size</span></a>(&amp;m)
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">if</span> dst &gt; len || src &gt; len { <span class="kw">false</span> } <span class="kw">else</span> <span class="kw">if</span> count &gt; len - dst || count &gt; len - src { <span class="kw">false</span> } <span class="kw">else</span> <span class="kw">if</span> count == <span class="num">1</span> {
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">match</span> <a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src) { <span class="ty">Some</span>(w) =&gt; <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst, w), <span class="ty">None</span> =&gt; <span class="kw">false</span> }
+<a class="ln" id="L33" href="#L33">33</a>  } <span class="kw">else</span> <span class="kw">if</span> count == <span class="num">2</span> {
+<a class="ln" id="L34" href="#L34">34</a>    <span class="kw">match</span> #(<a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src), <a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src + <span class="num">1</span>)) {
+<a class="ln" id="L35" href="#L35">35</a>      #(<span class="ty">Some</span>(a), <span class="ty">Some</span>(b)) =&gt; <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst, a) &amp;&amp; <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst + <span class="num">1</span>, b)
+<a class="ln" id="L36" href="#L36">36</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L37" href="#L37">37</a>    }
+<a class="ln" id="L38" href="#L38">38</a>  } <span class="kw">else</span> <span class="kw">if</span> count == <span class="num">3</span> {
+<a class="ln" id="L39" href="#L39">39</a>    <span class="kw">match</span> #(<a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src), <a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src + <span class="num">1</span>), <a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src + <span class="num">2</span>)) {
+<a class="ln" id="L40" href="#L40">40</a>      #(<span class="ty">Some</span>(a), <span class="ty">Some</span>(b), <span class="ty">Some</span>(c)) =&gt; <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst, a) &amp;&amp; <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst + <span class="num">1</span>, b) &amp;&amp; <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst + <span class="num">2</span>, c)
+<a class="ln" id="L41" href="#L41">41</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L42" href="#L42">42</a>    }
+<a class="ln" id="L43" href="#L43">43</a>  } <span class="kw">else</span> <span class="kw">if</span> dst &gt; src {
+<a class="ln" id="L44" href="#L44">44</a>    <span class="kw">var</span> i := count
+<a class="ln" id="L45" href="#L45">45</a>    <span class="kw">while</span> i &gt; <span class="num">0</span> {
+<a class="ln" id="L46" href="#L46">46</a>      i := i - <span class="num">1</span>
+<a class="ln" id="L47" href="#L47">47</a>      <span class="kw">match</span> <a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src + i) { <span class="ty">Some</span>(w) =&gt; { <span class="kw">let</span> ok := <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst + i, w) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L48" href="#L48">48</a>    }
+<a class="ln" id="L49" href="#L49">49</a>    <span class="kw">true</span>
+<a class="ln" id="L50" href="#L50">50</a>  } <span class="kw">else</span> {
+<a class="ln" id="L51" href="#L51">51</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L52" href="#L52">52</a>    <span class="kw">while</span> i &lt; count {
+<a class="ln" id="L53" href="#L53">53</a>      <span class="kw">match</span> <a href="#L15"><span class="fn">read_word</span></a>(&amp;m, src + i) { <span class="ty">Some</span>(w) =&gt; { <span class="kw">let</span> ok := <a href="#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> m, dst + i, w) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L54" href="#L54">54</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L55" href="#L55">55</a>    }
+<a class="ln" id="L56" href="#L56">56</a>    <span class="kw">true</span>
+<a class="ln" id="L57" href="#L57">57</a>  }
+<a class="ln" id="L58" href="#L58">58</a>}
+</code></pre>
+</html>

@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/schema.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/schema.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;storable.taut&quot;</span> { check_storable }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> api::entity_spec { <span class="ty">ComponentType</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model {
+<a class="ln" id="L5" href="#L5">5</a>  <span class="ty">NCtor</span>, <span class="ty">NData</span>, <span class="ty">NField</span>, <span class="ty">NIndirect</span>, <span class="ty">NKindWord</span>, <span class="ty">NTy</span>, <span class="ty">NUnionDef</span>,
+<a class="ln" id="L6" href="#L6">6</a>  n_ty_form, n_ty_parts, n_ty_word,
+<a class="ln" id="L7" href="#L7">7</a>}
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> nir::read { nir_read }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> nir::syntax
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> std::base
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> std::list
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">struct</span> <span class="ty">SchemaGraph</span> {
+<a class="ln" id="L14" href="#L14">14</a>  datas: <span class="ty">List</span>(<span class="ty">NData</span>),
+<a class="ln" id="L15" href="#L15">15</a>  unions: <span class="ty">List</span>(<span class="ty">NUnionDef</span>),
+<a class="ln" id="L16" href="#L16">16</a>}
+<a class="ln" id="L17" href="#L17">17</a>
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">pub</span> <span class="kw">struct</span> <span class="ty">ComponentSchema</span> {
+<a class="ln" id="L19" href="#L19">19</a>  id: <span class="ty">Text</span>,
+<a class="ln" id="L20" href="#L20">20</a>  root: <span class="ty">NData</span>,
+<a class="ln" id="L21" href="#L21">21</a>  graph: <a href="#L13"><span class="ty">SchemaGraph</span></a>,
+<a class="ln" id="L22" href="#L22">22</a>}
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">struct</span> <span class="ty">SchemaPair</span> { previous: <a href="#L13"><span class="ty">SchemaGraph</span></a>, next: <a href="#L13"><span class="ty">SchemaGraph</span></a> }
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">enum</span> <span class="ty">Seen</span> {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="ty">ComparedData</span>(<span class="ty">Text</span>, <span class="ty">Text</span>),
+<a class="ln" id="L28" href="#L28">28</a>  <span class="ty">ComparedUnion</span>(<span class="ty">Nat</span>, <span class="ty">Nat</span>),
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">fn</span> <span class="fn">data_by_name</span>(<span class="var">datas</span>: <span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">NData</span>) {
+<a class="ln" id="L32" href="#L32">32</a>  <span class="kw">match</span> datas {
+<a class="ln" id="L33" href="#L33">33</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L34" href="#L34">34</a>    <span class="ty">Cons</span>(data, rest) =&gt; <span class="kw">if</span> data.name == name { <span class="ty">Some</span>(data) } <span class="kw">else</span> { <a href="#L31"><span class="fn">data_by_name</span></a>(rest, name) }
+<a class="ln" id="L35" href="#L35">35</a>  }
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">shown_types</span>(<span class="var">datas</span>: <span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">NData</span>) {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">match</span> datas {
+<a class="ln" id="L40" href="#L40">40</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Cons</span>(data, rest) =&gt; {
+<a class="ln" id="L42" href="#L42">42</a>      <span class="kw">let</span> matches := <a href="#L38"><span class="fn">shown_types</span></a>(rest, name)
+<a class="ln" id="L43" href="#L43">43</a>      <span class="kw">if</span> data.shown == name { <span class="ty">Cons</span>(data, matches) } <span class="kw">else</span> { matches }
+<a class="ln" id="L44" href="#L44">44</a>    }
+<a class="ln" id="L45" href="#L45">45</a>  }
+<a class="ln" id="L46" href="#L46">46</a>}
+<a class="ln" id="L47" href="#L47">47</a>
+<a class="ln" id="L48" href="#L48">48</a><span class="kw">fn</span> <span class="fn">component_root</span>(<span class="var">graph</span>: <a href="#L13"><span class="ty">SchemaGraph</span></a>, <span class="var">component</span>: <span class="ty">ComponentType</span>): <span class="ty">Result</span>(<span class="ty">NData</span>, <span class="ty">Text</span>) {
+<a class="ln" id="L49" href="#L49">49</a>  <span class="kw">match</span> <a href="#L31"><span class="fn">data_by_name</span></a>(graph.datas, component.type_name) {
+<a class="ln" id="L50" href="#L50">50</a>    <span class="ty">Some</span>(shape) =&gt; <span class="ty">Ok</span>(shape)
+<a class="ln" id="L51" href="#L51">51</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> <a href="#L38"><span class="fn">shown_types</span></a>(graph.datas, component.type_name) {
+<a class="ln" id="L52" href="#L52">52</a>      <span class="ty">Cons</span>(shape, <span class="ty">Nil</span>) =&gt; <span class="ty">Ok</span>(shape)
+<a class="ln" id="L53" href="#L53">53</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;no compiled data definition for &quot;</span>, component.id))
+<a class="ln" id="L54" href="#L54">54</a>      _ =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;ambiguous compiled data definition for &quot;</span>, component.id))
+<a class="ln" id="L55" href="#L55">55</a>    }
+<a class="ln" id="L56" href="#L56">56</a>  }
+<a class="ln" id="L57" href="#L57">57</a>}
+<a class="ln" id="L58" href="#L58">58</a>
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">fn</span> <span class="fn">union_by_id</span>(<span class="var">unions</span>: <span class="ty">List</span>(<span class="ty">NUnionDef</span>), <span class="var">id</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(<span class="ty">NUnionDef</span>) {
+<a class="ln" id="L60" href="#L60">60</a>  <span class="kw">match</span> unions {
+<a class="ln" id="L61" href="#L61">61</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">Cons</span>(u, rest) =&gt; <span class="kw">if</span> <span class="fn">Nat::eq</span>(u.id, id) { <span class="ty">Some</span>(u) } <span class="kw">else</span> { <a href="#L59"><span class="fn">union_by_id</span></a>(rest, id) }
+<a class="ln" id="L63" href="#L63">63</a>  }
+<a class="ln" id="L64" href="#L64">64</a>}
+<a class="ln" id="L65" href="#L65">65</a>
+<a class="ln" id="L66" href="#L66">66</a><span class="kw">fn</span> <span class="fn">seen_data</span>(<span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>), <span class="var">a</span>: <span class="ty">Text</span>, <span class="var">b</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L67" href="#L67">67</a>  <span class="kw">match</span> seen {
+<a class="ln" id="L68" href="#L68">68</a>    <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L69" href="#L69">69</a>    <span class="ty">Cons</span>(<span class="ty">ComparedData</span>(x, y), rest) =&gt; <span class="kw">if</span> a == x &amp;&amp; b == y { <span class="kw">true</span> } <span class="kw">else</span> { <a href="#L66"><span class="fn">seen_data</span></a>(rest, a, b) }
+<a class="ln" id="L70" href="#L70">70</a>    <span class="ty">Cons</span>(_, rest) =&gt; <a href="#L66"><span class="fn">seen_data</span></a>(rest, a, b)
+<a class="ln" id="L71" href="#L71">71</a>  }
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">fn</span> <span class="fn">seen_union</span>(<span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>), <span class="var">a</span>: <span class="ty">Nat</span>, <span class="var">b</span>: <span class="ty">Nat</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">match</span> seen {
+<a class="ln" id="L76" href="#L76">76</a>    <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L77" href="#L77">77</a>    <span class="ty">Cons</span>(<span class="ty">ComparedUnion</span>(x, y), rest) =&gt; <span class="kw">if</span> <span class="fn">Nat::eq</span>(a, x) &amp;&amp; <span class="fn">Nat::eq</span>(b, y) { <span class="kw">true</span> } <span class="kw">else</span> { <a href="#L74"><span class="fn">seen_union</span></a>(rest, a, b) }
+<a class="ln" id="L78" href="#L78">78</a>    <span class="ty">Cons</span>(_, rest) =&gt; <a href="#L74"><span class="fn">seen_union</span></a>(rest, a, b)
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>}
+<a class="ln" id="L81" href="#L81">81</a>
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">labels_equal</span>(<span class="var">a</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">b</span>: <span class="ty">Option</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L84" href="#L84">84</a>    #(<span class="ty">None</span>, <span class="ty">None</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L85" href="#L85">85</a>    #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; x == y
+<a class="ln" id="L86" href="#L86">86</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L87" href="#L87">87</a>  }
+<a class="ln" id="L88" href="#L88">88</a>}
+<a class="ln" id="L89" href="#L89">89</a>
+<a class="ln" id="L90" href="#L90">90</a><span class="kw">fn</span> <span class="fn">storage_equal</span>(<span class="var">a</span>: <span class="ty">NIndirect</span>, <span class="var">b</span>: <span class="ty">NIndirect</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L91" href="#L91">91</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L92" href="#L92">92</a>    #(<span class="ty">NDirect</span>, <span class="ty">NDirect</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L93" href="#L93">93</a>    #(<span class="ty">NShared</span>, <span class="ty">NShared</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L94" href="#L94">94</a>    #(<span class="ty">NUnique</span>, <span class="ty">NUnique</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L95" href="#L95">95</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L96" href="#L96">96</a>  }
+<a class="ln" id="L97" href="#L97">97</a>}
+<a class="ln" id="L98" href="#L98">98</a>
+<a class="ln" id="L99" href="#L99">99</a><span class="kw">fn</span> <span class="fn">kind_equal</span>(<span class="var">a</span>: <span class="ty">NKindWord</span>, <span class="var">b</span>: <span class="ty">NKindWord</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L100" href="#L100">100</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L101" href="#L101">101</a>    #(<span class="ty">NKCopy</span>, <span class="ty">NKCopy</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L102" href="#L102">102</a>    #(<span class="ty">NKShared</span>, <span class="ty">NKShared</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L103" href="#L103">103</a>    #(<span class="ty">NKAffine</span>, <span class="ty">NKAffine</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L104" href="#L104">104</a>    #(<span class="ty">NKLinear</span>, <span class="ty">NKLinear</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L105" href="#L105">105</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L106" href="#L106">106</a>  }
+<a class="ln" id="L107" href="#L107">107</a>}
+<a class="ln" id="L108" href="#L108">108</a>
+<a class="ln" id="L109" href="#L109">109</a><span class="kw">fn</span> <span class="fn">constructor_name</span>(<span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L110" href="#L110">110</a>  <span class="kw">let</span> prefix := <span class="fn">concat</span>(owner, <span class="str">&quot;::&quot;</span>)
+<a class="ln" id="L111" href="#L111">111</a>  <span class="kw">if</span> <span class="fn">Text::starts_with</span>(name, prefix) { <span class="fn">Text::slice_or_empty</span>(name, <span class="fn">Text::len</span>(prefix), <span class="fn">Text::len</span>(name)) } <span class="kw">else</span> { name }
+<a class="ln" id="L112" href="#L112">112</a>}
+<a class="ln" id="L113" href="#L113">113</a>
+<a class="ln" id="L114" href="#L114">114</a><span class="kw">fn</span> <span class="fn">declaration_name</span>(<span class="var">data</span>: <span class="ty">NData</span>): <span class="ty">Text</span> {
+<a class="ln" id="L115" href="#L115">115</a>  <span class="kw">if</span> data.shown == <span class="str">&quot;&quot;</span> { data.name } <span class="kw">else</span> { data.shown }
+<a class="ln" id="L116" href="#L116">116</a>}
+<a class="ln" id="L117" href="#L117">117</a>
+<a class="ln" id="L118" href="#L118">118</a><span class="kw">fn</span> <span class="fn">parameter_position</span>(<span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">index</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(<span class="ty">Nat</span>) {
+<a class="ln" id="L119" href="#L119">119</a>  <span class="kw">match</span> names {
+<a class="ln" id="L120" href="#L120">120</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L121" href="#L121">121</a>    <span class="ty">Cons</span>(n, rest) =&gt; <span class="kw">if</span> n == name { <span class="ty">Some</span>(index) } <span class="kw">else</span> { <a href="#L118"><span class="fn">parameter_position</span></a>(rest, name, <span class="ty">Succ</span>(index)) }
+<a class="ln" id="L122" href="#L122">122</a>  }
+<a class="ln" id="L123" href="#L123">123</a>}
+<a class="ln" id="L124" href="#L124">124</a>
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">fn</span> <span class="fn">parameters_equal</span>(<span class="var">a</span>: <span class="ty">Text</span>, <span class="var">b</span>: <span class="ty">Text</span>, <span class="var">roots</span>: <span class="ty">NData</span> × <span class="ty">NData</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">match</span> #(<a href="#L118"><span class="fn">parameter_position</span></a>(roots.fst.generics, a, <span class="ty">Zero</span>), <a href="#L118"><span class="fn">parameter_position</span></a>(roots.snd.generics, b, <span class="ty">Zero</span>)) {
+<a class="ln" id="L127" href="#L127">127</a>    #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <span class="fn">Nat::eq</span>(x, y)
+<a class="ln" id="L128" href="#L128">128</a>    _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L129" href="#L129">129</a>  }
+<a class="ln" id="L130" href="#L130">130</a>}
+<a class="ln" id="L131" href="#L131">131</a>
+<a class="ln" id="L132" href="#L132">132</a><span class="com">// Compare definitions by walking only the types reachable from this component.</span>
+<a class="ln" id="L133" href="#L133">133</a><span class="com">// A union ordinal and a backend symbol name are local to one compiled image.</span>
+<a class="ln" id="L134" href="#L134">134</a><span class="kw">mutual</span> {
+<a class="ln" id="L135" href="#L135">135</a>  <span class="kw">fn</span> <span class="fn">same_data</span>(<span class="var">graph</span>: <a href="#L24"><span class="ty">SchemaPair</span></a>, <span class="var">a</span>: <span class="ty">NData</span>, <span class="var">b</span>: <span class="ty">NData</span>, <span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L136" href="#L136">136</a>    <span class="kw">if</span> <a href="#L66"><span class="fn">seen_data</span></a>(seen, a.name, b.name) {
+<a class="ln" id="L137" href="#L137">137</a>      <span class="kw">true</span>
+<a class="ln" id="L138" href="#L138">138</a>    } <span class="kw">else</span> {
+<a class="ln" id="L139" href="#L139">139</a>      <span class="fn">Nat::eq</span>(<span class="fn">List::length</span>(a.generics), <span class="fn">List::length</span>(b.generics)) &amp;&amp;
+<a class="ln" id="L140" href="#L140">140</a>      <a href="#L99"><span class="fn">kind_equal</span></a>(a.kind, b.kind) &amp;&amp;
+<a class="ln" id="L141" href="#L141">141</a>      a.is_struct == b.is_struct &amp;&amp; a.is_clone == b.is_clone &amp;&amp; a.is_copy == b.is_copy &amp;&amp;
+<a class="ln" id="L142" href="#L142">142</a>      a.is_linear == b.is_linear &amp;&amp; a.is_view == b.is_view &amp;&amp; a.is_host == b.is_host &amp;&amp;
+<a class="ln" id="L143" href="#L143">143</a>      <a href="#L147"><span class="fn">same_constructors</span></a>(graph, #(a, b), a.ctors, b.ctors, <span class="ty">Cons</span>(<a href="#L27"><span class="ty">ComparedData</span></a>(a.name, b.name), seen))
+<a class="ln" id="L144" href="#L144">144</a>    }
+<a class="ln" id="L145" href="#L145">145</a>  }
+<a class="ln" id="L146" href="#L146">146</a>
+<a class="ln" id="L147" href="#L147">147</a>  <span class="kw">fn</span> <span class="fn">same_constructors</span>(
+<a class="ln" id="L148" href="#L148">148</a>    <span class="var">graph</span>: <a href="#L24"><span class="ty">SchemaPair</span></a>, <span class="var">roots</span>: <span class="ty">NData</span> × <span class="ty">NData</span>, <span class="var">a</span>: <span class="ty">List</span>(<span class="ty">NCtor</span>), <span class="var">b</span>: <span class="ty">List</span>(<span class="ty">NCtor</span>), <span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>)
+<a class="ln" id="L149" href="#L149">149</a>  ): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L150" href="#L150">150</a>    <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L151" href="#L151">151</a>      #(<span class="ty">Nil</span>, <span class="ty">Nil</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L152" href="#L152">152</a>      #(<span class="ty">Cons</span>(x, xs), <span class="ty">Cons</span>(y, ys)) =&gt;
+<a class="ln" id="L153" href="#L153">153</a>        <a href="#L109"><span class="fn">constructor_name</span></a>(roots.fst.name, x.name) == <a href="#L109"><span class="fn">constructor_name</span></a>(roots.snd.name, y.name) &amp;&amp;
+<a class="ln" id="L154" href="#L154">154</a>        <a href="#L160"><span class="fn">same_fields</span></a>(graph, roots, x.fields, y.fields, seen) &amp;&amp;
+<a class="ln" id="L155" href="#L155">155</a>        <a href="#L147"><span class="fn">same_constructors</span></a>(graph, roots, xs, ys, seen)
+<a class="ln" id="L156" href="#L156">156</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L157" href="#L157">157</a>    }
+<a class="ln" id="L158" href="#L158">158</a>  }
+<a class="ln" id="L159" href="#L159">159</a>
+<a class="ln" id="L160" href="#L160">160</a>  <span class="kw">fn</span> <span class="fn">same_fields</span>(
+<a class="ln" id="L161" href="#L161">161</a>    <span class="var">graph</span>: <a href="#L24"><span class="ty">SchemaPair</span></a>, <span class="var">roots</span>: <span class="ty">NData</span> × <span class="ty">NData</span>, <span class="var">a</span>: <span class="ty">List</span>(<span class="ty">NField</span>), <span class="var">b</span>: <span class="ty">List</span>(<span class="ty">NField</span>), <span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>)
+<a class="ln" id="L162" href="#L162">162</a>  ): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L163" href="#L163">163</a>    <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L164" href="#L164">164</a>      #(<span class="ty">Nil</span>, <span class="ty">Nil</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L165" href="#L165">165</a>      #(<span class="ty">Cons</span>(x, xs), <span class="ty">Cons</span>(y, ys)) =&gt;
+<a class="ln" id="L166" href="#L166">166</a>        <a href="#L82"><span class="fn">labels_equal</span></a>(x.name, y.name) &amp;&amp; <a href="#L90"><span class="fn">storage_equal</span></a>(x.indirect, y.indirect) &amp;&amp;
+<a class="ln" id="L167" href="#L167">167</a>        <a href="#L182"><span class="fn">same_type</span></a>(graph, roots, x.ty, y.ty, seen) &amp;&amp; <a href="#L160"><span class="fn">same_fields</span></a>(graph, roots, xs, ys, seen)
+<a class="ln" id="L168" href="#L168">168</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L169" href="#L169">169</a>    }
+<a class="ln" id="L170" href="#L170">170</a>  }
+<a class="ln" id="L171" href="#L171">171</a>
+<a class="ln" id="L172" href="#L172">172</a>  <span class="kw">fn</span> <span class="fn">same_types</span>(
+<a class="ln" id="L173" href="#L173">173</a>    <span class="var">graph</span>: <a href="#L24"><span class="ty">SchemaPair</span></a>, <span class="var">roots</span>: <span class="ty">NData</span> × <span class="ty">NData</span>, <span class="var">a</span>: <span class="ty">List</span>(<span class="ty">NTy</span>), <span class="var">b</span>: <span class="ty">List</span>(<span class="ty">NTy</span>), <span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>)
+<a class="ln" id="L174" href="#L174">174</a>  ): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L175" href="#L175">175</a>    <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L176" href="#L176">176</a>      #(<span class="ty">Nil</span>, <span class="ty">Nil</span>) =&gt; <span class="kw">true</span>
+<a class="ln" id="L177" href="#L177">177</a>      #(<span class="ty">Cons</span>(x, xs), <span class="ty">Cons</span>(y, ys)) =&gt; <a href="#L182"><span class="fn">same_type</span></a>(graph, roots, x, y, seen) &amp;&amp; <a href="#L172"><span class="fn">same_types</span></a>(graph, roots, xs, ys, seen)
+<a class="ln" id="L178" href="#L178">178</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L179" href="#L179">179</a>    }
+<a class="ln" id="L180" href="#L180">180</a>  }
+<a class="ln" id="L181" href="#L181">181</a>
+<a class="ln" id="L182" href="#L182">182</a>  <span class="kw">fn</span> <span class="fn">same_type</span>(<span class="var">graph</span>: <a href="#L24"><span class="ty">SchemaPair</span></a>, <span class="var">roots</span>: <span class="ty">NData</span> × <span class="ty">NData</span>, <span class="var">a</span>: <span class="ty">NTy</span>, <span class="var">b</span>: <span class="ty">NTy</span>, <span class="var">seen</span>: <span class="ty">List</span>(<a href="#L26"><span class="ty">Seen</span></a>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L183" href="#L183">183</a>    <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L184" href="#L184">184</a>      #(<span class="ty">NData</span>(x, xs), <span class="ty">NData</span>(y, ys)) =&gt; {
+<a class="ln" id="L185" href="#L185">185</a>        <span class="kw">if</span> <a href="#L172"><span class="fn">same_types</span></a>(graph, roots, xs, ys, seen) {
+<a class="ln" id="L186" href="#L186">186</a>          <span class="kw">match</span> #(<a href="#L31"><span class="fn">data_by_name</span></a>(graph.previous.datas, x), <a href="#L31"><span class="fn">data_by_name</span></a>(graph.next.datas, y)) {
+<a class="ln" id="L187" href="#L187">187</a>            #(<span class="ty">Some</span>(dx), <span class="ty">Some</span>(dy)) =&gt;
+<a class="ln" id="L188" href="#L188">188</a>              (<a href="#L66"><span class="fn">seen_data</span></a>(seen, x, y) || <a href="#L114"><span class="fn">declaration_name</span></a>(dx) == <a href="#L114"><span class="fn">declaration_name</span></a>(dy)) &amp;&amp;
+<a class="ln" id="L189" href="#L189">189</a>              <a href="#L135"><span class="fn">same_data</span></a>(graph, dx, dy, seen)
+<a class="ln" id="L190" href="#L190">190</a>            _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L191" href="#L191">191</a>          }
+<a class="ln" id="L192" href="#L192">192</a>        } <span class="kw">else</span> { <span class="kw">false</span> }
+<a class="ln" id="L193" href="#L193">193</a>      }
+<a class="ln" id="L194" href="#L194">194</a>      #(<span class="ty">NUnion</span>(x), <span class="ty">NUnion</span>(y)) =&gt; <span class="kw">if</span> <a href="#L74"><span class="fn">seen_union</span></a>(seen, x, y) {
+<a class="ln" id="L195" href="#L195">195</a>        <span class="kw">true</span>
+<a class="ln" id="L196" href="#L196">196</a>      } <span class="kw">else</span> {
+<a class="ln" id="L197" href="#L197">197</a>        <span class="kw">match</span> #(<a href="#L59"><span class="fn">union_by_id</span></a>(graph.previous.unions, x), <a href="#L59"><span class="fn">union_by_id</span></a>(graph.next.unions, y)) {
+<a class="ln" id="L198" href="#L198">198</a>          #(<span class="ty">Some</span>(dx), <span class="ty">Some</span>(dy)) =&gt;
+<a class="ln" id="L199" href="#L199">199</a>            <a href="#L99"><span class="fn">kind_equal</span></a>(dx.kind, dy.kind) &amp;&amp; <a href="#L172"><span class="fn">same_types</span></a>(graph, roots, dx.members, dy.members, <span class="ty">Cons</span>(<a href="#L28"><span class="ty">ComparedUnion</span></a>(x, y), seen))
+<a class="ln" id="L200" href="#L200">200</a>          _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L201" href="#L201">201</a>        }
+<a class="ln" id="L202" href="#L202">202</a>      }
+<a class="ln" id="L203" href="#L203">203</a>      #(<span class="ty">NParam</span>(x), <span class="ty">NParam</span>(y)) =&gt; <a href="#L125"><span class="fn">parameters_equal</span></a>(x, y, roots)
+<a class="ln" id="L204" href="#L204">204</a>      _ =&gt; <span class="fn">Nat::eq</span>(<span class="fn">n_ty_form</span>(a), <span class="fn">n_ty_form</span>(b)) &amp;&amp; <span class="fn">n_ty_word</span>(a) == <span class="fn">n_ty_word</span>(b) &amp;&amp;
+<a class="ln" id="L205" href="#L205">205</a>        <a href="#L172"><span class="fn">same_types</span></a>(graph, roots, <span class="fn">n_ty_parts</span>(a), <span class="fn">n_ty_parts</span>(b), seen)
+<a class="ln" id="L206" href="#L206">206</a>    }
+<a class="ln" id="L207" href="#L207">207</a>  }
+<a class="ln" id="L208" href="#L208">208</a>}
+<a class="ln" id="L209" href="#L209">209</a>
+<a class="ln" id="L210" href="#L210">210</a><span class="kw">fn</span> <span class="fn">update_schema</span>(
+<a class="ln" id="L211" href="#L211">211</a>  <span class="var">schemas</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">ComponentSchema</span></a>), <span class="var">next</span>: <a href="#L18"><span class="ty">ComponentSchema</span></a>
+<a class="ln" id="L212" href="#L212">212</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L18"><span class="ty">ComponentSchema</span></a>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L213" href="#L213">213</a>  <span class="kw">match</span> schemas {
+<a class="ln" id="L214" href="#L214">214</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>([next])
+<a class="ln" id="L215" href="#L215">215</a>    <span class="ty">Cons</span>(old, rest) =&gt; <span class="kw">if</span> old.id == next.id {
+<a class="ln" id="L216" href="#L216">216</a>      <span class="kw">let</span> graph := <span class="ty">SchemaPair</span> { previous: old.graph, next: next.graph }
+<a class="ln" id="L217" href="#L217">217</a>      <span class="kw">if</span> <a href="#L135"><span class="fn">same_data</span></a>(graph, old.root, next.root, <span class="ty">Nil</span>) {
+<a class="ln" id="L218" href="#L218">218</a>        <span class="ty">Ok</span>(<span class="ty">Cons</span>(next, rest))
+<a class="ln" id="L219" href="#L219">219</a>      } <span class="kw">else</span> {
+<a class="ln" id="L220" href="#L220">220</a>        <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;component schema changed and requires migration: &quot;</span>, next.id))
+<a class="ln" id="L221" href="#L221">221</a>      }
+<a class="ln" id="L222" href="#L222">222</a>    } <span class="kw">else</span> {
+<a class="ln" id="L223" href="#L223">223</a>      <span class="kw">match</span> <a href="#L210"><span class="fn">update_schema</span></a>(rest, next) {
+<a class="ln" id="L224" href="#L224">224</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L225" href="#L225">225</a>        <span class="ty">Ok</span>(new_rest) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(old, new_rest))
+<a class="ln" id="L226" href="#L226">226</a>      }
+<a class="ln" id="L227" href="#L227">227</a>    }
+<a class="ln" id="L228" href="#L228">228</a>  }
+<a class="ln" id="L229" href="#L229">229</a>}
+<a class="ln" id="L230" href="#L230">230</a>
+<a class="ln" id="L231" href="#L231">231</a><span class="kw">fn</span> <span class="fn">include_components</span>(
+<a class="ln" id="L232" href="#L232">232</a>  <span class="var">graph</span>: <a href="#L13"><span class="ty">SchemaGraph</span></a>, <span class="var">components</span>: <span class="ty">List</span>(<span class="ty">ComponentType</span>), <span class="var">schemas</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">ComponentSchema</span></a>)
+<a class="ln" id="L233" href="#L233">233</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L18"><span class="ty">ComponentSchema</span></a>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L234" href="#L234">234</a>  <span class="kw">match</span> components {
+<a class="ln" id="L235" href="#L235">235</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(schemas)
+<a class="ln" id="L236" href="#L236">236</a>    <span class="ty">Cons</span>(component, rest) =&gt; <span class="kw">match</span> <a href="#L48"><span class="fn">component_root</span></a>(graph, component) {
+<a class="ln" id="L237" href="#L237">237</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L238" href="#L238">238</a>      <span class="ty">Ok</span>(root) =&gt; {
+<a class="ln" id="L239" href="#L239">239</a>        <span class="kw">let</span> next := <span class="ty">ComponentSchema</span> { id: component.id, root: root, graph: graph }
+<a class="ln" id="L240" href="#L240">240</a>        <span class="kw">match</span> <a href="#L210"><span class="fn">update_schema</span></a>(schemas, next) {
+<a class="ln" id="L241" href="#L241">241</a>          <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L242" href="#L242">242</a>          <span class="ty">Ok</span>(updated) =&gt; <a href="#L231"><span class="fn">include_components</span></a>(graph, rest, updated)
+<a class="ln" id="L243" href="#L243">243</a>        }
+<a class="ln" id="L244" href="#L244">244</a>      }
+<a class="ln" id="L245" href="#L245">245</a>    }
+<a class="ln" id="L246" href="#L246">246</a>  }
+<a class="ln" id="L247" href="#L247">247</a>}
+<a class="ln" id="L248" href="#L248">248</a>
+<a class="ln" id="L249" href="#L249">249</a><span class="com">// Keep the previous schema for disabled components: values may survive in the</span>
+<a class="ln" id="L250" href="#L250">250</a><span class="com">// world after the declaration has been removed.</span>
+<a class="ln" id="L251" href="#L251">251</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">check_schemas</span>(
+<a class="ln" id="L252" href="#L252">252</a>  <span class="var">source</span>: <span class="ty">Text</span>, <span class="var">components</span>: <span class="ty">List</span>(<span class="ty">ComponentType</span>), <span class="var">previous</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">ComponentSchema</span></a>)
+<a class="ln" id="L253" href="#L253">253</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L18"><span class="ty">ComponentSchema</span></a>), <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L254" href="#L254">254</a>  <span class="kw">match</span> <span class="fn">nir::parse</span>(source) {
+<a class="ln" id="L255" href="#L255">255</a>    <span class="ty">Err</span>(d) =&gt; <span class="ty">Err</span>(d.message)
+<a class="ln" id="L256" href="#L256">256</a>    <span class="ty">Ok</span>(tree) =&gt; <span class="kw">match</span> <span class="fn">nir_read</span>(tree) {
+<a class="ln" id="L257" href="#L257">257</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L258" href="#L258">258</a>      <span class="ty">Ok</span>(pkg) =&gt; <span class="kw">match</span> <a href="../src/storable.taut.html#L171"><span class="fn">check_storable</span></a>(&amp;pkg.datas, &amp;pkg.ops, pkg.fns, components) {
+<a class="ln" id="L259" href="#L259">259</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L260" href="#L260">260</a>        <span class="ty">Ok</span>(_) =&gt; <a href="#L231"><span class="fn">include_components</span></a>(<span class="ty">SchemaGraph</span> { datas: pkg.datas, unions: pkg.unions }, components, previous)
+<a class="ln" id="L261" href="#L261">261</a>      }
+<a class="ln" id="L262" href="#L262">262</a>    }
+<a class="ln" id="L263" href="#L263">263</a>  }
+<a class="ln" id="L264" href="#L264">264</a>}
+</code></pre>
+</html>

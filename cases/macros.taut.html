@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/macros.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/macros.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { run_program }
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// Run from thirsty/ with permission to invoke the compiler.</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { proc_run, stop }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">fn</span> <span class="fn">prefix</span>(<span class="var">hay</span>: <span class="ty">List</span>(u64), <span class="var">needle</span>: <span class="ty">List</span>(u64)): <span class="ty">Bool</span> {
+<a class="ln" id="L7" href="#L7">7</a>  <span class="kw">match</span> needle {
+<a class="ln" id="L8" href="#L8">8</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L9" href="#L9">9</a>    <span class="ty">Cons</span>(n, ns) =&gt; <span class="kw">match</span> hay {
+<a class="ln" id="L10" href="#L10">10</a>      <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L11" href="#L11">11</a>      <span class="ty">Cons</span>(h, hs) =&gt; h == n &amp;&amp; <a href="#L6"><span class="fn">prefix</span></a>(hs, ns)
+<a class="ln" id="L12" href="#L12">12</a>    }
+<a class="ln" id="L13" href="#L13">13</a>  }
+<a class="ln" id="L14" href="#L14">14</a>}
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">fn</span> <span class="fn">found</span>(<span class="var">hay</span>: <span class="ty">List</span>(u64), <span class="var">needle</span>: <span class="ty">List</span>(u64)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="kw">match</span> hay {
+<a class="ln" id="L18" href="#L18">18</a>    <span class="ty">Nil</span> =&gt; <a href="#L6"><span class="fn">prefix</span></a>(<span class="ty">Nil</span>, needle)
+<a class="ln" id="L19" href="#L19">19</a>    <span class="ty">Cons</span>(_, rest) =&gt; <a href="#L6"><span class="fn">prefix</span></a>(hay, needle) || <a href="#L16"><span class="fn">found</span></a>(rest, needle)
+<a class="ln" id="L20" href="#L20">20</a>  }
+<a class="ln" id="L21" href="#L21">21</a>}
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">mentions</span>(<span class="var">out</span>: <span class="ty">Bytes</span>, <span class="var">needle</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L24" href="#L24">24</a>  <a href="#L16"><span class="fn">found</span></a>(<a href="#L53"><span class="fn">byte_list</span></a>(out), <a href="#L53"><span class="fn">byte_list</span></a>(<span class="fn">Bytes::of_text</span>(needle)))
+<a class="ln" id="L25" href="#L25">25</a>}
+<a class="ln" id="L26" href="#L26">26</a>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">fn</span> <span class="fn">macros_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {proc_run})} {
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;macros.taut::@trigger! rejects PhaseDone inside ∧ and says what to do&quot;</span>, () =&gt; {
+<a class="ln" id="L29" href="#L29">29</a>  <span class="kw">handle</span> {
+<a class="ln" id="L30" href="#L30">30</a>    <span class="kw">let</span> out := <a href="../src/io.taut.html#L32"><span class="fn">run_program</span></a>(<span class="str">&quot;tauto&quot;</span>, [<span class="str">&quot;check&quot;</span>, <span class="str">&quot;totes/macros/rejects/phase_done_and.taut&quot;</span>])
+<a class="ln" id="L31" href="#L31">31</a>    <span class="kw">let</span> failed := <span class="kw">match</span> out.status { <span class="ty">Some</span>(<span class="num">0</span>) =&gt; <span class="kw">false</span>, _ =&gt; <span class="kw">true</span> }
+<a class="ln" id="L32" href="#L32">32</a>    <span class="fn">expect</span>(failed, <span class="str">&quot;the fixture does not check&quot;</span>)
+<a class="ln" id="L33" href="#L33">33</a>    <span class="fn">expect</span>(<a href="#L23"><span class="fn">mentions</span></a>(out.stdout, <span class="str">&quot;PhaseDone cannot be combined with ∧&quot;</span>), <span class="str">&quot;the diagnostic names the rule&quot;</span>)
+<a class="ln" id="L34" href="#L34">34</a>    <span class="fn">expect</span>(<a href="#L23"><span class="fn">mentions</span></a>(out.stdout, <span class="str">&quot;query_in_world&quot;</span>), <span class="str">&quot;the diagnostic names the replacement&quot;</span>)
+<a class="ln" id="L35" href="#L35">35</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, message) }
+<a class="ln" id="L36" href="#L36">36</a>})
+<a class="ln" id="L37" href="#L37">37</a>}
+<a class="ln" id="L38" href="#L38">38</a>
+<a class="ln" id="L39" href="#L39">39</a>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">fn</span> <span class="fn">macros_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {proc_run})} {
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;macros.taut::@trigger! rejects commit and wait in an inherit trigger and names independent start&quot;</span>, () =&gt; {
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">handle</span> {
+<a class="ln" id="L43" href="#L43">43</a>    <span class="kw">let</span> commits := <a href="../src/io.taut.html#L32"><span class="fn">run_program</span></a>(<span class="str">&quot;tauto&quot;</span>, [<span class="str">&quot;check&quot;</span>, <span class="str">&quot;totes/macros/rejects/inherit_commit.taut&quot;</span>])
+<a class="ln" id="L44" href="#L44">44</a>    <span class="fn">expect</span>(<span class="kw">match</span> commits.status { <span class="ty">Some</span>(<span class="num">0</span>) =&gt; <span class="kw">false</span>, _ =&gt; <span class="kw">true</span> }, <span class="str">&quot;the commit fixture does not check&quot;</span>)
+<a class="ln" id="L45" href="#L45">45</a>    <span class="fn">expect</span>(<a href="#L23"><span class="fn">mentions</span></a>(commits.stdout, <span class="str">&quot;an inherit trigger runs inside the transaction&quot;</span>), <span class="str">&quot;the diagnostic names the rule&quot;</span>)
+<a class="ln" id="L46" href="#L46">46</a>    <span class="fn">expect</span>(<a href="#L23"><span class="fn">mentions</span></a>(commits.stdout, <span class="str">&quot;name, after_commit&quot;</span>), <span class="str">&quot;the diagnostic names independent start&quot;</span>)
+<a class="ln" id="L47" href="#L47">47</a>    <span class="kw">let</span> waits := <a href="../src/io.taut.html#L32"><span class="fn">run_program</span></a>(<span class="str">&quot;tauto&quot;</span>, [<span class="str">&quot;check&quot;</span>, <span class="str">&quot;totes/macros/rejects/inherit_wait.taut&quot;</span>])
+<a class="ln" id="L48" href="#L48">48</a>    <span class="fn">expect</span>(<span class="kw">match</span> waits.status { <span class="ty">Some</span>(<span class="num">0</span>) =&gt; <span class="kw">false</span>, _ =&gt; <span class="kw">true</span> }, <span class="str">&quot;the wait fixture does not check&quot;</span>)
+<a class="ln" id="L49" href="#L49">49</a>    <span class="fn">expect</span>(<a href="#L23"><span class="fn">mentions</span></a>(waits.stdout, <span class="str">&quot;cannot perform commit or wait&quot;</span>), <span class="str">&quot;the diagnostic names wait&quot;</span>)
+<a class="ln" id="L50" href="#L50">50</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, message) }
+<a class="ln" id="L51" href="#L51">51</a>})
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">fn</span> <span class="fn">byte_list</span>(<span class="var">b</span>: <span class="ty">Bytes</span>): <span class="ty">List</span>(u64) ! {div} { <span class="fn">List::map</span>((<span class="var">x</span>: u8) =&gt; <span class="fn">U64::of_u8</span>(x), <span class="fn">Bytes::to_list</span>(b)) }
+<a class="ln" id="L54" href="#L54">54</a>
+<a class="ln" id="L55" href="#L55">55</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L56" href="#L56">56</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">macros_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {proc_run})} {
+<a class="ln" id="L57" href="#L57">57</a>  <a href="#L27"><span class="fn">macros_test_1</span></a>()
+<a class="ln" id="L58" href="#L58">58</a>  <a href="#L40"><span class="fn">macros_test_2</span></a>()
+<a class="ln" id="L59" href="#L59">59</a>}
+</code></pre>
+</html>

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/scheduler/src/declaration.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/scheduler/src/declaration.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::list
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;schedule.taut&quot;</span> { <span class="ty">Kind</span>, <span class="ty">Mode</span>, <span class="ty">Node</span>, <span class="ty">Phase</span>, <span class="ty">PlanInput</span>, <span class="ty">Tree</span> }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">PhaseRef</span> { name: <span class="ty">Text</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">SystemRef</span> { name: <span class="ty">Text</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Period</span> { every: <span class="ty">Option</span>(i64), offset: <span class="ty">Option</span>(i64) }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">SystemTree</span> {
+<a class="ln" id="L11" href="#L11">11</a>  <span class="ty">SystemSequence</span>(<span class="ty">List</span>(<a href="#L10"><span class="ty">SystemTree</span></a>), <a href="#L8"><span class="ty">Period</span></a>),
+<a class="ln" id="L12" href="#L12">12</a>  <span class="ty">SystemParallel</span>(<span class="ty">List</span>(<a href="#L10"><span class="ty">SystemTree</span></a>), <a href="#L8"><span class="ty">Period</span></a>),
+<a class="ln" id="L13" href="#L13">13</a>  <span class="ty">SystemTarget</span>(<a href="#L7"><span class="ty">SystemRef</span></a>, <a href="#L8"><span class="ty">Period</span></a>)
+<a class="ln" id="L14" href="#L14">14</a>}
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">SystemPlacement</span> { phase: <a href="#L6"><span class="ty">PhaseRef</span></a>, body: <a href="#L10"><span class="ty">SystemTree</span></a> }
+<a class="ln" id="L17" href="#L17">17</a>
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ScheduleDeclaration</span> {
+<a class="ln" id="L19" href="#L19">19</a>  phases: <span class="ty">List</span>(<a href="#L6"><span class="ty">PhaseRef</span></a>),
+<a class="ln" id="L20" href="#L20">20</a>  systems: <span class="ty">List</span>(<a href="#L16"><span class="ty">SystemPlacement</span></a>)
+<a class="ln" id="L21" href="#L21">21</a>}
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">phase</span>(<span class="var">name</span>: <span class="ty">Text</span>): <a href="#L6"><span class="ty">PhaseRef</span></a> ! {} { <span class="ty">PhaseRef</span> { name: name } }
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">default_period</span>(): <a href="#L8"><span class="ty">Period</span></a> ! {} { <span class="ty">Period</span> { every: <span class="ty">None</span>, offset: <span class="ty">None</span> } }
+<a class="ln" id="L26" href="#L26">26</a>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">system</span>(<span class="var">name</span>: <span class="ty">Text</span>): <a href="#L10"><span class="ty">SystemTree</span></a> ! {} {
+<a class="ln" id="L28" href="#L28">28</a>  <a href="#L13"><span class="ty">SystemTree::SystemTarget</span></a>(<span class="ty">SystemRef</span> { name: name }, <a href="#L25"><span class="fn">default_period</span></a>())
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// Bind author-facing names to this generation's scheduler IDs. Namespace</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// eligibility is supplied when planning so cross-namespace edges stay intact</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// during cycle checks and transitive closure.</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">struct</span> <span class="ty">BoundPlacement</span> { phase: <span class="ty">Text</span>, body: <a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a> }
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">struct</span> <span class="ty">Assignment</span> { id: i64, phase: <span class="ty">Text</span> }
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">struct</span> <span class="ty">BoundTree</span> { body: <a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>, assignments: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>) }
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">struct</span> <span class="ty">BoundGroup</span> { bodies: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>), assignments: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>) }
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">struct</span> <span class="ty">BoundPlacements</span> { placements: <span class="ty">List</span>(<a href="#L34"><span class="ty">BoundPlacement</span></a>), assignments: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>) }
+<a class="ln" id="L39" href="#L39">39</a>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">fn</span> <span class="fn">declared_phases</span>(<span class="var">declarations</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">ScheduleDeclaration</span></a>)): <span class="ty">List</span>(<a href="#L6"><span class="ty">PhaseRef</span></a>) {
+<a class="ln" id="L41" href="#L41">41</a>  <span class="kw">match</span> declarations {
+<a class="ln" id="L42" href="#L42">42</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L43" href="#L43">43</a>    <span class="ty">Cons</span>(d, rest) =&gt; <span class="fn">List::append</span>(d.phases, <a href="#L40"><span class="fn">declared_phases</span></a>(rest))
+<a class="ln" id="L44" href="#L44">44</a>  }
+<a class="ln" id="L45" href="#L45">45</a>}
+<a class="ln" id="L46" href="#L46">46</a>
+<a class="ln" id="L47" href="#L47">47</a><span class="kw">fn</span> <span class="fn">declared_placements</span>(<span class="var">declarations</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">ScheduleDeclaration</span></a>)): <span class="ty">List</span>(<a href="#L16"><span class="ty">SystemPlacement</span></a>) {
+<a class="ln" id="L48" href="#L48">48</a>  <span class="kw">match</span> declarations {
+<a class="ln" id="L49" href="#L49">49</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L50" href="#L50">50</a>    <span class="ty">Cons</span>(d, rest) =&gt; <span class="fn">List::append</span>(d.systems, <a href="#L47"><span class="fn">declared_placements</span></a>(rest))
+<a class="ln" id="L51" href="#L51">51</a>  }
+<a class="ln" id="L52" href="#L52">52</a>}
+<a class="ln" id="L53" href="#L53">53</a>
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">has_phase</span>(<span class="var">phases</span>: <span class="ty">List</span>(<a href="#L6"><span class="ty">PhaseRef</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">match</span> phases {
+<a class="ln" id="L56" href="#L56">56</a>    <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L57" href="#L57">57</a>    <span class="ty">Cons</span>(p, rest) =&gt; <span class="fn">Text::eq</span>(p.name, name) || <a href="#L54"><span class="fn">has_phase</span></a>(rest, name)
+<a class="ln" id="L58" href="#L58">58</a>  }
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">fn</span> <span class="fn">phase_error</span>(<span class="var">phases</span>: <span class="ty">List</span>(<a href="#L6"><span class="ty">PhaseRef</span></a>)): <span class="ty">Option</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L62" href="#L62">62</a>  <span class="kw">match</span> phases {
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">if</span> <span class="fn">Text::eq</span>(p.name, <span class="str">&quot;&quot;</span>) {
+<a class="ln" id="L65" href="#L65">65</a>      <span class="ty">Some</span>(<span class="str">&quot;empty schedule phase&quot;</span>)
+<a class="ln" id="L66" href="#L66">66</a>    } <span class="kw">else</span> <span class="kw">if</span> <a href="#L54"><span class="fn">has_phase</span></a>(rest, p.name) {
+<a class="ln" id="L67" href="#L67">67</a>      <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;duplicate schedule phase: &quot;</span>, p.name))
+<a class="ln" id="L68" href="#L68">68</a>    } <span class="kw">else</span> {
+<a class="ln" id="L69" href="#L69">69</a>      <a href="#L61"><span class="fn">phase_error</span></a>(rest)
+<a class="ln" id="L70" href="#L70">70</a>    }
+<a class="ln" id="L71" href="#L71">71</a>  }
+<a class="ln" id="L72" href="#L72">72</a>}
+<a class="ln" id="L73" href="#L73">73</a>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">fn</span> <span class="fn">node_named</span>(<span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>) {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">match</span> nodes {
+<a class="ln" id="L76" href="#L76">76</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L77" href="#L77">77</a>    <span class="ty">Cons</span>(n, rest) =&gt; <span class="kw">if</span> <span class="fn">Text::eq</span>(n.label, name) { <span class="ty">Some</span>(n) } <span class="kw">else</span> { <a href="#L74"><span class="fn">node_named</span></a>(rest, name) }
+<a class="ln" id="L78" href="#L78">78</a>  }
+<a class="ln" id="L79" href="#L79">79</a>}
+<a class="ln" id="L80" href="#L80">80</a>
+<a class="ln" id="L81" href="#L81">81</a><span class="kw">fn</span> <span class="fn">assigned_phase</span>(<span class="var">assignments</span>: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>), <span class="var">id</span>: i64): <span class="ty">Option</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">match</span> assignments {
+<a class="ln" id="L83" href="#L83">83</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L84" href="#L84">84</a>    <span class="ty">Cons</span>(a, rest) =&gt; <span class="kw">if</span> a.id == id { <span class="ty">Some</span>(a.phase) } <span class="kw">else</span> { <a href="#L81"><span class="fn">assigned_phase</span></a>(rest, id) }
+<a class="ln" id="L85" href="#L85">85</a>  }
+<a class="ln" id="L86" href="#L86">86</a>}
+<a class="ln" id="L87" href="#L87">87</a>
+<a class="ln" id="L88" href="#L88">88</a><span class="kw">fn</span> <span class="fn">bind_target</span>(
+<a class="ln" id="L89" href="#L89">89</a>  <span class="var">name</span>: <span class="ty">Text</span>,
+<a class="ln" id="L90" href="#L90">90</a>  <span class="var">period</span>: <a href="#L8"><span class="ty">Period</span></a>,
+<a class="ln" id="L91" href="#L91">91</a>  <span class="var">phase_name</span>: <span class="ty">Text</span>,
+<a class="ln" id="L92" href="#L92">92</a>  <span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>),
+<a class="ln" id="L93" href="#L93">93</a>  <span class="var">assignments</span>: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>)
+<a class="ln" id="L94" href="#L94">94</a>): <span class="ty">Result</span>(<a href="#L36"><span class="ty">BoundTree</span></a>, <span class="ty">Text</span>) ! {} {
+<a class="ln" id="L95" href="#L95">95</a>  <span class="kw">match</span> <a href="#L74"><span class="fn">node_named</span></a>(nodes, name) {
+<a class="ln" id="L96" href="#L96">96</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown schedule target: &quot;</span>, name))
+<a class="ln" id="L97" href="#L97">97</a>    <span class="ty">Some</span>(n) =&gt; <span class="kw">match</span> n.kind {
+<a class="ln" id="L98" href="#L98">98</a>      <span class="ty">Kind::System</span> =&gt; {
+<a class="ln" id="L99" href="#L99">99</a>        <span class="kw">let</span> target := <a href="../../../totes/scheduler/src/schedule.taut.html#L46"><span class="ty">Tree::Target</span></a>(n.id, period.every, period.offset)
+<a class="ln" id="L100" href="#L100">100</a>        <span class="kw">match</span> <a href="#L81"><span class="fn">assigned_phase</span></a>(assignments, n.id) {
+<a class="ln" id="L101" href="#L101">101</a>          <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">BoundTree</span> {
+<a class="ln" id="L102" href="#L102">102</a>            body: target,
+<a class="ln" id="L103" href="#L103">103</a>            assignments: <span class="ty">Cons</span>(<span class="ty">Assignment</span> { id: n.id, phase: phase_name }, assignments)
+<a class="ln" id="L104" href="#L104">104</a>          })
+<a class="ln" id="L105" href="#L105">105</a>          <span class="ty">Some</span>(previous) =&gt; <span class="kw">if</span> <span class="fn">Text::eq</span>(previous, phase_name) {
+<a class="ln" id="L106" href="#L106">106</a>            <span class="ty">Ok</span>(<span class="ty">BoundTree</span> { body: target, assignments: assignments })
+<a class="ln" id="L107" href="#L107">107</a>          } <span class="kw">else</span> {
+<a class="ln" id="L108" href="#L108">108</a>            <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;system placed in multiple phases: &quot;</span>, name))
+<a class="ln" id="L109" href="#L109">109</a>          }
+<a class="ln" id="L110" href="#L110">110</a>        }
+<a class="ln" id="L111" href="#L111">111</a>      }
+<a class="ln" id="L112" href="#L112">112</a>      _ =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;schedule target is not a standing system: &quot;</span>, name))
+<a class="ln" id="L113" href="#L113">113</a>    }
+<a class="ln" id="L114" href="#L114">114</a>  }
+<a class="ln" id="L115" href="#L115">115</a>}
+<a class="ln" id="L116" href="#L116">116</a>
+<a class="ln" id="L117" href="#L117">117</a><span class="kw">fn</span> <span class="fn">bind_tree</span>(
+<a class="ln" id="L118" href="#L118">118</a>  <span class="var">tree</span>: <a href="#L10"><span class="ty">SystemTree</span></a>,
+<a class="ln" id="L119" href="#L119">119</a>  <span class="var">phase_name</span>: <span class="ty">Text</span>,
+<a class="ln" id="L120" href="#L120">120</a>  <span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>),
+<a class="ln" id="L121" href="#L121">121</a>  <span class="var">assignments</span>: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>)
+<a class="ln" id="L122" href="#L122">122</a>): <span class="ty">Result</span>(<a href="#L36"><span class="ty">BoundTree</span></a>, <span class="ty">Text</span>) ! {} {
+<a class="ln" id="L123" href="#L123">123</a>  <span class="kw">match</span> tree {
+<a class="ln" id="L124" href="#L124">124</a>    <span class="ty">SystemTarget</span>(target, period) =&gt; <a href="#L88"><span class="fn">bind_target</span></a>(target.name, period, phase_name, nodes, assignments)
+<a class="ln" id="L125" href="#L125">125</a>    <span class="ty">SystemSequence</span>(trees, period) =&gt; <span class="kw">match</span> <a href="#L142"><span class="fn">bind_group</span></a>(trees, phase_name, nodes, assignments, <span class="ty">Nil</span>) {
+<a class="ln" id="L126" href="#L126">126</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L127" href="#L127">127</a>      <span class="ty">Ok</span>(group) =&gt; <span class="ty">Ok</span>(<span class="ty">BoundTree</span> {
+<a class="ln" id="L128" href="#L128">128</a>        body: <a href="../../../totes/scheduler/src/schedule.taut.html#L44"><span class="ty">Tree::Sequence</span></a>(group.bodies, period.every, period.offset),
+<a class="ln" id="L129" href="#L129">129</a>        assignments: group.assignments
+<a class="ln" id="L130" href="#L130">130</a>      })
+<a class="ln" id="L131" href="#L131">131</a>    }
+<a class="ln" id="L132" href="#L132">132</a>    <span class="ty">SystemParallel</span>(trees, period) =&gt; <span class="kw">match</span> <a href="#L142"><span class="fn">bind_group</span></a>(trees, phase_name, nodes, assignments, <span class="ty">Nil</span>) {
+<a class="ln" id="L133" href="#L133">133</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L134" href="#L134">134</a>      <span class="ty">Ok</span>(group) =&gt; <span class="ty">Ok</span>(<span class="ty">BoundTree</span> {
+<a class="ln" id="L135" href="#L135">135</a>        body: <a href="../../../totes/scheduler/src/schedule.taut.html#L45"><span class="ty">Tree::Parallel</span></a>(group.bodies, period.every, period.offset),
+<a class="ln" id="L136" href="#L136">136</a>        assignments: group.assignments
+<a class="ln" id="L137" href="#L137">137</a>      })
+<a class="ln" id="L138" href="#L138">138</a>    }
+<a class="ln" id="L139" href="#L139">139</a>  }
+<a class="ln" id="L140" href="#L140">140</a>}
+<a class="ln" id="L141" href="#L141">141</a>
+<a class="ln" id="L142" href="#L142">142</a><span class="kw">fn</span> <span class="fn">bind_group</span>(
+<a class="ln" id="L143" href="#L143">143</a>  <span class="var">trees</span>: <span class="ty">List</span>(<a href="#L10"><span class="ty">SystemTree</span></a>),
+<a class="ln" id="L144" href="#L144">144</a>  <span class="var">phase_name</span>: <span class="ty">Text</span>,
+<a class="ln" id="L145" href="#L145">145</a>  <span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>),
+<a class="ln" id="L146" href="#L146">146</a>  <span class="var">assignments</span>: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>),
+<a class="ln" id="L147" href="#L147">147</a>  <span class="var">reversed</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>)
+<a class="ln" id="L148" href="#L148">148</a>): <span class="ty">Result</span>(<a href="#L37"><span class="ty">BoundGroup</span></a>, <span class="ty">Text</span>) ! {} {
+<a class="ln" id="L149" href="#L149">149</a>  <span class="kw">match</span> trees {
+<a class="ln" id="L150" href="#L150">150</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">BoundGroup</span> { bodies: <span class="fn">List::reverse</span>(reversed), assignments: assignments })
+<a class="ln" id="L151" href="#L151">151</a>    <span class="ty">Cons</span>(tree, rest) =&gt; <span class="kw">match</span> <a href="#L117"><span class="fn">bind_tree</span></a>(tree, phase_name, nodes, assignments) {
+<a class="ln" id="L152" href="#L152">152</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L153" href="#L153">153</a>      <span class="ty">Ok</span>(bound) =&gt; <a href="#L142"><span class="fn">bind_group</span></a>(rest, phase_name, nodes, bound.assignments, <span class="ty">Cons</span>(bound.body, reversed))
+<a class="ln" id="L154" href="#L154">154</a>    }
+<a class="ln" id="L155" href="#L155">155</a>  }
+<a class="ln" id="L156" href="#L156">156</a>}
+<a class="ln" id="L157" href="#L157">157</a>
+<a class="ln" id="L158" href="#L158">158</a><span class="kw">fn</span> <span class="fn">bind_placements</span>(
+<a class="ln" id="L159" href="#L159">159</a>  <span class="var">placements</span>: <span class="ty">List</span>(<a href="#L16"><span class="ty">SystemPlacement</span></a>),
+<a class="ln" id="L160" href="#L160">160</a>  <span class="var">phases</span>: <span class="ty">List</span>(<a href="#L6"><span class="ty">PhaseRef</span></a>),
+<a class="ln" id="L161" href="#L161">161</a>  <span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>),
+<a class="ln" id="L162" href="#L162">162</a>  <span class="var">assignments</span>: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>),
+<a class="ln" id="L163" href="#L163">163</a>  <span class="var">reversed</span>: <span class="ty">List</span>(<a href="#L34"><span class="ty">BoundPlacement</span></a>)
+<a class="ln" id="L164" href="#L164">164</a>): <span class="ty">Result</span>(<a href="#L38"><span class="ty">BoundPlacements</span></a>, <span class="ty">Text</span>) ! {} {
+<a class="ln" id="L165" href="#L165">165</a>  <span class="kw">match</span> placements {
+<a class="ln" id="L166" href="#L166">166</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">BoundPlacements</span> { placements: <span class="fn">List::reverse</span>(reversed), assignments: assignments })
+<a class="ln" id="L167" href="#L167">167</a>    <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">if</span> <a href="#L54"><span class="fn">has_phase</span></a>(phases, p.phase.name) {
+<a class="ln" id="L168" href="#L168">168</a>      <span class="kw">match</span> <a href="#L117"><span class="fn">bind_tree</span></a>(p.body, p.phase.name, nodes, assignments) {
+<a class="ln" id="L169" href="#L169">169</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L170" href="#L170">170</a>        <span class="ty">Ok</span>(bound) =&gt; <a href="#L158"><span class="fn">bind_placements</span></a>(rest, phases, nodes, bound.assignments,
+<a class="ln" id="L171" href="#L171">171</a>          <span class="ty">Cons</span>(<span class="ty">BoundPlacement</span> { phase: p.phase.name, body: bound.body }, reversed))
+<a class="ln" id="L172" href="#L172">172</a>      }
+<a class="ln" id="L173" href="#L173">173</a>    } <span class="kw">else</span> {
+<a class="ln" id="L174" href="#L174">174</a>      <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown schedule phase: &quot;</span>, p.phase.name))
+<a class="ln" id="L175" href="#L175">175</a>    }
+<a class="ln" id="L176" href="#L176">176</a>  }
+<a class="ln" id="L177" href="#L177">177</a>}
+<a class="ln" id="L178" href="#L178">178</a>
+<a class="ln" id="L179" href="#L179">179</a><span class="kw">fn</span> <span class="fn">unplaced_systems</span>(<span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>), <span class="var">assignments</span>: <span class="ty">List</span>(<a href="#L35"><span class="ty">Assignment</span></a>)): <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>) {
+<a class="ln" id="L180" href="#L180">180</a>  <span class="kw">match</span> nodes {
+<a class="ln" id="L181" href="#L181">181</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L182" href="#L182">182</a>    <span class="ty">Cons</span>(n, rest) =&gt; {
+<a class="ln" id="L183" href="#L183">183</a>      <span class="kw">let</span> tail := <a href="#L179"><span class="fn">unplaced_systems</span></a>(rest, assignments)
+<a class="ln" id="L184" href="#L184">184</a>      <span class="kw">match</span> n.kind {
+<a class="ln" id="L185" href="#L185">185</a>        <span class="ty">Kind::System</span> =&gt; <span class="kw">match</span> <a href="#L81"><span class="fn">assigned_phase</span></a>(assignments, n.id) {
+<a class="ln" id="L186" href="#L186">186</a>          <span class="ty">None</span> =&gt; <span class="ty">Cons</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L46"><span class="ty">Tree::Target</span></a>(n.id, <span class="ty">None</span>, <span class="ty">None</span>), tail)
+<a class="ln" id="L187" href="#L187">187</a>          <span class="ty">Some</span>(_) =&gt; tail
+<a class="ln" id="L188" href="#L188">188</a>        }
+<a class="ln" id="L189" href="#L189">189</a>        _ =&gt; tail
+<a class="ln" id="L190" href="#L190">190</a>      }
+<a class="ln" id="L191" href="#L191">191</a>    }
+<a class="ln" id="L192" href="#L192">192</a>  }
+<a class="ln" id="L193" href="#L193">193</a>}
+<a class="ln" id="L194" href="#L194">194</a>
+<a class="ln" id="L195" href="#L195">195</a><span class="kw">fn</span> <span class="fn">phase_trees</span>(<span class="var">placements</span>: <span class="ty">List</span>(<a href="#L34"><span class="ty">BoundPlacement</span></a>), <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">tail</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>)): <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>) {
+<a class="ln" id="L196" href="#L196">196</a>  <span class="kw">match</span> placements {
+<a class="ln" id="L197" href="#L197">197</a>    <span class="ty">Nil</span> =&gt; tail
+<a class="ln" id="L198" href="#L198">198</a>    <span class="ty">Cons</span>(p, rest) =&gt; {
+<a class="ln" id="L199" href="#L199">199</a>      <span class="kw">let</span> later := <a href="#L195"><span class="fn">phase_trees</span></a>(rest, name, tail)
+<a class="ln" id="L200" href="#L200">200</a>      <span class="kw">if</span> <span class="fn">Text::eq</span>(p.phase, name) { <span class="ty">Cons</span>(p.body, later) } <span class="kw">else</span> { later }
+<a class="ln" id="L201" href="#L201">201</a>    }
+<a class="ln" id="L202" href="#L202">202</a>  }
+<a class="ln" id="L203" href="#L203">203</a>}
+<a class="ln" id="L204" href="#L204">204</a>
+<a class="ln" id="L205" href="#L205">205</a><span class="kw">fn</span> <span class="fn">bind_phases</span>(
+<a class="ln" id="L206" href="#L206">206</a>  <span class="var">phases</span>: <span class="ty">List</span>(<a href="#L6"><span class="ty">PhaseRef</span></a>),
+<a class="ln" id="L207" href="#L207">207</a>  <span class="var">placements</span>: <span class="ty">List</span>(<a href="#L34"><span class="ty">BoundPlacement</span></a>),
+<a class="ln" id="L208" href="#L208">208</a>  <span class="var">default_phase</span>: <span class="ty">Text</span>,
+<a class="ln" id="L209" href="#L209">209</a>  <span class="var">defaults</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L43"><span class="ty">Tree</span></a>),
+<a class="ln" id="L210" href="#L210">210</a>  <span class="var">id</span>: i64
+<a class="ln" id="L211" href="#L211">211</a>): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L49"><span class="ty">Phase</span></a>), <span class="ty">Text</span>) ! {} {
+<a class="ln" id="L212" href="#L212">212</a>  <span class="kw">match</span> phases {
+<a class="ln" id="L213" href="#L213">213</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L214" href="#L214">214</a>    <span class="ty">Cons</span>(p, rest) =&gt; {
+<a class="ln" id="L215" href="#L215">215</a>      <span class="kw">let</span> tail := <span class="kw">if</span> <span class="fn">Text::eq</span>(p.name, default_phase) { defaults } <span class="kw">else</span> { <span class="ty">Nil</span> }
+<a class="ln" id="L216" href="#L216">216</a>      <span class="kw">let</span> body := <a href="../../../totes/scheduler/src/schedule.taut.html#L45"><span class="ty">Tree::Parallel</span></a>(<a href="#L195"><span class="fn">phase_trees</span></a>(placements, p.name, tail), <span class="ty">None</span>, <span class="ty">None</span>)
+<a class="ln" id="L217" href="#L217">217</a>      <span class="kw">let</span> current := <span class="ty">Phase</span> { id: id, label: p.name, body: body }
+<a class="ln" id="L218" href="#L218">218</a>      <span class="kw">match</span> rest {
+<a class="ln" id="L219" href="#L219">219</a>        <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(current, <span class="ty">Nil</span>))
+<a class="ln" id="L220" href="#L220">220</a>        <span class="ty">Cons</span>(_, _) =&gt; {
+<a class="ln" id="L221" href="#L221">221</a>          <span class="kw">let</span> next := <span class="kw">handle</span> { <span class="ty">Some</span>(id + <span class="num">1</span>) } <span class="kw">with</span> {
+<a class="ln" id="L222" href="#L222">222</a>            <span class="fn">overflow</span>() =&gt; <span class="ty">None</span>
+<a class="ln" id="L223" href="#L223">223</a>            <span class="kw">return</span> result =&gt; result
+<a class="ln" id="L224" href="#L224">224</a>          }
+<a class="ln" id="L225" href="#L225">225</a>          <span class="kw">match</span> next {
+<a class="ln" id="L226" href="#L226">226</a>            <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;too many schedule phases&quot;</span>)
+<a class="ln" id="L227" href="#L227">227</a>            <span class="ty">Some</span>(index) =&gt; <span class="kw">match</span> <a href="#L205"><span class="fn">bind_phases</span></a>(rest, placements, default_phase, defaults, index) {
+<a class="ln" id="L228" href="#L228">228</a>              <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L229" href="#L229">229</a>              <span class="ty">Ok</span>(later) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(current, later))
+<a class="ln" id="L230" href="#L230">230</a>            }
+<a class="ln" id="L231" href="#L231">231</a>          }
+<a class="ln" id="L232" href="#L232">232</a>        }
+<a class="ln" id="L233" href="#L233">233</a>      }
+<a class="ln" id="L234" href="#L234">234</a>    }
+<a class="ln" id="L235" href="#L235">235</a>  }
+<a class="ln" id="L236" href="#L236">236</a>}
+<a class="ln" id="L237" href="#L237">237</a>
+<a class="ln" id="L238" href="#L238">238</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">bind_schedule</span>(
+<a class="ln" id="L239" href="#L239">239</a>  <span class="var">declarations</span>: <span class="ty">List</span>(<a href="#L18"><span class="ty">ScheduleDeclaration</span></a>),
+<a class="ln" id="L240" href="#L240">240</a>  <span class="var">nodes</span>: <span class="ty">List</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L30"><span class="ty">Node</span></a>),
+<a class="ln" id="L241" href="#L241">241</a>  <span class="var">default_phase</span>: <span class="ty">Text</span>,
+<a class="ln" id="L242" href="#L242">242</a>  <span class="var">mode</span>: <a href="../../../totes/scheduler/src/schedule.taut.html#L53"><span class="ty">Mode</span></a>
+<a class="ln" id="L243" href="#L243">243</a>): <span class="ty">Result</span>(<a href="../../../totes/scheduler/src/schedule.taut.html#L54"><span class="ty">PlanInput</span></a>, <span class="ty">Text</span>) ! {} {
+<a class="ln" id="L244" href="#L244">244</a>  <span class="kw">let</span> phases := <a href="#L40"><span class="fn">declared_phases</span></a>(declarations)
+<a class="ln" id="L245" href="#L245">245</a>  <span class="kw">match</span> <a href="#L61"><span class="fn">phase_error</span></a>(phases) {
+<a class="ln" id="L246" href="#L246">246</a>    <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L247" href="#L247">247</a>    <span class="ty">None</span> =&gt; <span class="kw">if</span> <a href="#L54"><span class="fn">has_phase</span></a>(phases, default_phase) {
+<a class="ln" id="L248" href="#L248">248</a>      <span class="kw">match</span> <a href="#L158"><span class="fn">bind_placements</span></a>(<a href="#L47"><span class="fn">declared_placements</span></a>(declarations), phases, nodes, <span class="ty">Nil</span>, <span class="ty">Nil</span>) {
+<a class="ln" id="L249" href="#L249">249</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L250" href="#L250">250</a>        <span class="ty">Ok</span>(bound) =&gt; {
+<a class="ln" id="L251" href="#L251">251</a>          <span class="kw">let</span> defaults := <a href="#L179"><span class="fn">unplaced_systems</span></a>(nodes, bound.assignments)
+<a class="ln" id="L252" href="#L252">252</a>          <span class="kw">match</span> <a href="#L205"><span class="fn">bind_phases</span></a>(phases, bound.placements, default_phase, defaults, <span class="num">0</span>) {
+<a class="ln" id="L253" href="#L253">253</a>            <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L254" href="#L254">254</a>            <span class="ty">Ok</span>(ordered) =&gt; <span class="ty">Ok</span>(<span class="ty">PlanInput</span> { nodes: nodes, phases: ordered, children: <span class="ty">Nil</span>, mode: mode })
+<a class="ln" id="L255" href="#L255">255</a>          }
+<a class="ln" id="L256" href="#L256">256</a>        }
+<a class="ln" id="L257" href="#L257">257</a>      }
+<a class="ln" id="L258" href="#L258">258</a>    } <span class="kw">else</span> {
+<a class="ln" id="L259" href="#L259">259</a>      <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown default schedule phase: &quot;</span>, default_phase))
+<a class="ln" id="L260" href="#L260">260</a>    }
+<a class="ln" id="L261" href="#L261">261</a>  }
+<a class="ln" id="L262" href="#L262">262</a>}
+</code></pre>
+</html>

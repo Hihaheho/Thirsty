@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/dice.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/dice.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Run from thirsty/ with read access to fixtures/ and permission to invoke</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// the compiler. fixtures/dice is one MOD whose member depends on the library</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// tote totes/random: `roll` draws twice with random() (State) and once with</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// random_in_world() (WorldState); `tick` moves RandomTick.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;../src/observe.taut&quot;</span> { <span class="ty">ObservedNamespace</span>, <span class="ty">ObservedState</span>, observe_world_of }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { started, stepped }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { parse_project }
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L17" href="#L17">17</a>
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L19" href="#L19">19</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L20" href="#L20">20</a>}
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
+<a class="ln" id="L23" href="#L23">23</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L24" href="#L24">24</a>} {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">handle</span> {
+<a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> project := <a href="#L18"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/dice/Thirsty.eure&quot;</span>)))
+<a class="ln" id="L27" href="#L27">27</a>    <a href="#L18"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L18"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/dice&quot;</span>, project.packages))))
+<a class="ln" id="L28" href="#L28">28</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">fn</span> <span class="fn">find</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/observe.taut.html#L26"><span class="ty">ObservedNamespace</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <a href="../src/observe.taut.html#L26"><span class="ty">ObservedNamespace</span></a> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L32" href="#L32">32</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L33" href="#L33">33</a>    <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;missing namespace: &quot;</span>, name))
+<a class="ln" id="L34" href="#L34">34</a>    <span class="ty">Cons</span>(ns, rest) =&gt; <span class="kw">if</span> ns.name == name { ns } <span class="kw">else</span> { <a href="#L31"><span class="fn">find</span></a>(rest, name) }
+<a class="ln" id="L35" href="#L35">35</a>  }
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">int_field</span>(<span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">name</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">match</span> fields {
+<a class="ln" id="L40" href="#L40">40</a>    <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;missing field: &quot;</span>, name))
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> f.name == name {
+<a class="ln" id="L42" href="#L42">42</a>      <span class="kw">match</span> f.value { <span class="ty">InitInt</span>(value) =&gt; value, _ =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;expected integer field: &quot;</span>, name)) }
+<a class="ln" id="L43" href="#L43">43</a>    } <span class="kw">else</span> { <a href="#L38"><span class="fn">int_field</span></a>(rest, name) }
+<a class="ln" id="L44" href="#L44">44</a>  }
+<a class="ln" id="L45" href="#L45">45</a>}
+<a class="ln" id="L46" href="#L46">46</a>
+<a class="ln" id="L47" href="#L47">47</a><span class="com">// Field `name` of main's WorldState Rolls; -9 if unset.</span>
+<a class="ln" id="L48" href="#L48">48</a><span class="kw">fn</span> <span class="fn">rolls</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">name</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L49" href="#L49">49</a>  <span class="kw">let</span> seen := <a href="#L31"><span class="fn">find</span></a>(<a href="../src/observe.taut.html#L74"><span class="fn">observe_world_of</span></a>(e, <span class="str">&quot;main&quot;</span>), <span class="str">&quot;main::main&quot;</span>)
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">p</span>: &amp;<span class="ty">ObservedState</span>) =&gt; p.owner == <span class="str">&quot;&quot;</span> &amp;&amp; p.ty == <span class="str">&quot;Rolls&quot;</span>, &amp;seen.states) {
+<a class="ln" id="L51" href="#L51">51</a>    <span class="ty">Cons</span>(p, _) =&gt; <a href="#L38"><span class="fn">int_field</span></a>(p.value.fields, name)
+<a class="ln" id="L52" href="#L52">52</a>    <span class="ty">Nil</span> =&gt; -<span class="num">9</span>
+<a class="ln" id="L53" href="#L53">53</a>  }
+<a class="ln" id="L54" href="#L54">54</a>}
+<a class="ln" id="L55" href="#L55">55</a>
+<a class="ln" id="L56" href="#L56">56</a><span class="kw">fn</span> <span class="fn">draws</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">List</span>(i64) ! {scenario_failed, div, overflow} { [<a href="#L48"><span class="fn">rolls</span></a>(e, <span class="str">&quot;first&quot;</span>), <a href="#L48"><span class="fn">rolls</span></a>(e, <span class="str">&quot;second&quot;</span>), <a href="#L48"><span class="fn">rolls</span></a>(e, <span class="str">&quot;stream&quot;</span>), <a href="#L48"><span class="fn">rolls</span></a>(e, <span class="str">&quot;n&quot;</span>)] }
+<a class="ln" id="L57" href="#L57">57</a>
+<a class="ln" id="L58" href="#L58">58</a><span class="kw">fn</span> <span class="fn">dice_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;dice.taut::a MOD member draws with the library tote random over state_get and world_state_get&quot;</span>, () =&gt; {
+<a class="ln" id="L60" href="#L60">60</a>  <span class="kw">handle</span> {
+<a class="ln" id="L61" href="#L61">61</a>    <span class="kw">let</span> one := <a href="#L18"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L22"><span class="fn">boot</span></a>()))
+<a class="ln" id="L62" href="#L62">62</a>    <span class="kw">let</span> first := <a href="#L56"><span class="fn">draws</span></a>(&amp;one)
+<a class="ln" id="L63" href="#L63">63</a>    <span class="fn">expect</span>(<a href="#L48"><span class="fn">rolls</span></a>(&amp;one, <span class="str">&quot;n&quot;</span>) == <span class="num">1</span>, <span class="str">&quot;roll ran once&quot;</span>)
+<a class="ln" id="L64" href="#L64">64</a>    <span class="fn">expect</span>(<a href="#L48"><span class="fn">rolls</span></a>(&amp;one, <span class="str">&quot;first&quot;</span>) != <a href="#L48"><span class="fn">rolls</span></a>(&amp;one, <span class="str">&quot;second&quot;</span>), <span class="str">&quot;the second random() of a tick draws another value&quot;</span>)
+<a class="ln" id="L65" href="#L65">65</a>    <span class="fn">expect</span>(<a href="#L48"><span class="fn">rolls</span></a>(&amp;one, <span class="str">&quot;first&quot;</span>) &gt; <span class="num">0</span> &amp;&amp; <a href="#L48"><span class="fn">rolls</span></a>(&amp;one, <span class="str">&quot;stream&quot;</span>) &gt; <span class="num">0</span>, <span class="str">&quot;the draws are set&quot;</span>)
+<a class="ln" id="L66" href="#L66">66</a>    <span class="kw">let</span> first_of_one := <a href="#L48"><span class="fn">rolls</span></a>(&amp;one, <span class="str">&quot;first&quot;</span>)
+<a class="ln" id="L67" href="#L67">67</a>    <span class="kw">let</span> two := <a href="#L18"><span class="fn">result</span></a>(<span class="fn">stepped</span>(one))
+<a class="ln" id="L68" href="#L68">68</a>    <span class="fn">expect</span>(<a href="#L48"><span class="fn">rolls</span></a>(&amp;two, <span class="str">&quot;n&quot;</span>) == <span class="num">2</span> &amp;&amp; <a href="#L48"><span class="fn">rolls</span></a>(&amp;two, <span class="str">&quot;first&quot;</span>) != first_of_one, <span class="str">&quot;the next tick draws again&quot;</span>)
+<a class="ln" id="L69" href="#L69">69</a>    <span class="com">// The same content from the start draws the same numbers.</span>
+<a class="ln" id="L70" href="#L70">70</a>    <span class="kw">let</span> again := <a href="#L18"><span class="fn">result</span></a>(<span class="fn">stepped</span>(<a href="#L22"><span class="fn">boot</span></a>()))
+<a class="ln" id="L71" href="#L71">71</a>    <span class="fn">expect</span>(<a href="#L56"><span class="fn">draws</span></a>(&amp;again) == first, <span class="str">&quot;the draws are deterministic&quot;</span>)
+<a class="ln" id="L72" href="#L72">72</a>    <span class="fn">expect</span>(two.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, two.diagnostics))
+<a class="ln" id="L73" href="#L73">73</a>  } <span class="kw">with</span> {
+<a class="ln" id="L74" href="#L74">74</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L75" href="#L75">75</a>  }
+<a class="ln" id="L76" href="#L76">76</a>})
+<a class="ln" id="L77" href="#L77">77</a>}
+<a class="ln" id="L78" href="#L78">78</a>
+<a class="ln" id="L79" href="#L79">79</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L80" href="#L80">80</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">dice_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L81" href="#L81">81</a>  <a href="#L58"><span class="fn">dice_test_1</span></a>()
+<a class="ln" id="L82" href="#L82">82</a>}
+</code></pre>
+</html>

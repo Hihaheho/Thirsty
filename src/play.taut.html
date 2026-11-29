@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/play.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/play.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::builtin::host { monotonic_clock }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> scheduler::schedule { <span class="ty">Mode</span>, <span class="ty">Node</span>, <span class="ty">Phase</span>, <span class="ty">PlanInput</span>, <span class="ty">PlanResult</span>, <span class="ty">SchedStep</span>, <span class="ty">ScheduleBody</span>, phase_members, plan_for_nodes }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::host { generation_image, ticket_mark }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::parked { <span class="ty">Parked</span>, is_waiting, parked_empty, take_due }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> {
+<a class="ln" id="L10" href="#L10">10</a>  <span class="ty">Pin</span>, <span class="ty">WorldStore</span>, <span class="ty">Watch</span>, any_live, any_live_active, filters_empty, forget_unread, last_change, namespace_active, namespace_tick_of, next_entity, pin_current,
+<a class="ln" id="L11" href="#L11">11</a>  reads_same_now, release_pin, store_pool_size, store_primary, take_execution, type_number, watch_of, world_state_ids,
+<a class="ln" id="L12" href="#L12">12</a>}
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;stores/write.taut&quot;</span> { advance_tick, drop_kept, take_declared }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;content.taut&quot;</span> { <span class="ty">Availability</span>, <span class="ty">TriggerDef</span>, namespace_in }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;registration.taut&quot;</span> { <span class="ty">WorldNamespace</span>, <span class="ty">WorldPool</span> }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;plans.taut&quot;</span> { keep_plan, kept_plan, plan_key_kept }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;profile.taut&quot;</span> { <span class="ty">Prof</span>, prof_cleared, prof_clock, prof_from, prof_new, prof_now, prof_span, prof_switch }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;engine.taut&quot;</span> { <span class="ty">Done</span>, <span class="ty">Engine</span>, <span class="ty">Realm</span>, here_id, here_primary, here_world, issued, retain_generations, world_index }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> <span class="str">&quot;sharing.taut&quot;</span> { <span class="ty">ShareRule</span>, share_rule }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> repr::types { lookup }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">import</span> <span class="str">&quot;program.taut&quot;</span> { <span class="ty">RunGate</span>, <span class="ty">RunRule</span> }
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">import</span> <span class="str">&quot;driver.taut&quot;</span> {
+<a class="ln" id="L23" href="#L23">23</a>  <span class="ty">Event</span>, <span class="ty">Guard</span>, drop_tx, guard_close, guard_open, open_tx, phase_label, phase_of, placed, publish, resume_parked, run_facts,
+<a class="ln" id="L24" href="#L24">24</a>  run_failed, run_phase_trigger, run_system, run_trigger, runs_paused, trigger_namespace, quiet_judgement, keep_material,
+<a class="ln" id="L25" href="#L25">25</a>}
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">import</span> <span class="str">&quot;across.taut&quot;</span> { apply_boundary, apply_step_end, arrive, current_versions, drop_material, has_requests, held_points, is_phase_trigger, release_aside }
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">import</span> <span class="str">&quot;render.taut&quot;</span> { latest_frames }
+<a class="ln" id="L28" href="#L28">28</a>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// One step of the engine: `main`, then each world that follows main's ticks, then the</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// free-running worlds; in each world every active namespace, the primary</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// first; a paused world takes a paused step. `PhaseDone` triggers run while</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// the world they watch is stepped, and what content requested (sync,</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// branch, active, primary, pause, inputs between worlds) is applied at the</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// boundaries of its world (src/across.taut). A save is made when main's</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// step ends; the engine process writes it and applies a load between two</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// steps (src/persist.taut `run_io`).</span>
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">at</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">bucket</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {prof_clock, div} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">if</span> e.prof.on { e.prof := <a href="../src/profile.taut.html#L68"><span class="fn">prof_switch</span></a>(e.prof, owner, bucket) }
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">fn</span> <span class="fn">ok</span>&lt;<span class="ty">A</span>&gt;(<span class="var">r</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {run_failed} {
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">match</span> r { <span class="ty">Ok</span>(x) =&gt; x, <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(m) }
+<a class="ln" id="L44" href="#L44">44</a>}
+<a class="ln" id="L45" href="#L45">45</a>
+<a class="ln" id="L46" href="#L46">46</a><span class="com">// ---- where a standing system starts (src/program.taut `RunRule`) ----------------</span>
+<a class="ln" id="L47" href="#L47">47</a>
+<a class="ln" id="L48" href="#L48">48</a><span class="kw">fn</span> <span class="fn">rule_named</span>(<span class="var">rules</span>: &amp;<span class="ty">List</span>(<a href="../src/program.taut.html#L46"><span class="ty">RunRule</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(&amp;<a href="../src/program.taut.html#L46"><span class="ty">RunRule</span></a>) {
+<a class="ln" id="L49" href="#L49">49</a>  <span class="kw">match</span> rules { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(r, rest) =&gt; <span class="kw">if</span> r.name == name { <span class="ty">Some</span>(r) } <span class="kw">else</span> { <a href="#L48"><span class="fn">rule_named</span></a>(rest, name) } }
+<a class="ln" id="L50" href="#L50">50</a>}
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// Whether `label` ends with `::` and `name`. Looked at in place:</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="com">// `Text::ends_with` turns both texts into lists of bytes, and this is asked</span>
+<a class="ln" id="L53" href="#L53">53</a><span class="com">// for every system that starts and for every trigger at every end of a phase.</span>
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">ends_with_name</span>(<span class="var">label</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {overflow} {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">let</span> n := <span class="fn">Text::len</span>(label)
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">let</span> m := <span class="fn">Text::len</span>(name)
+<a class="ln" id="L57" href="#L57">57</a>  n &gt;= m + <span class="num">2</span> &amp;&amp; <span class="fn">Text::occurs_at</span>(label, name, n - m) &amp;&amp; <span class="fn">Text::occurs_at</span>(label, <span class="str">&quot;::&quot;</span>, n - m - <span class="num">2</span>)
+<a class="ln" id="L58" href="#L58">58</a>}
+<a class="ln" id="L59" href="#L59">59</a><span class="kw">fn</span> <span class="fn">has_cell</span>(<span class="var">cells</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">ty</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L60" href="#L60">60</a>  <span class="kw">match</span> cells { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(c, rest) =&gt; c == ty || <a href="#L54"><span class="fn">ends_with_name</span></a>(c, ty) || <a href="#L59"><span class="fn">has_cell</span></a>(rest, ty) }
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a><span class="kw">fn</span> <span class="fn">any_cell</span>(<span class="var">cells</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">want</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L63" href="#L63">63</a>  <span class="kw">match</span> want { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(t, rest) =&gt; <a href="#L59"><span class="fn">has_cell</span></a>(cells, t) || <a href="#L62"><span class="fn">any_cell</span></a>(cells, rest) }
+<a class="ln" id="L64" href="#L64">64</a>}
+<a class="ln" id="L65" href="#L65">65</a>
+<a class="ln" id="L66" href="#L66">66</a><span class="com">// Whether system `name` starts in `ns` now, by its run rule on the committed</span>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// state: a query-bound system where one of its filters matches a non-empty</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="com">// archetype, a system bound by WorldState cells where one of them has a</span>
+<a class="ln" id="L69" href="#L69">69</a><span class="com">// value. Content with no rule is not decided here.</span>
+<a class="ln" id="L70" href="#L70">70</a><span class="kw">fn</span> <span class="fn">starts</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {run_failed, div, overflow} {
+<a class="ln" id="L71" href="#L71">71</a>  <span class="kw">match</span> <a href="#L48"><span class="fn">rule_named</span></a>(&amp;e.program.rules, name) {
+<a class="ln" id="L72" href="#L72">72</a>    <span class="ty">None</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L73" href="#L73">73</a>    <span class="ty">Some</span>(r) =&gt; <span class="kw">match</span> r.gate {
+<a class="ln" id="L74" href="#L74">74</a>      <span class="ty">Everywhere</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L75" href="#L75">75</a>      _ =&gt; <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) {
+<a class="ln" id="L76" href="#L76">76</a>        <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;the engine has no world in focus&quot;</span>)
+<a class="ln" id="L77" href="#L77">77</a>        <span class="ty">Some</span>(w) =&gt; <a href="#L82"><span class="fn">starts_by</span></a>(&amp;e, &amp;w, ns, &amp;r)
+<a class="ln" id="L78" href="#L78">78</a>      }
+<a class="ln" id="L79" href="#L79">79</a>    }
+<a class="ln" id="L80" href="#L80">80</a>  }
+<a class="ln" id="L81" href="#L81">81</a>}
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">starts_by</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">ns</span>: u64, <span class="var">r</span>: &amp;<a href="../src/program.taut.html#L46"><span class="ty">RunRule</span></a>): <span class="ty">Bool</span> ! {run_failed, div, overflow} {
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">match</span> r.gate {
+<a class="ln" id="L84" href="#L84">84</a>    <span class="ty">Everywhere</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L85" href="#L85">85</a>    <span class="ty">ByCells</span> =&gt; <a href="#L62"><span class="fn">any_cell</span></a>(&amp;<a href="#L42"><span class="fn">ok</span></a>(<a href="../src/stores/worlds.taut.html#L179"><span class="fn">world_state_ids</span></a>(&amp;e.heap, &amp;w, ns)), &amp;r.cells)
+<a class="ln" id="L86" href="#L86">86</a>    <span class="ty">QueryBound</span> =&gt; {
+<a class="ln" id="L87" href="#L87">87</a>      <span class="kw">let</span> local := <span class="kw">if</span> <a href="../src/stores/worlds.taut.html#L168"><span class="fn">filters_empty</span></a>(&amp;r.local) { <span class="kw">false</span> } <span class="kw">else</span> { <a href="#L42"><span class="fn">ok</span></a>(<a href="../src/stores/worlds.taut.html#L176"><span class="fn">any_live</span></a>(&amp;e.heap, &amp;w, ns, &amp;r.local)) }
+<a class="ln" id="L88" href="#L88">88</a>      <span class="kw">let</span> far := <span class="kw">if</span> <a href="../src/stores/worlds.taut.html#L168"><span class="fn">filters_empty</span></a>(&amp;r.across) { <span class="kw">false</span> } <span class="kw">else</span> { <a href="#L42"><span class="fn">ok</span></a>(<a href="../src/stores/worlds.taut.html#L177"><span class="fn">any_live_active</span></a>(&amp;e.heap, &amp;w, &amp;r.across)) }
+<a class="ln" id="L89" href="#L89">89</a>      local || far
+<a class="ln" id="L90" href="#L90">90</a>    }
+<a class="ln" id="L91" href="#L91">91</a>  }
+<a class="ln" id="L92" href="#L92">92</a>}
+<a class="ln" id="L93" href="#L93">93</a><span class="kw">fn</span> <span class="fn">parked_here</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L94" href="#L94">94</a>  <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, e.at) { <span class="ty">Some</span>(r) =&gt; <span class="fn">is_waiting</span>(&amp;r.parked, ns, name), <span class="ty">None</span> =&gt; <span class="kw">false</span> }
+<a class="ln" id="L95" href="#L95">95</a>}
+<a class="ln" id="L96" href="#L96">96</a>
+<a class="ln" id="L97" href="#L97">97</a><span class="com">// ---- the schedule ------------------------------------------------------------------</span>
+<a class="ln" id="L98" href="#L98">98</a>
+<a class="ln" id="L99" href="#L99">99</a><span class="com">// The scheduled nodes that may run in `ns` (their placement) and are not</span>
+<a class="ln" id="L100" href="#L100">100</a><span class="com">// waiting there.</span>
+<a class="ln" id="L101" href="#L101">101</a><span class="kw">fn</span> <span class="fn">active</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">nodes</span>: <span class="ty">List</span>(<span class="ty">Node</span>)): <span class="ty">List</span>(i64) {
+<a class="ln" id="L102" href="#L102">102</a>  <span class="kw">match</span> nodes {
+<a class="ln" id="L103" href="#L103">103</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L104" href="#L104">104</a>    <span class="ty">Cons</span>(n, rest) =&gt; {
+<a class="ln" id="L105" href="#L105">105</a>      <span class="kw">let</span> tail := <a href="#L101"><span class="fn">active</span></a>(e, ns, rest)
+<a class="ln" id="L106" href="#L106">106</a>      <span class="kw">if</span> <a href="../src/driver.taut.html#L249"><span class="fn">placed</span></a>(&amp;e.program.placements, <a href="../src/engine.taut.html#L756"><span class="fn">here_id</span></a>(&amp;e), <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e), ns, n.label) &amp;&amp; <span class="fn">not</span>(<a href="#L93"><span class="fn">parked_here</span></a>(&amp;e, ns, n.label)) { <span class="ty">Cons</span>(n.id, tail) } <span class="kw">else</span> { tail }
+<a class="ln" id="L107" href="#L107">107</a>    }
+<a class="ln" id="L108" href="#L108">108</a>  }
+<a class="ln" id="L109" href="#L109">109</a>}
+<a class="ln" id="L110" href="#L110">110</a><span class="kw">fn</span> <span class="fn">label</span>(<span class="var">nodes</span>: &amp;<span class="ty">List</span>(<span class="ty">Node</span>), <span class="var">id</span>: i64): <span class="ty">Text</span> ! {run_failed} {
+<a class="ln" id="L111" href="#L111">111</a>  <span class="kw">match</span> nodes { <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;unknown scheduled system&quot;</span>), <span class="ty">Cons</span>(n, rest) =&gt; <span class="kw">if</span> n.id == id { n.label } <span class="kw">else</span> { <a href="#L110"><span class="fn">label</span></a>(rest, id) } }
+<a class="ln" id="L112" href="#L112">112</a>}
+<a class="ln" id="L113" href="#L113">113</a><span class="kw">fn</span> <span class="fn">flatten</span>(<span class="var">steps</span>: <span class="ty">List</span>(<span class="ty">SchedStep</span>)): <span class="ty">List</span>(i64) ! {div} {
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">match</span> steps {
+<a class="ln" id="L115" href="#L115">115</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L116" href="#L116">116</a>    <span class="ty">Cons</span>(step, rest) =&gt; <span class="kw">match</span> step {
+<a class="ln" id="L117" href="#L117">117</a>      <span class="ty">SchedStep::Batch</span>(ids) =&gt; <span class="fn">List::append</span>(ids, <a href="#L113"><span class="fn">flatten</span></a>(rest))
+<a class="ln" id="L118" href="#L118">118</a>      <span class="ty">SchedStep::Chain</span>(ids) =&gt; <span class="fn">List::append</span>(ids, <a href="#L113"><span class="fn">flatten</span></a>(rest))
+<a class="ln" id="L119" href="#L119">119</a>    }
+<a class="ln" id="L120" href="#L120">120</a>  }
+<a class="ln" id="L121" href="#L121">121</a>}
+<a class="ln" id="L122" href="#L122">122</a>
+<a class="ln" id="L123" href="#L123">123</a><span class="com">// The ids of this tick in plan order. A plan depends on the tick only</span>
+<a class="ln" id="L124" href="#L124">124</a><span class="com">// through which nodes are awake; one kept for the same mode and awake ids is</span>
+<a class="ln" id="L125" href="#L125">125</a><span class="com">// used again (src/plans.taut). The engine empties `planned` when a reload</span>
+<a class="ln" id="L126" href="#L126">126</a><span class="com">// replaces the schedule (engine.taut `reload_engine`).</span>
+<a class="ln" id="L127" href="#L127">127</a><span class="kw">fn</span> <span class="fn">planned</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">clock</span>: i64, <span class="var">awake</span>: <span class="ty">List</span>(i64)): <span class="ty">List</span>(i64) ! {run_failed, div} {
+<a class="ln" id="L128" href="#L128">128</a>  <span class="kw">let</span> input := e.program.schedule
+<a class="ln" id="L129" href="#L129">129</a>  <span class="kw">let</span> keyed := <a href="../src/plans.taut.html#L53"><span class="fn">plan_key_kept</span></a>(e.planned, &amp;input, input.mode, clock, &amp;awake)
+<a class="ln" id="L130" href="#L130">130</a>  <span class="kw">match</span> <a href="../src/plans.taut.html#L59"><span class="fn">kept_plan</span></a>(&amp;keyed.fst, keyed.snd) {
+<a class="ln" id="L131" href="#L131">131</a>    <span class="ty">Some</span>(ids) =&gt; { e.planned := keyed.fst; ids }
+<a class="ln" id="L132" href="#L132">132</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> <span class="fn">plan_for_nodes</span>(input, clock, awake) {
+<a class="ln" id="L133" href="#L133">133</a>      <span class="ty">PlanError</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;could not schedule namespace tick&quot;</span>)
+<a class="ln" id="L134" href="#L134">134</a>      <span class="ty">Plan</span>(p) =&gt; {
+<a class="ln" id="L135" href="#L135">135</a>        <span class="kw">let</span> ids := <span class="kw">match</span> p.body {
+<a class="ln" id="L136" href="#L136">136</a>          <span class="ty">ScheduleBody::Serial</span>(xs) =&gt; xs
+<a class="ln" id="L137" href="#L137">137</a>          <span class="ty">ScheduleBody::Scheduled</span>(steps) =&gt; <a href="#L113"><span class="fn">flatten</span></a>(steps)
+<a class="ln" id="L138" href="#L138">138</a>          <span class="ty">ScheduleBody::Speculative</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;unsupported speculative schedule&quot;</span>)
+<a class="ln" id="L139" href="#L139">139</a>        }
+<a class="ln" id="L140" href="#L140">140</a>        e.planned := <a href="../src/plans.taut.html#L68"><span class="fn">keep_plan</span></a>(keyed.fst, keyed.snd, ids)
+<a class="ln" id="L141" href="#L141">141</a>        ids
+<a class="ln" id="L142" href="#L142">142</a>      }
+<a class="ln" id="L143" href="#L143">143</a>    }
+<a class="ln" id="L144" href="#L144">144</a>  }
+<a class="ln" id="L145" href="#L145">145</a>}
+<a class="ln" id="L146" href="#L146">146</a>
+<a class="ln" id="L147" href="#L147">147</a><span class="com">// The plans the first step of every world will ask for, computed now: for</span>
+<a class="ln" id="L148" href="#L148">148</a><span class="com">// each world and each namespace of its pool, the plan of the nodes placed</span>
+<a class="ln" id="L149" href="#L149">149</a><span class="com">// there at the namespace's tick. Ordering a schedule the first time costs</span>
+<a class="ln" id="L150" href="#L150">150</a><span class="com">// far more than a tick (src/plans.taut), so the engine process does it after</span>
+<a class="ln" id="L151" href="#L151">151</a><span class="com">// an install and after a reload, not inside the first step of a world. A</span>
+<a class="ln" id="L152" href="#L152">152</a><span class="com">// later tick with other nodes awake (`every`, a parked system) still plans</span>
+<a class="ln" id="L153" href="#L153">153</a><span class="com">// when it comes. Nothing of the worlds changes; what cannot be planned is</span>
+<a class="ln" id="L154" href="#L154">154</a><span class="com">// left for the tick to report.</span>
+<a class="ln" id="L155" href="#L155">155</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">plan_ahead</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L156" href="#L156">156</a>  <span class="kw">let</span> focus := e.at
+<a class="ln" id="L157" href="#L157">157</a>  <span class="kw">var</span> wi: u64 := <span class="num">0</span>
+<a class="ln" id="L158" href="#L158">158</a>  <span class="kw">while</span> wi &lt; <span class="fn">Vec::len</span>(&amp;e.worlds) {
+<a class="ln" id="L159" href="#L159">159</a>    e.at := wi
+<a class="ln" id="L160" href="#L160">160</a>    <span class="kw">var</span> ns := <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) { <span class="ty">Some</span>(w) =&gt; <a href="../src/stores/worlds.taut.html#L83"><span class="fn">store_pool_size</span></a>(&amp;w), <span class="ty">None</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L161" href="#L161">161</a>    <span class="kw">while</span> ns &gt; <span class="num">0</span> {
+<a class="ln" id="L162" href="#L162">162</a>      ns := ns - <span class="num">1</span>
+<a class="ln" id="L163" href="#L163">163</a>      <span class="kw">let</span> known := <span class="kw">handle</span> {
+<a class="ln" id="L164" href="#L164">164</a>        <span class="kw">let</span> clock := <a href="#L400"><span class="fn">clock_of</span></a>(&amp;e, ns)
+<a class="ln" id="L165" href="#L165">165</a>        <span class="kw">let</span> awake := <a href="#L101"><span class="fn">active</span></a>(&amp;e, ns, e.program.schedule.nodes)
+<a class="ln" id="L166" href="#L166">166</a>        <span class="kw">let</span> ids := <a href="#L127"><span class="fn">planned</span></a>(&amp;<span class="kw">mut</span> e, clock, awake)
+<a class="ln" id="L167" href="#L167">167</a>        <span class="kw">true</span>
+<a class="ln" id="L168" href="#L168">168</a>      } <span class="kw">with</span> { <span class="fn">run_failed</span>(_) =&gt; <span class="kw">false</span> }
+<a class="ln" id="L169" href="#L169">169</a>    }
+<a class="ln" id="L170" href="#L170">170</a>    wi := wi + <span class="num">1</span>
+<a class="ln" id="L171" href="#L171">171</a>  }
+<a class="ln" id="L172" href="#L172">172</a>  e.at := focus
+<a class="ln" id="L173" href="#L173">173</a>}
+<a class="ln" id="L174" href="#L174">174</a>
+<a class="ln" id="L175" href="#L175">175</a><span class="kw">fn</span> <span class="fn">run_ids</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">ids</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L176" href="#L176">176</a>  <span class="kw">match</span> ids {
+<a class="ln" id="L177" href="#L177">177</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L178" href="#L178">178</a>    <span class="ty">Cons</span>(id, rest) =&gt; {
+<a class="ln" id="L179" href="#L179">179</a>      <span class="kw">let</span> name := <a href="#L110"><span class="fn">label</span></a>(&amp;e.program.schedule.nodes, id)
+<a class="ln" id="L180" href="#L180">180</a>      <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;run set&quot;</span>)
+<a class="ln" id="L181" href="#L181">181</a>      <span class="kw">if</span> <a href="#L70"><span class="fn">starts</span></a>(&amp;e, ns, name) { <span class="kw">if</span> e.share_now { <a href="#L308"><span class="fn">run_shared</span></a>(&amp;<span class="kw">mut</span> e, ns, name) } <span class="kw">else</span> { <a href="../src/driver.taut.html#L1229"><span class="fn">run_system</span></a>(&amp;<span class="kw">mut</span> e, ns, name) } }
+<a class="ln" id="L182" href="#L182">182</a>      <a href="#L175"><span class="fn">run_ids</span></a>(&amp;<span class="kw">mut</span> e, ns, rest)
+<a class="ln" id="L183" href="#L183">183</a>    }
+<a class="ln" id="L184" href="#L184">184</a>  }
+<a class="ln" id="L185" href="#L185">185</a>}
+<a class="ln" id="L186" href="#L186">186</a><span class="com">// ---- one execution for several namespaces (namespaces.md 「namespace 間での実行の共有」) ----</span>
+<a class="ln" id="L187" href="#L187">187</a><span class="com">//</span>
+<a class="ln" id="L188" href="#L188">188</a><span class="com">// While a world with more than one active namespace is stepped (`share_now`),</span>
+<a class="ln" id="L189" href="#L189">189</a><span class="com">// each run of a system that may share (src/sharing.taut) is kept with the</span>
+<a class="ln" id="L190" href="#L190">190</a><span class="com">// revisions of its namespace before and after it (`Done`). A later namespace</span>
+<a class="ln" id="L191" href="#L191">191</a><span class="com">// of the same step that would start the same system takes such a run</span>
+<a class="ln" id="L192" href="#L192">192</a><span class="com">// instead of running it when everything the run read is the same version in</span>
+<a class="ln" id="L193" href="#L193">193</a><span class="com">// it (src/stores/worlds.taut `reads_same_now`: the tick, its State cells, the shape of the</span>
+<a class="ln" id="L194" href="#L194">194</a><span class="com">// archetypes, and for its queries the rows, ID chunks and read columns of</span>
+<a class="ln" id="L195" href="#L195">195</a><span class="com">// the archetypes they match; with lookups by ID the rows and ID chunks of</span>
+<a class="ln" id="L196" href="#L196">196</a><span class="com">// every archetype), its entity counter is the same, its judgement point</span>
+<a class="ln" id="L197" href="#L197">197</a><span class="com">// would fire no trigger there, and it is the same version wherever the run</span>
+<a class="ln" id="L198" href="#L198">198</a><span class="com">// wrote (`share_commit` checks that while it takes the run's blocks). A run</span>
+<a class="ln" id="L199" href="#L199">199</a><span class="com">// that fired a trigger, said something or did not end in one commit is not</span>
+<a class="ln" id="L200" href="#L200">200</a><span class="com">// kept. What does not fit runs as before, and is kept in turn.</span>
+<a class="ln" id="L201" href="#L201">201</a>
+<a class="ln" id="L202" href="#L202">202</a><span class="kw">fn</span> <span class="fn">state_slots</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NTy</span> × <span class="ty">Bool</span>)): <span class="ty">List</span>(u64) ! {div, overflow} {
+<a class="ln" id="L203" href="#L203">203</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L204" href="#L204">204</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L205" href="#L205">205</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L206" href="#L206">206</a>      <span class="kw">let</span> tail := <a href="#L202"><span class="fn">state_slots</span></a>(&amp;e, name, rest)
+<a class="ln" id="L207" href="#L207">207</a>      <span class="kw">let</span> k: <span class="ty">Option</span>(u64) := <span class="kw">match</span> <span class="fn">generation_image</span>(&amp;e.host, e.generation.id) {
+<a class="ln" id="L208" href="#L208">208</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L209" href="#L209">209</a>        <span class="ty">Some</span>(img) =&gt; <span class="kw">match</span> <span class="fn">lookup</span>(&amp;img.types, x.fst) { <span class="ty">Some</span>(d) =&gt; <a href="../src/stores/worlds.taut.html#L140"><span class="fn">type_number</span></a>(&amp;e.generation.map, d), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L210" href="#L210">210</a>      }
+<a class="ln" id="L211" href="#L211">211</a>      <span class="kw">match</span> k {
+<a class="ln" id="L212" href="#L212">212</a>        <span class="ty">None</span> =&gt; tail
+<a class="ln" id="L213" href="#L213">213</a>        <span class="ty">Some</span>(t) =&gt; <span class="kw">match</span> <a href="../src/engine.taut.html#L701"><span class="fn">issued</span></a>(&amp;e.slots, <span class="kw">if</span> x.snd { <span class="str">&quot;&quot;</span> } <span class="kw">else</span> { name }, t) { <span class="ty">Some</span>(s) =&gt; <span class="ty">Cons</span>(s, tail), <span class="ty">None</span> =&gt; tail }
+<a class="ln" id="L214" href="#L214">214</a>      }
+<a class="ln" id="L215" href="#L215">215</a>    }
+<a class="ln" id="L216" href="#L216">216</a>  }
+<a class="ln" id="L217" href="#L217">217</a>}
+<a class="ln" id="L218" href="#L218">218</a><span class="kw">fn</span> <span class="fn">observe_of</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">rule</span>: &amp;<a href="../src/sharing.taut.html#L40"><span class="ty">ShareRule</span></a>): <a href="../src/stores/worlds.taut.html#L222"><span class="ty">Watch</span></a> ! {div, overflow} {
+<a class="ln" id="L219" href="#L219">219</a>  <a href="../src/stores/worlds.taut.html#L229"><span class="fn">watch_of</span></a>(&amp;rule.filters, rule.lookups, <a href="#L202"><span class="fn">state_slots</span></a>(&amp;e, rule.name, &amp;rule.states))
+<a class="ln" id="L220" href="#L220">220</a>}
+<a class="ln" id="L221" href="#L221">221</a>
+<a class="ln" id="L222" href="#L222">222</a><span class="kw">fn</span> <span class="fn">hold_here</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64): <a href="../src/stores/worlds.taut.html#L220"><span class="ty">Pin</span></a> ! {run_failed, overflow} {
+<a class="ln" id="L223" href="#L223">223</a>  <span class="kw">let</span> at := e.at
+<a class="ln" id="L224" href="#L224">224</a>  <span class="kw">let</span> held := <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, at) { <span class="ty">Some</span>(r) =&gt; <a href="../src/stores/worlds.taut.html#L224"><span class="fn">pin_current</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;r.named, ns), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L225" href="#L225">225</a>  <span class="kw">match</span> held { <span class="ty">Some</span>(root) =&gt; root, <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;unknown executing namespace&quot;</span>) }
+<a class="ln" id="L226" href="#L226">226</a>}
+<a class="ln" id="L227" href="#L227">227</a><span class="kw">fn</span> <span class="fn">release_here</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">pin</span>: &amp;<a href="../src/stores/worlds.taut.html#L220"><span class="ty">Pin</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L228" href="#L228">228</a>  <span class="kw">match</span> <span class="fn">generation_image</span>(&amp;e.host, e.generation.id) {
+<a class="ln" id="L229" href="#L229">229</a>    <span class="ty">Some</span>(img) =&gt; { <span class="kw">let</span> freed := <a href="../src/stores/worlds.taut.html#L227"><span class="fn">release_pin</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;<span class="kw">mut</span> e.pool, &amp;img.types, &amp;e.generation.map, &amp;e.keys, pin) }
+<a class="ln" id="L230" href="#L230">230</a>    <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L231" href="#L231">231</a>  }
+<a class="ln" id="L232" href="#L232">232</a>}
+<a class="ln" id="L233" href="#L233">233</a><span class="kw">fn</span> <span class="fn">counter_here</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64): u64 {
+<a class="ln" id="L234" href="#L234">234</a>  <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) { <span class="ty">Some</span>(w) =&gt; <span class="kw">match</span> <a href="../src/stores/worlds.taut.html#L88"><span class="fn">next_entity</span></a>(&amp;w, ns) { <span class="ty">Some</span>(n) =&gt; n, <span class="ty">None</span> =&gt; <span class="num">0</span> }, <span class="ty">None</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L235" href="#L235">235</a>}
+<a class="ln" id="L236" href="#L236">236</a><span class="kw">fn</span> <span class="fn">forget_each</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/engine.taut.html#L168"><span class="ty">Done</span></a>)): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L237" href="#L237">237</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(d, rest) =&gt; { <a href="#L227"><span class="fn">release_here</span></a>(&amp;<span class="kw">mut</span> e, &amp;d.before); <a href="#L227"><span class="fn">release_here</span></a>(&amp;<span class="kw">mut</span> e, &amp;d.after); <a href="#L236"><span class="fn">forget_each</span></a>(&amp;<span class="kw">mut</span> e, rest) } }
+<a class="ln" id="L238" href="#L238">238</a>}
+<a class="ln" id="L239" href="#L239">239</a><span class="com">// The runs kept for the step of the world in focus are given up.</span>
+<a class="ln" id="L240" href="#L240">240</a><span class="kw">fn</span> <span class="fn">forget_done</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L241" href="#L241">241</a>  <span class="kw">let</span> done := e.done
+<a class="ln" id="L242" href="#L242">242</a>  e.done := <span class="ty">Nil</span>
+<a class="ln" id="L243" href="#L243">243</a>  <a href="#L236"><span class="fn">forget_each</span></a>(&amp;<span class="kw">mut</span> e, done)
+<a class="ln" id="L244" href="#L244">244</a>}
+<a class="ln" id="L245" href="#L245">245</a>
+<a class="ln" id="L246" href="#L246">246</a><span class="com">// Namespace `ns` takes run `d` when it fits (see above).</span>
+<a class="ln" id="L247" href="#L247">247</a><span class="kw">fn</span> <span class="fn">take</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">o</span>: &amp;<a href="../src/stores/worlds.taut.html#L222"><span class="ty">Watch</span></a>, <span class="var">d</span>: &amp;<a href="../src/engine.taut.html#L168"><span class="ty">Done</span></a>): <span class="ty">Bool</span> ! {run_failed, div, overflow} {
+<a class="ln" id="L248" href="#L248">248</a>  <span class="kw">let</span> fits := <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) {
+<a class="ln" id="L249" href="#L249">249</a>    <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L250" href="#L250">250</a>    <span class="ty">Some</span>(w) =&gt; <a href="../src/stores/worlds.taut.html#L88"><span class="fn">next_entity</span></a>(&amp;w, ns) == <span class="ty">Some</span>(d.next_before) &amp;&amp; <a href="../src/stores/worlds.taut.html#L230"><span class="fn">reads_same_now</span></a>(&amp;e.heap, &amp;w, ns, &amp;d.before, o)
+<a class="ln" id="L251" href="#L251">251</a>  }
+<a class="ln" id="L252" href="#L252">252</a>  <span class="kw">if</span> <span class="fn">not</span>(fits) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L253" href="#L253">253</a>    <span class="kw">match</span> <a href="../src/driver.taut.html#L1348"><span class="fn">quiet_judgement</span></a>(&amp;e, ns, d.facts) {
+<a class="ln" id="L254" href="#L254">254</a>      <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L255" href="#L255">255</a>      <span class="ty">Some</span>(material) =&gt; {
+<a class="ln" id="L256" href="#L256">256</a>        <span class="kw">let</span> at := e.at
+<a class="ln" id="L257" href="#L257">257</a>        <span class="kw">let</span> out := <span class="kw">match</span> #(<span class="fn">generation_image</span>(&amp;e.host, e.generation.id), <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> e.worlds, at)) {
+<a class="ln" id="L258" href="#L258">258</a>          #(<span class="ty">Some</span>(img), <span class="ty">Some</span>(r)) =&gt; <a href="../src/stores/worlds.taut.html#L233"><span class="fn">take_execution</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;<span class="kw">mut</span> e.pool, &amp;img.types, &amp;e.generation.map, &amp;e.keys, &amp;<span class="kw">mut</span> r.named, ns, &amp;d.before, &amp;d.after, d.next_after, &amp;d.info)
+<a class="ln" id="L259" href="#L259">259</a>          _ =&gt; <span class="ty">Err</span>(<span class="str">&quot;no installed code for a commit&quot;</span>)
+<a class="ln" id="L260" href="#L260">260</a>        }
+<a class="ln" id="L261" href="#L261">261</a>        <span class="kw">match</span> out {
+<a class="ln" id="L262" href="#L262">262</a>          <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(m)
+<a class="ln" id="L263" href="#L263">263</a>          <span class="ty">Ok</span>(<span class="kw">false</span>) =&gt; <span class="kw">false</span>
+<a class="ln" id="L264" href="#L264">264</a>          <span class="ty">Ok</span>(<span class="kw">true</span>) =&gt; {
+<a class="ln" id="L265" href="#L265">265</a>            <span class="kw">match</span> material { <span class="ty">Some</span>(p) =&gt; <a href="../src/driver.taut.html#L1363"><span class="fn">keep_material</span></a>(&amp;<span class="kw">mut</span> e, ns, p), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L266" href="#L266">266</a>            e.commits := e.commits + <span class="num">1</span>
+<a class="ln" id="L267" href="#L267">267</a>            <span class="kw">true</span>
+<a class="ln" id="L268" href="#L268">268</a>          }
+<a class="ln" id="L269" href="#L269">269</a>        }
+<a class="ln" id="L270" href="#L270">270</a>      }
+<a class="ln" id="L271" href="#L271">271</a>    }
+<a class="ln" id="L272" href="#L272">272</a>  }
+<a class="ln" id="L273" href="#L273">273</a>}
+<a class="ln" id="L274" href="#L274">274</a><span class="kw">fn</span> <span class="fn">took</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">o</span>: &amp;<a href="../src/stores/worlds.taut.html#L222"><span class="ty">Watch</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/engine.taut.html#L168"><span class="ty">Done</span></a>)): <span class="ty">Bool</span> ! {run_failed, div, overflow} {
+<a class="ln" id="L275" href="#L275">275</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L276" href="#L276">276</a>    <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L277" href="#L277">277</a>    <span class="ty">Cons</span>(d, rest) =&gt; <span class="kw">if</span> d.name == name &amp;&amp; d.ns != ns &amp;&amp; <a href="#L247"><span class="fn">take</span></a>(&amp;<span class="kw">mut</span> e, ns, o, &amp;d) { <span class="kw">true</span> } <span class="kw">else</span> { <a href="#L274"><span class="fn">took</span></a>(&amp;<span class="kw">mut</span> e, ns, name, o, rest) }
+<a class="ln" id="L278" href="#L278">278</a>  }
+<a class="ln" id="L279" href="#L279">279</a>}
+<a class="ln" id="L280" href="#L280">280</a>
+<a class="ln" id="L281" href="#L281">281</a><span class="com">// Runs system `name` in `ns` and keeps the run for the later namespaces.</span>
+<a class="ln" id="L282" href="#L282">282</a><span class="kw">fn</span> <span class="fn">run_kept</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L283" href="#L283">283</a>  <span class="kw">let</span> before := <a href="#L222"><span class="fn">hold_here</span></a>(&amp;<span class="kw">mut</span> e, ns)
+<a class="ln" id="L284" href="#L284">284</a>  <span class="kw">let</span> next_before := <a href="#L233"><span class="fn">counter_here</span></a>(&amp;e, ns)
+<a class="ln" id="L285" href="#L285">285</a>  <span class="kw">let</span> runs := e.runs
+<a class="ln" id="L286" href="#L286">286</a>  <span class="kw">let</span> commits := e.commits
+<a class="ln" id="L287" href="#L287">287</a>  <span class="kw">let</span> said := <span class="fn">List::length</span>(e.diagnostics)
+<a class="ln" id="L288" href="#L288">288</a>  e.judged := <span class="ty">Nil</span>
+<a class="ln" id="L289" href="#L289">289</a>  <span class="kw">let</span> out: <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) := <span class="kw">handle</span> { <a href="../src/driver.taut.html#L1229"><span class="fn">run_system</span></a>(&amp;<span class="kw">mut</span> e, ns, name); <span class="ty">Ok</span>(()) } <span class="kw">with</span> { <span class="fn">run_failed</span>(m) =&gt; <span class="ty">Err</span>(m) }
+<a class="ln" id="L290" href="#L290">290</a>  <span class="kw">match</span> out {
+<a class="ln" id="L291" href="#L291">291</a>    <span class="ty">Err</span>(m) =&gt; { <a href="#L227"><span class="fn">release_here</span></a>(&amp;<span class="kw">mut</span> e, &amp;before); <span class="kw">perform</span> <span class="fn">run_failed</span>(m) }
+<a class="ln" id="L292" href="#L292">292</a>    <span class="ty">Ok</span>(_) =&gt; <span class="kw">if</span> e.runs == runs + <span class="num">1</span> &amp;&amp; e.commits == commits + <span class="num">1</span> &amp;&amp; <span class="fn">Nat::eq</span>(<span class="fn">List::length</span>(e.diagnostics), said) {
+<a class="ln" id="L293" href="#L293">293</a>      <span class="kw">let</span> after := <a href="#L222"><span class="fn">hold_here</span></a>(&amp;<span class="kw">mut</span> e, ns)
+<a class="ln" id="L294" href="#L294">294</a>      <span class="kw">let</span> info := <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) { <span class="ty">Some</span>(w) =&gt; <a href="../src/stores/worlds.taut.html#L228"><span class="fn">last_change</span></a>(&amp;w, ns), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L295" href="#L295">295</a>      <span class="kw">match</span> info {
+<a class="ln" id="L296" href="#L296">296</a>        <span class="ty">Some</span>(c) =&gt; {
+<a class="ln" id="L297" href="#L297">297</a>          <span class="kw">let</span> next_after := <a href="#L233"><span class="fn">counter_here</span></a>(&amp;e, ns)
+<a class="ln" id="L298" href="#L298">298</a>          <span class="kw">let</span> facts := e.judged
+<a class="ln" id="L299" href="#L299">299</a>          e.done := <span class="ty">Cons</span>(<span class="ty">Done</span> { name: name, ns: ns, before: before, after: after, next_before: next_before, next_after: next_after, facts: facts, info: c }, e.done)
+<a class="ln" id="L300" href="#L300">300</a>        }
+<a class="ln" id="L301" href="#L301">301</a>        <span class="ty">None</span> =&gt; { <a href="#L227"><span class="fn">release_here</span></a>(&amp;<span class="kw">mut</span> e, &amp;before); <a href="#L227"><span class="fn">release_here</span></a>(&amp;<span class="kw">mut</span> e, &amp;after) }
+<a class="ln" id="L302" href="#L302">302</a>      }
+<a class="ln" id="L303" href="#L303">303</a>    } <span class="kw">else</span> { <a href="#L227"><span class="fn">release_here</span></a>(&amp;<span class="kw">mut</span> e, &amp;before) }
+<a class="ln" id="L304" href="#L304">304</a>  }
+<a class="ln" id="L305" href="#L305">305</a>}
+<a class="ln" id="L306" href="#L306">306</a>
+<a class="ln" id="L307" href="#L307">307</a><span class="com">// A system that starts in `ns` while the world in focus shares.</span>
+<a class="ln" id="L308" href="#L308">308</a><span class="kw">fn</span> <span class="fn">run_shared</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L309" href="#L309">309</a>  e.candidates := e.candidates + <span class="num">1</span>
+<a class="ln" id="L310" href="#L310">310</a>  <span class="kw">let</span> found: <span class="ty">Option</span>(<a href="../src/stores/worlds.taut.html#L222"><span class="ty">Watch</span></a>) := <span class="kw">match</span> <a href="../src/sharing.taut.html#L395"><span class="fn">share_rule</span></a>(&amp;e.sharing, name) { <span class="ty">Some</span>(r) =&gt; <span class="ty">Some</span>(<a href="#L218"><span class="fn">observe_of</span></a>(&amp;e, r)), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L311" href="#L311">311</a>  <span class="kw">match</span> found {
+<a class="ln" id="L312" href="#L312">312</a>    <span class="ty">None</span> =&gt; <a href="../src/driver.taut.html#L1229"><span class="fn">run_system</span></a>(&amp;<span class="kw">mut</span> e, ns, name)
+<a class="ln" id="L313" href="#L313">313</a>    <span class="ty">Some</span>(o) =&gt; {
+<a class="ln" id="L314" href="#L314">314</a>      <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;share&quot;</span>)
+<a class="ln" id="L315" href="#L315">315</a>      <span class="kw">let</span> done := e.done
+<a class="ln" id="L316" href="#L316">316</a>      <span class="kw">if</span> <a href="#L274"><span class="fn">took</span></a>(&amp;<span class="kw">mut</span> e, ns, name, &amp;o, done) { e.taken := e.taken + <span class="num">1</span> } <span class="kw">else</span> { <a href="#L282"><span class="fn">run_kept</span></a>(&amp;<span class="kw">mut</span> e, ns, name) }
+<a class="ln" id="L317" href="#L317">317</a>    }
+<a class="ln" id="L318" href="#L318">318</a>  }
+<a class="ln" id="L319" href="#L319">319</a>}
+<a class="ln" id="L320" href="#L320">320</a>
+<a class="ln" id="L321" href="#L321">321</a><span class="com">// The ids of one phase: the longest prefix of `ids` in `phase`, and the rest.</span>
+<a class="ln" id="L322" href="#L322">322</a><span class="kw">fn</span> <span class="fn">split_phase</span>(<span class="var">members</span>: &amp;<span class="ty">List</span>(i64 × <span class="ty">List</span>(i64)), <span class="var">phase</span>: i64, <span class="var">ids</span>: <span class="ty">List</span>(i64)): <span class="ty">List</span>(i64) × <span class="ty">List</span>(i64) {
+<a class="ln" id="L323" href="#L323">323</a>  <span class="kw">match</span> ids {
+<a class="ln" id="L324" href="#L324">324</a>    <span class="ty">Nil</span> =&gt; #(<span class="ty">Nil</span>, <span class="ty">Nil</span>)
+<a class="ln" id="L325" href="#L325">325</a>    <span class="ty">Cons</span>(id, rest) =&gt; <span class="kw">if</span> <a href="../src/driver.taut.html#L270"><span class="fn">phase_of</span></a>(members, id) == phase {
+<a class="ln" id="L326" href="#L326">326</a>      <span class="kw">let</span> more := <a href="#L322"><span class="fn">split_phase</span></a>(members, phase, rest)
+<a class="ln" id="L327" href="#L327">327</a>      #(<span class="ty">Cons</span>(id, more.fst), more.snd)
+<a class="ln" id="L328" href="#L328">328</a>    } <span class="kw">else</span> { #(<span class="ty">Nil</span>, ids) }
+<a class="ln" id="L329" href="#L329">329</a>  }
+<a class="ln" id="L330" href="#L330">330</a>}
+<a class="ln" id="L331" href="#L331">331</a><span class="kw">fn</span> <span class="fn">has_id</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(i64), <span class="var">id</span>: i64): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, rest) =&gt; x == id || <a href="#L331"><span class="fn">has_id</span></a>(rest, id) } }
+<a class="ln" id="L332" href="#L332">332</a><span class="kw">fn</span> <span class="fn">phase_ids</span>(<span class="var">phases</span>: <span class="ty">List</span>(<span class="ty">Phase</span>)): <span class="ty">List</span>(i64) { <span class="kw">match</span> phases { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(p, rest) =&gt; <span class="ty">Cons</span>(p.id, <a href="#L332"><span class="fn">phase_ids</span></a>(rest)) } }
+<a class="ln" id="L333" href="#L333">333</a>
+<a class="ln" id="L334" href="#L334">334</a><span class="com">// `PhaseDone(W, P)` names the phase by its declared name: `label` is the</span>
+<a class="ln" id="L335" href="#L335">335</a><span class="com">// phase's full name, or ends with `::` and the name.</span>
+<a class="ln" id="L336" href="#L336">336</a><span class="kw">fn</span> <span class="fn">subscribed</span>(<span class="var">t</span>: &amp;<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>, <span class="var">world</span>: <span class="ty">Text</span>, <span class="var">label</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L337" href="#L337">337</a>  t.subscription.world == world &amp;&amp; (t.subscription.phase == label || <a href="#L54"><span class="fn">ends_with_name</span></a>(label, t.subscription.phase))
+<a class="ln" id="L338" href="#L338">338</a>}
+<a class="ln" id="L339" href="#L339">339</a><span class="kw">fn</span> <span class="fn">fire</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">watched</span>: <span class="ty">Text</span>, <span class="var">label</span>: <span class="ty">Text</span>, <span class="var">ts</span>: <span class="ty">List</span>(<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>)): <span class="ty">Unit</span> ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L340" href="#L340">340</a>  <span class="kw">match</span> ts {
+<a class="ln" id="L341" href="#L341">341</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L342" href="#L342">342</a>    <span class="ty">Cons</span>(t, rest) =&gt; {
+<a class="ln" id="L343" href="#L343">343</a>      <span class="kw">if</span> <a href="#L336"><span class="fn">subscribed</span></a>(&amp;t, watched, label) { <a href="../src/driver.taut.html#L1324"><span class="fn">run_phase_trigger</span></a>(&amp;<span class="kw">mut</span> e, t.name) }
+<a class="ln" id="L344" href="#L344">344</a>      <a href="#L339"><span class="fn">fire</span></a>(&amp;<span class="kw">mut</span> e, watched, label, rest)
+<a class="ln" id="L345" href="#L345">345</a>    }
+<a class="ln" id="L346" href="#L346">346</a>  }
+<a class="ln" id="L347" href="#L347">347</a>}
+<a class="ln" id="L348" href="#L348">348</a><span class="com">// Phase `phase` of this tick has ended in the world in focus: every trigger</span>
+<a class="ln" id="L349" href="#L349">349</a><span class="com">// subscribed to it runs up to its first commit before the world goes on. A</span>
+<a class="ln" id="L350" href="#L350">350</a><span class="com">// phase ends once per world tick: in the primary, which all active</span>
+<a class="ln" id="L351" href="#L351">351</a><span class="com">// namespaces share the tick with.</span>
+<a class="ln" id="L352" href="#L352">352</a><span class="kw">fn</span> <span class="fn">phase_done</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">phase</span>: i64): <span class="ty">Unit</span> ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L353" href="#L353">353</a>  <span class="kw">if</span> ns == <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e) {
+<a class="ln" id="L354" href="#L354">354</a>    <span class="kw">match</span> <a href="../src/driver.taut.html#L282"><span class="fn">phase_label</span></a>(&amp;e.program.schedule, phase) {
+<a class="ln" id="L355" href="#L355">355</a>      <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L356" href="#L356">356</a>      <span class="ty">Some</span>(label) =&gt; <span class="kw">match</span> e.program.triggers {
+<a class="ln" id="L357" href="#L357">357</a>        <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L358" href="#L358">358</a>        ts =&gt; { <span class="kw">let</span> watched := <a href="../src/engine.taut.html#L756"><span class="fn">here_id</span></a>(&amp;e); <a href="#L339"><span class="fn">fire</span></a>(&amp;<span class="kw">mut</span> e, watched, label, ts) }
+<a class="ln" id="L359" href="#L359">359</a>      }
+<a class="ln" id="L360" href="#L360">360</a>    }
+<a class="ln" id="L361" href="#L361">361</a>  }
+<a class="ln" id="L362" href="#L362">362</a>}
+<a class="ln" id="L363" href="#L363">363</a><span class="com">// Ends every pending phase before `phase` (they have no node to run here);</span>
+<a class="ln" id="L364" href="#L364">364</a><span class="com">// the phases still pending after `phase`.</span>
+<a class="ln" id="L365" href="#L365">365</a><span class="kw">fn</span> <span class="fn">skip_to</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">pending</span>: <span class="ty">List</span>(i64), <span class="var">phase</span>: i64): <span class="ty">List</span>(i64) ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L366" href="#L366">366</a>  <span class="kw">match</span> pending {
+<a class="ln" id="L367" href="#L367">367</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L368" href="#L368">368</a>    <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">if</span> p == phase { rest } <span class="kw">else</span> { <a href="#L352"><span class="fn">phase_done</span></a>(&amp;<span class="kw">mut</span> e, ns, p); <a href="#L365"><span class="fn">skip_to</span></a>(&amp;<span class="kw">mut</span> e, ns, rest, phase) }
+<a class="ln" id="L369" href="#L369">369</a>  }
+<a class="ln" id="L370" href="#L370">370</a>}
+<a class="ln" id="L371" href="#L371">371</a><span class="kw">fn</span> <span class="fn">end_all</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">pending</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L372" href="#L372">372</a>  <span class="kw">match</span> pending { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(p, rest) =&gt; { <a href="#L352"><span class="fn">phase_done</span></a>(&amp;<span class="kw">mut</span> e, ns, p); <a href="#L371"><span class="fn">end_all</span></a>(&amp;<span class="kw">mut</span> e, ns, rest) } }
+<a class="ln" id="L373" href="#L373">373</a>}
+<a class="ln" id="L374" href="#L374">374</a><span class="com">// Runs the planned ids phase by phase, in plan order, and ends every phase</span>
+<a class="ln" id="L375" href="#L375">375</a><span class="com">// of the schedule, also one with no node in this world; a phase is timed as</span>
+<a class="ln" id="L376" href="#L376">376</a><span class="com">// a span when the profile is on.</span>
+<a class="ln" id="L377" href="#L377">377</a><span class="kw">fn</span> <span class="fn">run_phases</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">members</span>: &amp;<span class="ty">List</span>(i64 × <span class="ty">List</span>(i64)), <span class="var">pending</span>: <span class="ty">List</span>(i64), <span class="var">ids</span>: <span class="ty">List</span>(i64)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L378" href="#L378">378</a>  <span class="kw">match</span> ids {
+<a class="ln" id="L379" href="#L379">379</a>    <span class="ty">Nil</span> =&gt; <a href="#L371"><span class="fn">end_all</span></a>(&amp;<span class="kw">mut</span> e, ns, pending)
+<a class="ln" id="L380" href="#L380">380</a>    <span class="ty">Cons</span>(id, _) =&gt; {
+<a class="ln" id="L381" href="#L381">381</a>      <span class="kw">let</span> phase := <a href="../src/driver.taut.html#L270"><span class="fn">phase_of</span></a>(members, id)
+<a class="ln" id="L382" href="#L382">382</a>      <span class="kw">let</span> parts := <a href="#L322"><span class="fn">split_phase</span></a>(members, phase, ids)
+<a class="ln" id="L383" href="#L383">383</a>      <span class="kw">let</span> left := <span class="kw">if</span> <a href="#L331"><span class="fn">has_id</span></a>(&amp;pending, phase) { <a href="#L365"><span class="fn">skip_to</span></a>(&amp;<span class="kw">mut</span> e, ns, pending, phase) } <span class="kw">else</span> { pending }
+<a class="ln" id="L384" href="#L384">384</a>      <span class="kw">let</span> origin := <a href="../src/profile.taut.html#L110"><span class="fn">prof_now</span></a>(&amp;e.prof)
+<a class="ln" id="L385" href="#L385">385</a>      <a href="#L175"><span class="fn">run_ids</span></a>(&amp;<span class="kw">mut</span> e, ns, parts.fst)
+<a class="ln" id="L386" href="#L386">386</a>      <a href="#L352"><span class="fn">phase_done</span></a>(&amp;<span class="kw">mut</span> e, ns, phase)
+<a class="ln" id="L387" href="#L387">387</a>      <span class="kw">if</span> e.prof.on {
+<a class="ln" id="L388" href="#L388">388</a>        <span class="kw">let</span> name := <span class="kw">match</span> <a href="../src/driver.taut.html#L282"><span class="fn">phase_label</span></a>(&amp;e.program.schedule, phase) { <span class="ty">Some</span>(l) =&gt; l, <span class="ty">None</span> =&gt; <span class="str">&quot;(no phase)&quot;</span> }
+<a class="ln" id="L389" href="#L389">389</a>        e.prof := <a href="../src/profile.taut.html#L113"><span class="fn">prof_span</span></a>(e.prof, <a href="../src/engine.taut.html#L756"><span class="fn">here_id</span></a>(&amp;e), <span class="kw">if</span> ns == <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e) { <span class="str">&quot;primary&quot;</span> } <span class="kw">else</span> { <span class="fn">concat</span>(<span class="str">&quot;ns &quot;</span>, <span class="fn">Text::of_u64</span>(ns)) }, name, origin)
+<a class="ln" id="L390" href="#L390">390</a>      }
+<a class="ln" id="L391" href="#L391">391</a>      <a href="#L377"><span class="fn">run_phases</span></a>(&amp;<span class="kw">mut</span> e, ns, members, left, parts.snd)
+<a class="ln" id="L392" href="#L392">392</a>    }
+<a class="ln" id="L393" href="#L393">393</a>  }
+<a class="ln" id="L394" href="#L394">394</a>}
+<a class="ln" id="L395" href="#L395">395</a>
+<a class="ln" id="L396" href="#L396">396</a><span class="kw">fn</span> <span class="fn">wake</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">due</span>: <span class="ty">List</span>(<span class="ty">Parked</span>)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L397" href="#L397">397</a>  <span class="kw">match</span> due { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(p, rest) =&gt; { <a href="../src/driver.taut.html#L1288"><span class="fn">resume_parked</span></a>(&amp;<span class="kw">mut</span> e, p); <a href="#L396"><span class="fn">wake</span></a>(&amp;<span class="kw">mut</span> e, rest) } }
+<a class="ln" id="L398" href="#L398">398</a>}
+<a class="ln" id="L399" href="#L399">399</a>
+<a class="ln" id="L400" href="#L400">400</a><span class="kw">fn</span> <span class="fn">clock_of</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64): i64 ! {run_failed, overflow} {
+<a class="ln" id="L401" href="#L401">401</a>  <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) { <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;the engine has no world in focus&quot;</span>), <span class="ty">Some</span>(w) =&gt; <a href="#L42"><span class="fn">ok</span></a>(<a href="../src/stores/worlds.taut.html#L87"><span class="fn">namespace_tick_of</span></a>(&amp;e.heap, &amp;w, ns)) }
+<a class="ln" id="L402" href="#L402">402</a>}
+<a class="ln" id="L403" href="#L403">403</a><span class="com">// Every revision of `ns` of the world in focus that nothing reads any longer</span>
+<a class="ln" id="L404" href="#L404">404</a><span class="com">// is given back.</span>
+<a class="ln" id="L405" href="#L405">405</a><span class="kw">fn</span> <span class="fn">forget_unread_here</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64): <span class="ty">Unit</span> ! {run_failed, div, overflow} {
+<a class="ln" id="L406" href="#L406">406</a>  <span class="kw">let</span> held := <a href="../src/across.taut.html#L125"><span class="fn">held_points</span></a>(&amp;e, <a href="../src/engine.taut.html#L756"><span class="fn">here_id</span></a>(&amp;e))
+<a class="ln" id="L407" href="#L407">407</a>  <span class="kw">let</span> at := e.at
+<a class="ln" id="L408" href="#L408">408</a>  <span class="kw">match</span> #(<span class="fn">generation_image</span>(&amp;e.host, e.generation.id), <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> e.worlds, at)) {
+<a class="ln" id="L409" href="#L409">409</a>    #(<span class="ty">Some</span>(img), <span class="ty">Some</span>(r)) =&gt; <a href="#L42"><span class="fn">ok</span></a>(<a href="../src/stores/worlds.taut.html#L203"><span class="fn">forget_unread</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;<span class="kw">mut</span> e.pool, &amp;img.types, &amp;e.generation.map, &amp;e.keys, &amp;<span class="kw">mut</span> r.named, ns, held))
+<a class="ln" id="L410" href="#L410">410</a>    _ =&gt; {}
+<a class="ln" id="L411" href="#L411">411</a>  }
+<a class="ln" id="L412" href="#L412">412</a>}
+<a class="ln" id="L413" href="#L413">413</a><span class="kw">fn</span> <span class="fn">take_parked</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">clock</span>: i64): <span class="ty">List</span>(<span class="ty">Parked</span>) ! {div} {
+<a class="ln" id="L414" href="#L414">414</a>  <span class="kw">let</span> at := e.at
+<a class="ln" id="L415" href="#L415">415</a>  <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> e.worlds, at) { <span class="ty">Some</span>(r) =&gt; <span class="fn">take_due</span>(&amp;<span class="kw">mut</span> r.parked, <span class="ty">Some</span>(ns), clock), <span class="ty">None</span> =&gt; <span class="ty">Nil</span> }
+<a class="ln" id="L416" href="#L416">416</a>}
+<a class="ln" id="L417" href="#L417">417</a>
+<a class="ln" id="L418" href="#L418">418</a><span class="com">// One tick of namespace `ns` of the world in focus: the continuations due</span>
+<a class="ln" id="L419" href="#L419">419</a><span class="com">// now, then the planned systems phase by phase, then the tick counter.</span>
+<a class="ln" id="L420" href="#L420">420</a><span class="com">// Every transaction of the tick has ended by then, so the namespace keeps</span>
+<a class="ln" id="L421" href="#L421">421</a><span class="com">// only the revisions something still reads.</span>
+<a class="ln" id="L422" href="#L422">422</a><span class="kw">fn</span> <span class="fn">tick</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L423" href="#L423">423</a>  <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;schedule active&quot;</span>)
+<a class="ln" id="L424" href="#L424">424</a>  <span class="kw">let</span> clock := <a href="#L400"><span class="fn">clock_of</span></a>(&amp;e, ns)
+<a class="ln" id="L425" href="#L425">425</a>  <span class="kw">let</span> awake := <a href="#L101"><span class="fn">active</span></a>(&amp;e, ns, e.program.schedule.nodes)
+<a class="ln" id="L426" href="#L426">426</a>  <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;schedule plan&quot;</span>)
+<a class="ln" id="L427" href="#L427">427</a>  <span class="kw">let</span> ids := <a href="#L127"><span class="fn">planned</span></a>(&amp;<span class="kw">mut</span> e, clock, awake)
+<a class="ln" id="L428" href="#L428">428</a>  <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;wake&quot;</span>)
+<a class="ln" id="L429" href="#L429">429</a>  <span class="kw">let</span> due := <a href="#L413"><span class="fn">take_parked</span></a>(&amp;<span class="kw">mut</span> e, ns, clock)
+<a class="ln" id="L430" href="#L430">430</a>  <span class="com">// The versions this run reads with `query_in_world` are fixed here, at its start.</span>
+<a class="ln" id="L431" href="#L431">431</a>  e.reads := <a href="../src/across.taut.html#L91"><span class="fn">current_versions</span></a>(&amp;e)
+<a class="ln" id="L432" href="#L432">432</a>  <a href="#L396"><span class="fn">wake</span></a>(&amp;<span class="kw">mut</span> e, due)
+<a class="ln" id="L433" href="#L433">433</a>  <span class="kw">let</span> members := <span class="fn">phase_members</span>(&amp;e.program.schedule)
+<a class="ln" id="L434" href="#L434">434</a>  <a href="#L377"><span class="fn">run_phases</span></a>(&amp;<span class="kw">mut</span> e, ns, &amp;members, <a href="#L332"><span class="fn">phase_ids</span></a>(e.program.schedule.phases), ids)
+<a class="ln" id="L435" href="#L435">435</a>  <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;tick end&quot;</span>)
+<a class="ln" id="L436" href="#L436">436</a>  <a href="../src/across.taut.html#L58"><span class="fn">drop_material</span></a>(&amp;<span class="kw">mut</span> e, ns)
+<a class="ln" id="L437" href="#L437">437</a>  <span class="kw">var</span> tx := <a href="../src/driver.taut.html#L670"><span class="fn">open_tx</span></a>(&amp;e, ns)
+<a class="ln" id="L438" href="#L438">438</a>  <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) {
+<a class="ln" id="L439" href="#L439">439</a>    <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;the engine has no world in focus&quot;</span>)
+<a class="ln" id="L440" href="#L440">440</a>    <span class="ty">Some</span>(w) =&gt; <a href="#L42"><span class="fn">ok</span></a>(<a href="../src/stores/write.taut.html#L212"><span class="fn">advance_tick</span></a>(&amp;e.heap, &amp;w, &amp;<span class="kw">mut</span> tx))
+<a class="ln" id="L441" href="#L441">441</a>  }
+<a class="ln" id="L442" href="#L442">442</a>  <a href="../src/driver.taut.html#L677"><span class="fn">publish</span></a>(&amp;<span class="kw">mut</span> e, &amp;<span class="kw">mut</span> tx)
+<a class="ln" id="L443" href="#L443">443</a>  <a href="#L405"><span class="fn">forget_unread_here</span></a>(&amp;<span class="kw">mut</span> e, ns)
+<a class="ln" id="L444" href="#L444">444</a>}
+<a class="ln" id="L445" href="#L445">445</a>
+<a class="ln" id="L446" href="#L446">446</a><span class="com">// ---- before the tick: the declared entities and `ToteLoaded` -----------------------------</span>
+<a class="ln" id="L447" href="#L447">447</a>
+<a class="ln" id="L448" href="#L448">448</a><span class="kw">fn</span> <span class="fn">run_loaded</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">tote</span>: <span class="ty">Text</span>, <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L449" href="#L449">449</a>  <span class="kw">match</span> names {
+<a class="ln" id="L450" href="#L450">450</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L451" href="#L451">451</a>    <span class="ty">Cons</span>(name, rest) =&gt; {
+<a class="ln" id="L452" href="#L452">452</a>      <span class="kw">let</span> ns := <a href="../src/driver.taut.html#L1305"><span class="fn">trigger_namespace</span></a>(&amp;e.program.placements, <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e), name)
+<a class="ln" id="L453" href="#L453">453</a>      <a href="../src/driver.taut.html#L1234"><span class="fn">run_trigger</span></a>(&amp;<span class="kw">mut</span> e, ns, name, <a href="../src/driver.taut.html#L71"><span class="ty">Tote</span></a>(tote))
+<a class="ln" id="L454" href="#L454">454</a>      <a href="#L448"><span class="fn">run_loaded</span></a>(&amp;<span class="kw">mut</span> e, tote, rest)
+<a class="ln" id="L455" href="#L455">455</a>    }
+<a class="ln" id="L456" href="#L456">456</a>  }
+<a class="ln" id="L457" href="#L457">457</a>}
+<a class="ln" id="L458" href="#L458">458</a><span class="kw">fn</span> <span class="fn">loaded_each</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">totes</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L459" href="#L459">459</a>  <span class="kw">match</span> totes { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(t, rest) =&gt; { <a href="#L448"><span class="fn">run_loaded</span></a>(&amp;<span class="kw">mut</span> e, t, e.program.loaded); <a href="#L458"><span class="fn">loaded_each</span></a>(&amp;<span class="kw">mut</span> e, rest) } }
+<a class="ln" id="L460" href="#L460">460</a>}
+<a class="ln" id="L461" href="#L461">461</a>
+<a class="ln" id="L462" href="#L462">462</a><span class="com">// What is queued for main, delivered before its tick: first the judgement</span>
+<a class="ln" id="L463" href="#L463">463</a><span class="com">// point of placing the declarations (an execution with no body in the</span>
+<a class="ln" id="L464" href="#L464">464</a><span class="com">// primary whose facts are those of the placement; declarations.md 「宣言した</span>
+<a class="ln" id="L465" href="#L465">465</a><span class="com">// entity の出来事」), then `ToteLoaded` once per tote in package order, each</span>
+<a class="ln" id="L466" href="#L466">466</a><span class="com">// trigger in its own transaction.</span>
+<a class="ln" id="L467" href="#L467">467</a><span class="kw">fn</span> <span class="fn">deliver</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Unit</span> ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L468" href="#L468">468</a>  <span class="kw">let</span> facts := <a href="../src/stores/write.taut.html#L159"><span class="fn">take_declared</span></a>(&amp;<span class="kw">mut</span> e.declared, &amp;<span class="kw">mut</span> e.kept)
+<a class="ln" id="L469" href="#L469">469</a>  <span class="kw">match</span> facts {
+<a class="ln" id="L470" href="#L470">470</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L471" href="#L471">471</a>    _ =&gt; <span class="kw">match</span> e.listeners { <span class="ty">Nil</span> =&gt; {}, _ =&gt; { <span class="kw">let</span> ns := <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e); <a href="../src/driver.taut.html#L1240"><span class="fn">run_facts</span></a>(&amp;<span class="kw">mut</span> e, ns, <span class="str">&quot;thirsty::declarations&quot;</span>, facts) } }
+<a class="ln" id="L472" href="#L472">472</a>  }
+<a class="ln" id="L473" href="#L473">473</a>  <span class="kw">let</span> totes := e.loaded
+<a class="ln" id="L474" href="#L474">474</a>  e.loaded := <span class="ty">Nil</span>
+<a class="ln" id="L475" href="#L475">475</a>  <a href="#L458"><span class="fn">loaded_each</span></a>(&amp;<span class="kw">mut</span> e, totes)
+<a class="ln" id="L476" href="#L476">476</a>}
+<a class="ln" id="L477" href="#L477">477</a>
+<a class="ln" id="L478" href="#L478">478</a><span class="com">// ---- the step of a world -------------------------------------------------------------------</span>
+<a class="ln" id="L479" href="#L479">479</a>
+<a class="ln" id="L480" href="#L480">480</a><span class="com">// The active namespaces of the world in focus other than its primary, in</span>
+<a class="ln" id="L481" href="#L481">481</a><span class="com">// slot order.</span>
+<a class="ln" id="L482" href="#L482">482</a><span class="kw">fn</span> <span class="fn">active_namespaces</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">List</span>(u64) ! {div, overflow} {
+<a class="ln" id="L483" href="#L483">483</a>  <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) {
+<a class="ln" id="L484" href="#L484">484</a>    <span class="ty">None</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L485" href="#L485">485</a>    <span class="ty">Some</span>(w) =&gt; {
+<a class="ln" id="L486" href="#L486">486</a>      <span class="kw">var</span> ns := <a href="../src/stores/worlds.taut.html#L83"><span class="fn">store_pool_size</span></a>(&amp;w)
+<a class="ln" id="L487" href="#L487">487</a>      <span class="kw">var</span> out: <span class="ty">List</span>(u64) := <span class="ty">Nil</span>
+<a class="ln" id="L488" href="#L488">488</a>      <span class="kw">while</span> ns &gt; <span class="num">0</span> {
+<a class="ln" id="L489" href="#L489">489</a>        ns := ns - <span class="num">1</span>
+<a class="ln" id="L490" href="#L490">490</a>        <span class="kw">let</span> on := <span class="kw">match</span> <a href="../src/stores/worlds.taut.html#L84"><span class="fn">namespace_active</span></a>(&amp;w, ns) { <span class="ty">Some</span>(a) =&gt; a, <span class="ty">None</span> =&gt; <span class="kw">false</span> }
+<a class="ln" id="L491" href="#L491">491</a>        <span class="kw">if</span> on &amp;&amp; ns != <a href="../src/stores/worlds.taut.html#L82"><span class="fn">store_primary</span></a>(&amp;w) { out := <span class="ty">Cons</span>(ns, out) }
+<a class="ln" id="L492" href="#L492">492</a>      }
+<a class="ln" id="L493" href="#L493">493</a>      out
+<a class="ln" id="L494" href="#L494">494</a>    }
+<a class="ln" id="L495" href="#L495">495</a>  }
+<a class="ln" id="L496" href="#L496">496</a>}
+<a class="ln" id="L497" href="#L497">497</a><span class="kw">fn</span> <span class="fn">tick_each</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(u64)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L498" href="#L498">498</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(ns, rest) =&gt; { <a href="#L422"><span class="fn">tick</span></a>(&amp;<span class="kw">mut</span> e, ns); <a href="#L497"><span class="fn">tick_each</span></a>(&amp;<span class="kw">mut</span> e, rest) } }
+<a class="ln" id="L499" href="#L499">499</a>}
+<a class="ln" id="L500" href="#L500">500</a>
+<a class="ln" id="L501" href="#L501">501</a><span class="kw">fn</span> <span class="fn">only_named</span>(<span class="var">nodes</span>: &amp;<span class="ty">List</span>(<span class="ty">Node</span>), <span class="var">ids</span>: <span class="ty">List</span>(i64), <span class="var">names</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(i64) ! {run_failed} {
+<a class="ln" id="L502" href="#L502">502</a>  <span class="kw">match</span> ids {
+<a class="ln" id="L503" href="#L503">503</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L504" href="#L504">504</a>    <span class="ty">Cons</span>(id, rest) =&gt; {
+<a class="ln" id="L505" href="#L505">505</a>      <span class="kw">let</span> tail := <a href="#L501"><span class="fn">only_named</span></a>(nodes, rest, names)
+<a class="ln" id="L506" href="#L506">506</a>      <span class="kw">if</span> <a href="../src/driver.taut.html#L1314"><span class="fn">runs_paused</span></a>(names, <a href="#L110"><span class="fn">label</span></a>(nodes, id)) { <span class="ty">Cons</span>(id, tail) } <span class="kw">else</span> { tail }
+<a class="ln" id="L507" href="#L507">507</a>    }
+<a class="ln" id="L508" href="#L508">508</a>  }
+<a class="ln" id="L509" href="#L509">509</a>}
+<a class="ln" id="L510" href="#L510">510</a><span class="com">// The `while_paused` systems of namespace `ns`, as a tick would select them,</span>
+<a class="ln" id="L511" href="#L511">511</a><span class="com">// without advancing its tick.</span>
+<a class="ln" id="L512" href="#L512">512</a><span class="kw">fn</span> <span class="fn">paused_tick</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ns</span>: u64, <span class="var">names</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L513" href="#L513">513</a>  <span class="kw">let</span> clock := <a href="#L400"><span class="fn">clock_of</span></a>(&amp;e, ns)
+<a class="ln" id="L514" href="#L514">514</a>  <span class="kw">let</span> ids := <span class="kw">match</span> <span class="fn">plan_for_nodes</span>(e.program.schedule, clock, <a href="#L101"><span class="fn">active</span></a>(&amp;e, ns, e.program.schedule.nodes)) {
+<a class="ln" id="L515" href="#L515">515</a>    <span class="ty">PlanError</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;could not schedule namespace tick&quot;</span>)
+<a class="ln" id="L516" href="#L516">516</a>    <span class="ty">Plan</span>(p) =&gt; <span class="kw">match</span> p.body {
+<a class="ln" id="L517" href="#L517">517</a>      <span class="ty">ScheduleBody::Serial</span>(xs) =&gt; xs
+<a class="ln" id="L518" href="#L518">518</a>      <span class="ty">ScheduleBody::Scheduled</span>(steps) =&gt; <a href="#L113"><span class="fn">flatten</span></a>(steps)
+<a class="ln" id="L519" href="#L519">519</a>      <span class="ty">ScheduleBody::Speculative</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">run_failed</span>(<span class="str">&quot;unsupported speculative schedule&quot;</span>)
+<a class="ln" id="L520" href="#L520">520</a>    }
+<a class="ln" id="L521" href="#L521">521</a>  }
+<a class="ln" id="L522" href="#L522">522</a>  e.reads := <a href="../src/across.taut.html#L91"><span class="fn">current_versions</span></a>(&amp;e)
+<a class="ln" id="L523" href="#L523">523</a>  <span class="kw">let</span> chosen := <a href="#L501"><span class="fn">only_named</span></a>(&amp;e.program.schedule.nodes, ids, names)
+<a class="ln" id="L524" href="#L524">524</a>  <a href="#L175"><span class="fn">run_ids</span></a>(&amp;<span class="kw">mut</span> e, ns, chosen)
+<a class="ln" id="L525" href="#L525">525</a>  <a href="#L405"><span class="fn">forget_unread_here</span></a>(&amp;<span class="kw">mut</span> e, ns)
+<a class="ln" id="L526" href="#L526">526</a>}
+<a class="ln" id="L527" href="#L527">527</a><span class="kw">fn</span> <span class="fn">paused_each</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(u64), <span class="var">names</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L528" href="#L528">528</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(ns, rest) =&gt; { <a href="#L512"><span class="fn">paused_tick</span></a>(&amp;<span class="kw">mut</span> e, ns, names); <a href="#L527"><span class="fn">paused_each</span></a>(&amp;<span class="kw">mut</span> e, rest, names) } }
+<a class="ln" id="L529" href="#L529">529</a>}
+<a class="ln" id="L530" href="#L530">530</a><span class="kw">fn</span> <span class="fn">placed_somewhere</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">ns</span>: u64, <span class="var">count</span>: u64): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L531" href="#L531">531</a>  <span class="kw">if</span> ns &gt;= count { <span class="kw">false</span> } <span class="kw">else</span> { <a href="../src/driver.taut.html#L249"><span class="fn">placed</span></a>(&amp;e.program.placements, <a href="../src/engine.taut.html#L756"><span class="fn">here_id</span></a>(&amp;e), <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e), ns, name) || <a href="#L530"><span class="fn">placed_somewhere</span></a>(&amp;e, name, ns + <span class="num">1</span>, count) }
+<a class="ln" id="L532" href="#L532">532</a>}
+<a class="ln" id="L533" href="#L533">533</a><span class="com">// The `while_paused` systems placed in some namespace of the world in focus.</span>
+<a class="ln" id="L534" href="#L534">534</a><span class="kw">fn</span> <span class="fn">paused_systems_here</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L535" href="#L535">535</a>  <span class="kw">match</span> names {
+<a class="ln" id="L536" href="#L536">536</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L537" href="#L537">537</a>    <span class="ty">Cons</span>(n, rest) =&gt; {
+<a class="ln" id="L538" href="#L538">538</a>      <span class="kw">let</span> tail := <a href="#L534"><span class="fn">paused_systems_here</span></a>(&amp;e, rest)
+<a class="ln" id="L539" href="#L539">539</a>      <span class="kw">let</span> count := <span class="kw">match</span> <a href="../src/engine.taut.html#L755"><span class="fn">here_world</span></a>(&amp;e) { <span class="ty">Some</span>(w) =&gt; <a href="../src/stores/worlds.taut.html#L83"><span class="fn">store_pool_size</span></a>(&amp;w), <span class="ty">None</span> =&gt; <span class="num">0</span> }
+<a class="ln" id="L540" href="#L540">540</a>      <span class="kw">if</span> <span class="fn">not</span>(<a href="../src/across.taut.html#L156"><span class="fn">is_phase_trigger</span></a>(&amp;e.program.triggers, n)) &amp;&amp; <a href="#L530"><span class="fn">placed_somewhere</span></a>(&amp;e, n, <span class="num">0</span>, count) { <span class="ty">Cons</span>(n, tail) } <span class="kw">else</span> { tail }
+<a class="ln" id="L541" href="#L541">541</a>    }
+<a class="ln" id="L542" href="#L542">542</a>  }
+<a class="ln" id="L543" href="#L543">543</a>}
+<a class="ln" id="L544" href="#L544">544</a><span class="kw">fn</span> <span class="fn">any_system</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">names</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L545" href="#L545">545</a>  <span class="kw">match</span> names { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(n, rest) =&gt; <span class="fn">not</span>(<a href="../src/across.taut.html#L156"><span class="fn">is_phase_trigger</span></a>(&amp;e.program.triggers, n)) || <a href="#L544"><span class="fn">any_system</span></a>(&amp;e, rest) }
+<a class="ln" id="L546" href="#L546">546</a>}
+<a class="ln" id="L547" href="#L547">547</a>
+<a class="ln" id="L548" href="#L548">548</a><span class="com">// A paused world's step (worlds.md 「paused な world」). Its clock stays: no</span>
+<a class="ln" id="L549" href="#L549">549</a><span class="com">// tick passes, no phase ends (no `PhaseDone`), no parked continuation is</span>
+<a class="ln" id="L550" href="#L550">550</a><span class="com">// due. Syncs requested for it at the boundary apply. When some of its</span>
+<a class="ln" id="L551" href="#L551">551</a><span class="com">// systems are marked `while_paused`, the values sent to it arrive (they are</span>
+<a class="ln" id="L552" href="#L552">552</a><span class="com">// theirs to read with `world_inbox` during this step) and those systems run</span>
+<a class="ln" id="L553" href="#L553">553</a><span class="com">// once in each active namespace, the primary first, in schedule order. Then</span>
+<a class="ln" id="L554" href="#L554">554</a><span class="com">// the requests of the step apply; a `resume_world` among them makes the</span>
+<a class="ln" id="L555" href="#L555">555</a><span class="com">// world's next step a normal one. A world with nothing of this costs</span>
+<a class="ln" id="L556" href="#L556">556</a><span class="com">// nothing: its inbox waits for it.</span>
+<a class="ln" id="L557" href="#L557">557</a><span class="kw">fn</span> <span class="fn">paused_step</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">wi</span>: u64, <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L558" href="#L558">558</a>  <span class="kw">if</span> <a href="../src/across.taut.html#L842"><span class="fn">has_requests</span></a>(&amp;e, id) || <a href="#L544"><span class="fn">any_system</span></a>(&amp;e, &amp;e.program.while_paused) {
+<a class="ln" id="L559" href="#L559">559</a>    <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;boundary&quot;</span>)
+<a class="ln" id="L560" href="#L560">560</a>    <a href="../src/across.taut.html#L849"><span class="fn">apply_boundary</span></a>(&amp;<span class="kw">mut</span> e, wi)
+<a class="ln" id="L561" href="#L561">561</a>    e.at := wi
+<a class="ln" id="L562" href="#L562">562</a>    <span class="kw">let</span> names := <a href="#L534"><span class="fn">paused_systems_here</span></a>(&amp;e, e.program.while_paused)
+<a class="ln" id="L563" href="#L563">563</a>    <span class="kw">match</span> names {
+<a class="ln" id="L564" href="#L564">564</a>      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L565" href="#L565">565</a>      _ =&gt; {
+<a class="ln" id="L566" href="#L566">566</a>        <a href="../src/across.taut.html#L551"><span class="fn">arrive</span></a>(&amp;<span class="kw">mut</span> e, id)
+<a class="ln" id="L567" href="#L567">567</a>        <span class="kw">let</span> primary := <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e)
+<a class="ln" id="L568" href="#L568">568</a>        <a href="#L512"><span class="fn">paused_tick</span></a>(&amp;<span class="kw">mut</span> e, primary, &amp;names)
+<a class="ln" id="L569" href="#L569">569</a>        <span class="kw">let</span> others := <a href="#L482"><span class="fn">active_namespaces</span></a>(&amp;e)
+<a class="ln" id="L570" href="#L570">570</a>        <a href="#L527"><span class="fn">paused_each</span></a>(&amp;<span class="kw">mut</span> e, others, &amp;names)
+<a class="ln" id="L571" href="#L571">571</a>      }
+<a class="ln" id="L572" href="#L572">572</a>    }
+<a class="ln" id="L573" href="#L573">573</a>    <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;syncs&quot;</span>)
+<a class="ln" id="L574" href="#L574">574</a>    <a href="../src/across.taut.html#L859"><span class="fn">apply_step_end</span></a>(&amp;<span class="kw">mut</span> e, wi)
+<a class="ln" id="L575" href="#L575">575</a>  }
+<a class="ln" id="L576" href="#L576">576</a>}
+<a class="ln" id="L577" href="#L577">577</a>
+<a class="ln" id="L578" href="#L578">578</a><span class="com">// One step of world `wi`: its released trigger remainders and due</span>
+<a class="ln" id="L579" href="#L579">579</a><span class="com">// continuations, then its placed systems phase by phase, in every active</span>
+<a class="ln" id="L580" href="#L580">580</a><span class="com">// namespace at the same tick, the primary first and the others in slot</span>
+<a class="ln" id="L581" href="#L581">581</a><span class="com">// order (namespaces.md); a paused world takes a paused step instead.</span>
+<a class="ln" id="L582" href="#L582">582</a><span class="kw">fn</span> <span class="fn">step_world</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">wi</span>: u64): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L583" href="#L583">583</a>  <span class="kw">let</span> found: <span class="ty">Option</span>(<span class="ty">Text</span> × <span class="ty">Bool</span>) := <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, wi) { <span class="ty">Some</span>(r) =&gt; <span class="ty">Some</span>(#(r.id, r.paused)), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L584" href="#L584">584</a>  <span class="kw">match</span> found {
+<a class="ln" id="L585" href="#L585">585</a>    <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L586" href="#L586">586</a>    <span class="ty">Some</span>(w) =&gt; <span class="kw">if</span> w.snd { <a href="#L557"><span class="fn">paused_step</span></a>(&amp;<span class="kw">mut</span> e, wi, w.fst) } <span class="kw">else</span> {
+<a class="ln" id="L587" href="#L587">587</a>      <span class="com">// Syncs a PhaseDone trigger requested for this world apply at this boundary.</span>
+<a class="ln" id="L588" href="#L588">588</a>      <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;boundary&quot;</span>)
+<a class="ln" id="L589" href="#L589">589</a>      <a href="../src/across.taut.html#L849"><span class="fn">apply_boundary</span></a>(&amp;<span class="kw">mut</span> e, wi)
+<a class="ln" id="L590" href="#L590">590</a>      e.at := wi
+<a class="ln" id="L591" href="#L591">591</a>      <span class="com">// Inputs sent to this world are applied at this tick boundary.</span>
+<a class="ln" id="L592" href="#L592">592</a>      <a href="../src/across.taut.html#L551"><span class="fn">arrive</span></a>(&amp;<span class="kw">mut</span> e, w.fst)
+<a class="ln" id="L593" href="#L593">593</a>      <span class="kw">if</span> wi == <span class="num">0</span> { <a href="#L467"><span class="fn">deliver</span></a>(&amp;<span class="kw">mut</span> e) }
+<a class="ln" id="L594" href="#L594">594</a>      <span class="kw">let</span> primary := <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e)
+<a class="ln" id="L595" href="#L595">595</a>      <span class="com">// No namespace becomes active or inactive before the step ends.</span>
+<a class="ln" id="L596" href="#L596">596</a>      <span class="kw">let</span> others := <a href="#L482"><span class="fn">active_namespaces</span></a>(&amp;e)
+<a class="ln" id="L597" href="#L597">597</a>      e.share_now := e.share &amp;&amp; others != <span class="ty">Nil</span> &amp;&amp; <span class="kw">match</span> e.trace { <span class="ty">None</span> =&gt; <span class="kw">true</span>, <span class="ty">Some</span>(_) =&gt; <span class="kw">false</span> }
+<a class="ln" id="L598" href="#L598">598</a>      <a href="#L422"><span class="fn">tick</span></a>(&amp;<span class="kw">mut</span> e, primary)
+<a class="ln" id="L599" href="#L599">599</a>      <a href="#L497"><span class="fn">tick_each</span></a>(&amp;<span class="kw">mut</span> e, others)
+<a class="ln" id="L600" href="#L600">600</a>      e.share_now := <span class="kw">false</span>
+<a class="ln" id="L601" href="#L601">601</a>      <a href="#L240"><span class="fn">forget_done</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L602" href="#L602">602</a>      <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;syncs&quot;</span>)
+<a class="ln" id="L603" href="#L603">603</a>      <a href="../src/across.taut.html#L859"><span class="fn">apply_step_end</span></a>(&amp;<span class="kw">mut</span> e, wi)
+<a class="ln" id="L604" href="#L604">604</a>    }
+<a class="ln" id="L605" href="#L605">605</a>  }
+<a class="ln" id="L606" href="#L606">606</a>}
+<a class="ln" id="L607" href="#L607">607</a>
+<a class="ln" id="L608" href="#L608">608</a><span class="com">// ---- advance -------------------------------------------------------------------------------</span>
+<a class="ln" id="L609" href="#L609">609</a>
+<a class="ln" id="L610" href="#L610">610</a><span class="com">// The worlds other than `main` that follow its ticks, or run free, in</span>
+<a class="ln" id="L611" href="#L611">611</a><span class="com">// registration order.</span>
+<a class="ln" id="L612" href="#L612">612</a><span class="kw">fn</span> <span class="fn">worlds_running</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">free</span>: <span class="ty">Bool</span>): <span class="ty">List</span>(u64) ! {div, overflow} {
+<a class="ln" id="L613" href="#L613">613</a>  <span class="kw">var</span> i := <span class="fn">Vec::len</span>(&amp;e.worlds)
+<a class="ln" id="L614" href="#L614">614</a>  <span class="kw">var</span> out: <span class="ty">List</span>(u64) := <span class="ty">Nil</span>
+<a class="ln" id="L615" href="#L615">615</a>  <span class="kw">while</span> i &gt; <span class="num">1</span> {
+<a class="ln" id="L616" href="#L616">616</a>    i := i - <span class="num">1</span>
+<a class="ln" id="L617" href="#L617">617</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, i) { <span class="ty">Some</span>(r) =&gt; { <span class="kw">if</span> r.free == free { out := <span class="ty">Cons</span>(i, out) } }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L618" href="#L618">618</a>  }
+<a class="ln" id="L619" href="#L619">619</a>  out
+<a class="ln" id="L620" href="#L620">620</a>}
+<a class="ln" id="L621" href="#L621">621</a><span class="kw">fn</span> <span class="fn">step_each</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(u64)): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L622" href="#L622">622</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(wi, rest) =&gt; { <a href="#L582"><span class="fn">step_world</span></a>(&amp;<span class="kw">mut</span> e, wi); <a href="#L621"><span class="fn">step_each</span></a>(&amp;<span class="kw">mut</span> e, rest) } }
+<a class="ln" id="L623" href="#L623">623</a>}
+<a class="ln" id="L624" href="#L624">624</a><span class="kw">fn</span> <span class="fn">still_running</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(u64)): <span class="ty">List</span>(u64) {
+<a class="ln" id="L625" href="#L625">625</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L626" href="#L626">626</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L627" href="#L627">627</a>    <span class="ty">Cons</span>(wi, rest) =&gt; {
+<a class="ln" id="L628" href="#L628">628</a>      <span class="kw">let</span> tail := <a href="#L624"><span class="fn">still_running</span></a>(&amp;e, rest)
+<a class="ln" id="L629" href="#L629">629</a>      <span class="kw">if</span> <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, wi) { <span class="ty">Some</span>(r) =&gt; r.paused, <span class="ty">None</span> =&gt; <span class="kw">true</span> } { tail } <span class="kw">else</span> { <span class="ty">Cons</span>(wi, tail) }
+<a class="ln" id="L630" href="#L630">630</a>    }
+<a class="ln" id="L631" href="#L631">631</a>  }
+<a class="ln" id="L632" href="#L632">632</a>}
+<a class="ln" id="L633" href="#L633">633</a><span class="com">// `left` rounds, each one step of every free-running world in `ids` that is</span>
+<a class="ln" id="L634" href="#L634">634</a><span class="com">// not paused, in registration order. A paused world takes one paused step</span>
+<a class="ln" id="L635" href="#L635">635</a><span class="com">// per tick of main: the later rounds skip the worlds that are still paused.</span>
+<a class="ln" id="L636" href="#L636">636</a><span class="kw">fn</span> <span class="fn">free_rounds</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ids</span>: <span class="ty">List</span>(u64), <span class="var">left</span>: <span class="ty">Nat</span>): <span class="ty">Unit</span> ! {run_failed, div, overflow, divzero, prof_clock} {
+<a class="ln" id="L637" href="#L637">637</a>  <span class="kw">match</span> ids {
+<a class="ln" id="L638" href="#L638">638</a>    <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L639" href="#L639">639</a>    _ =&gt; <span class="kw">match</span> left {
+<a class="ln" id="L640" href="#L640">640</a>      <span class="ty">Zero</span> =&gt; {}
+<a class="ln" id="L641" href="#L641">641</a>      <span class="ty">Succ</span>(n) =&gt; {
+<a class="ln" id="L642" href="#L642">642</a>        <a href="#L621"><span class="fn">step_each</span></a>(&amp;<span class="kw">mut</span> e, ids)
+<a class="ln" id="L643" href="#L643">643</a>        e.at := <span class="num">0</span>
+<a class="ln" id="L644" href="#L644">644</a>        <span class="kw">let</span> rest := <a href="#L624"><span class="fn">still_running</span></a>(&amp;e, ids)
+<a class="ln" id="L645" href="#L645">645</a>        <a href="#L636"><span class="fn">free_rounds</span></a>(&amp;<span class="kw">mut</span> e, rest, n)
+<a class="ln" id="L646" href="#L646">646</a>      }
+<a class="ln" id="L647" href="#L647">647</a>    }
+<a class="ln" id="L648" href="#L648">648</a>  }
+<a class="ln" id="L649" href="#L649">649</a>}
+<a class="ln" id="L650" href="#L650">650</a>
+<a class="ln" id="L651" href="#L651">651</a><span class="kw">fn</span> <span class="fn">nothing_kept</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L652" href="#L652">652</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L653" href="#L653">653</a>  <span class="kw">var</span> none := <span class="kw">true</span>
+<a class="ln" id="L654" href="#L654">654</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;e.worlds) {
+<a class="ln" id="L655" href="#L655">655</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, i) { <span class="ty">Some</span>(r) =&gt; { <span class="kw">if</span> r.material != <span class="ty">Nil</span> || r.held != <span class="ty">Nil</span> { none := <span class="kw">false</span> } }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L656" href="#L656">656</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L657" href="#L657">657</a>  }
+<a class="ln" id="L658" href="#L658">658</a>  none
+<a class="ln" id="L659" href="#L659">659</a>}
+<a class="ln" id="L660" href="#L660">660</a><span class="com">// A step has ended: what it set aside is freed, the presented values a later</span>
+<a class="ln" id="L661" href="#L661">661</a><span class="com">// one replaced, and the boxes of the values before once no trigger material</span>
+<a class="ln" id="L662" href="#L662">662</a><span class="com">// and no held fact refers to them.</span>
+<a class="ln" id="L663" href="#L663">663</a><span class="kw">fn</span> <span class="fn">end_step</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L664" href="#L664">664</a>  <a href="../src/across.taut.html#L537"><span class="fn">release_aside</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L665" href="#L665">665</a>  <a href="../src/engine.taut.html#L969"><span class="fn">retain_generations</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L666" href="#L666">666</a>  <span class="com">// Nothing can take a presented value back now: only the latest of each</span>
+<a class="ln" id="L667" href="#L667">667</a>  <span class="com">// world is kept for the host.</span>
+<a class="ln" id="L668" href="#L668">668</a>  <span class="kw">let</span> presented := e.frames
+<a class="ln" id="L669" href="#L669">669</a>  e.frames := <span class="ty">Nil</span>
+<a class="ln" id="L670" href="#L670">670</a>  e.frames := <span class="kw">match</span> <span class="fn">generation_image</span>(&amp;e.host, e.generation.id) {
+<a class="ln" id="L671" href="#L671">671</a>    <span class="ty">Some</span>(img) =&gt; <a href="../src/render.taut.html#L61"><span class="fn">latest_frames</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;<span class="kw">mut</span> e.pool, &amp;img.types, presented)
+<a class="ln" id="L672" href="#L672">672</a>    <span class="ty">None</span> =&gt; presented
+<a class="ln" id="L673" href="#L673">673</a>  }
+<a class="ln" id="L674" href="#L674">674</a>  <span class="kw">if</span> <a href="#L651"><span class="fn">nothing_kept</span></a>(&amp;e) {
+<a class="ln" id="L675" href="#L675">675</a>    <span class="kw">match</span> <span class="fn">generation_image</span>(&amp;e.host, e.generation.id) {
+<a class="ln" id="L676" href="#L676">676</a>      <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L677" href="#L677">677</a>      <span class="ty">Some</span>(img) =&gt; { <span class="kw">let</span> freed := <a href="../src/stores/write.taut.html#L157"><span class="fn">drop_kept</span></a>(&amp;<span class="kw">mut</span> e.heap, &amp;<span class="kw">mut</span> e.pool, &amp;img.types, &amp;e.generation.map, &amp;<span class="kw">mut</span> e.kept) }
+<a class="ln" id="L678" href="#L678">678</a>    }
+<a class="ln" id="L679" href="#L679">679</a>  }
+<a class="ln" id="L680" href="#L680">680</a>}
+<a class="ln" id="L681" href="#L681">681</a>
+<a class="ln" id="L682" href="#L682">682</a><span class="kw">fn</span> <span class="fn">advance_body</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow, divzero, prof_clock} {
+<a class="ln" id="L683" href="#L683">683</a>  e.at := <span class="num">0</span>
+<a class="ln" id="L684" href="#L684">684</a>  e.step_mark := <span class="fn">ticket_mark</span>(&amp;e.host)
+<a class="ln" id="L685" href="#L685">685</a>  <span class="com">// Kept with the diagnostics and what tools were shown of the step before: a</span>
+<a class="ln" id="L686" href="#L686">686</a>  <span class="com">// failing step leaves them as they were.</span>
+<a class="ln" id="L687" href="#L687">687</a>  <span class="kw">let</span> g := <a href="../src/driver.taut.html#L955"><span class="fn">guard_open</span></a>(&amp;<span class="kw">mut</span> e, <span class="kw">true</span>)
+<a class="ln" id="L688" href="#L688">688</a>  e.diagnostics := <span class="ty">Nil</span>
+<a class="ln" id="L689" href="#L689">689</a>  e.observations := <span class="ty">Nil</span>
+<a class="ln" id="L690" href="#L690">690</a>  <span class="kw">let</span> out: <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) := <span class="kw">handle</span> {
+<a class="ln" id="L691" href="#L691">691</a>    <a href="#L582"><span class="fn">step_world</span></a>(&amp;<span class="kw">mut</span> e, <span class="num">0</span>)
+<a class="ln" id="L692" href="#L692">692</a>    e.at := <span class="num">0</span>
+<a class="ln" id="L693" href="#L693">693</a>    <span class="kw">let</span> following := <a href="#L612"><span class="fn">worlds_running</span></a>(&amp;e, <span class="kw">false</span>)
+<a class="ln" id="L694" href="#L694">694</a>    <a href="#L621"><span class="fn">step_each</span></a>(&amp;<span class="kw">mut</span> e, following)
+<a class="ln" id="L695" href="#L695">695</a>    e.at := <span class="num">0</span>
+<a class="ln" id="L696" href="#L696">696</a>    <span class="kw">let</span> free := <a href="#L612"><span class="fn">worlds_running</span></a>(&amp;e, <span class="kw">true</span>)
+<a class="ln" id="L697" href="#L697">697</a>    <span class="kw">let</span> rounds := e.program.project.free_steps
+<a class="ln" id="L698" href="#L698">698</a>    <a href="#L636"><span class="fn">free_rounds</span></a>(&amp;<span class="kw">mut</span> e, free, rounds)
+<a class="ln" id="L699" href="#L699">699</a>    <span class="ty">Ok</span>(())
+<a class="ln" id="L700" href="#L700">700</a>  } <span class="kw">with</span> { <span class="fn">run_failed</span>(m) =&gt; <span class="ty">Err</span>(m) }
+<a class="ln" id="L701" href="#L701">701</a>  e.at := <span class="num">0</span>
+<a class="ln" id="L702" href="#L702">702</a>  <span class="com">// A failing system stops the engine: what the step published, parked,</span>
+<a class="ln" id="L703" href="#L703">703</a>  <span class="com">// woke and requested in any world is taken back.</span>
+<a class="ln" id="L704" href="#L704">704</a>  <span class="com">// A failing step leaves the runs it kept for sharing.</span>
+<a class="ln" id="L705" href="#L705">705</a>  e.share_now := <span class="kw">false</span>
+<a class="ln" id="L706" href="#L706">706</a>  <a href="#L240"><span class="fn">forget_done</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L707" href="#L707">707</a>  <span class="kw">let</span> problems := <a href="../src/driver.taut.html#L1024"><span class="fn">guard_close</span></a>(&amp;<span class="kw">mut</span> e, g, <span class="kw">match</span> out { <span class="ty">Ok</span>(_) =&gt; <span class="kw">false</span>, <span class="ty">Err</span>(_) =&gt; <span class="kw">true</span> })
+<a class="ln" id="L708" href="#L708">708</a>  <a href="#L663"><span class="fn">end_step</span></a>(&amp;<span class="kw">mut</span> e)
+<a class="ln" id="L709" href="#L709">709</a>  <a href="#L38"><span class="fn">at</span></a>(&amp;<span class="kw">mut</span> e, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;other&quot;</span>)
+<a class="ln" id="L710" href="#L710">710</a>  <span class="kw">match</span> out {
+<a class="ln" id="L711" href="#L711">711</a>    <span class="ty">Ok</span>(_) =&gt; <span class="ty">Ok</span>(())
+<a class="ln" id="L712" href="#L712">712</a>    <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(<span class="kw">match</span> problems { <span class="ty">Nil</span> =&gt; m, _ =&gt; <span class="fn">Text::join</span>(<span class="str">&quot;; &quot;</span>, <span class="ty">Cons</span>(m, problems)) })
+<a class="ln" id="L713" href="#L713">713</a>  }
+<a class="ln" id="L714" href="#L714">714</a>}
+<a class="ln" id="L715" href="#L715">715</a>
+<a class="ln" id="L716" href="#L716">716</a><span class="com">// Steps `main`, then each other registered world that follows main's ticks</span>
+<a class="ln" id="L717" href="#L717">717</a><span class="com">// once, in registration order, then every free-running world</span>
+<a class="ln" id="L718" href="#L718">718</a><span class="com">// `simulation.free-steps-per-tick` times (concurrency.md 「今の実装」). Ends</span>
+<a class="ln" id="L719" href="#L719">719</a><span class="com">// with `main` in focus. `Err`: a system failed (or the content needs what is</span>
+<a class="ln" id="L720" href="#L720">720</a><span class="com">// not implemented here) and the engine does not go on.</span>
+<a class="ln" id="L721" href="#L721">721</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">advance</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow, divzero} {
+<a class="ln" id="L722" href="#L722">722</a>  <span class="kw">handle</span> { <a href="#L682"><span class="fn">advance_body</span></a>(&amp;<span class="kw">mut</span> e) } <span class="kw">with</span> { <span class="fn">prof_clock</span>(), k =&gt; <span class="fn">k</span>(<span class="num">0</span>) }
+<a class="ln" id="L723" href="#L723">723</a>}
+<a class="ln" id="L724" href="#L724">724</a><span class="com">// The same, timing the tick when the engine's profile is on (src/profile.taut).</span>
+<a class="ln" id="L725" href="#L725">725</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">advance_profiled</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Result</span>(<span class="ty">Unit</span>, <span class="ty">Text</span>) ! {div, overflow, divzero, monotonic_clock} {
+<a class="ln" id="L726" href="#L726">726</a>  <span class="kw">handle</span> { <a href="#L682"><span class="fn">advance_body</span></a>(&amp;<span class="kw">mut</span> e) } <span class="kw">with</span> { <span class="fn">prof_clock</span>(), k =&gt; <span class="fn">k</span>(<span class="kw">perform</span> <span class="fn">monotonic_clock</span>()) }
+<a class="ln" id="L727" href="#L727">727</a>}
+<a class="ln" id="L728" href="#L728">728</a>
+<a class="ln" id="L729" href="#L729">729</a><span class="com">// Turns the profile on or off; on, it starts timing now.</span>
+<a class="ln" id="L730" href="#L730">730</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_start</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">on</span>: <span class="ty">Bool</span>): <span class="ty">Unit</span> ! {monotonic_clock} {
+<a class="ln" id="L731" href="#L731">731</a>  e.prof := <span class="kw">if</span> on { <a href="../src/profile.taut.html#L46"><span class="fn">prof_from</span></a>(<span class="kw">perform</span> <span class="fn">monotonic_clock</span>()) } <span class="kw">else</span> { <a href="../src/profile.taut.html#L41"><span class="fn">prof_new</span></a>(<span class="kw">false</span>) }
+<a class="ln" id="L732" href="#L732">732</a>}
+<a class="ln" id="L733" href="#L733">733</a><span class="com">// The profile so far; the engine's is emptied and keeps timing.</span>
+<a class="ln" id="L734" href="#L734">734</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">prof_take</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/profile.taut.html#L29"><span class="ty">Prof</span></a> ! {div, monotonic_clock} {
+<a class="ln" id="L735" href="#L735">735</a>  <span class="kw">if</span> e.prof.on { e.prof := <span class="kw">handle</span> { <a href="../src/profile.taut.html#L68"><span class="fn">prof_switch</span></a>(e.prof, <span class="str">&quot;engine&quot;</span>, <span class="str">&quot;loop&quot;</span>) } <span class="kw">with</span> { <span class="fn">prof_clock</span>(), k =&gt; <span class="fn">k</span>(<span class="kw">perform</span> <span class="fn">monotonic_clock</span>()) } }
+<a class="ln" id="L736" href="#L736">736</a>  <span class="kw">let</span> p := e.prof
+<a class="ln" id="L737" href="#L737">737</a>  e.prof := <a href="../src/profile.taut.html#L145"><span class="fn">prof_cleared</span></a>(p)
+<a class="ln" id="L738" href="#L738">738</a>  p
+<a class="ln" id="L739" href="#L739">739</a>}
+<a class="ln" id="L740" href="#L740">740</a>
+<a class="ln" id="L741" href="#L741">741</a><span class="com">// Whether standing system `name` would start in namespace `ns` of world</span>
+<a class="ln" id="L742" href="#L742">742</a><span class="com">// `world` now: its placement and its run rule (namespaces.md 「配置」),</span>
+<a class="ln" id="L743" href="#L743">743</a><span class="com">// decided the way a tick decides it (tests and tools).</span>
+<a class="ln" id="L744" href="#L744">744</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">starts_in</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">world</span>: <span class="ty">Text</span>, <span class="var">ns</span>: <span class="ty">Text</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Result</span>(<span class="ty">Bool</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L745" href="#L745">745</a>  <span class="kw">match</span> #(<span class="fn">world_index</span>(&amp;e, world), <a href="../src/content.taut.html#L196"><span class="fn">namespace_in</span></a>(&amp;e.program.registered, world, ns)) {
+<a class="ln" id="L746" href="#L746">746</a>    #(<span class="ty">Some</span>(wi), <span class="ty">Some</span>(found)) =&gt; {
+<a class="ln" id="L747" href="#L747">747</a>      <span class="kw">let</span> focus := e.at
+<a class="ln" id="L748" href="#L748">748</a>      e.at := wi
+<a class="ln" id="L749" href="#L749">749</a>      <span class="kw">let</span> slot := <span class="fn">U64::of_nat</span>(found.slot)
+<a class="ln" id="L750" href="#L750">750</a>      <span class="kw">let</span> out: <span class="ty">Result</span>(<span class="ty">Bool</span>, <span class="ty">Text</span>) := <span class="kw">handle</span> {
+<a class="ln" id="L751" href="#L751">751</a>        <span class="ty">Ok</span>(<a href="../src/driver.taut.html#L249"><span class="fn">placed</span></a>(&amp;e.program.placements, <a href="../src/engine.taut.html#L756"><span class="fn">here_id</span></a>(&amp;e), <a href="../src/engine.taut.html#L758"><span class="fn">here_primary</span></a>(&amp;e), slot, name) &amp;&amp; <a href="#L70"><span class="fn">starts</span></a>(&amp;e, slot, name))
+<a class="ln" id="L752" href="#L752">752</a>      } <span class="kw">with</span> { <span class="fn">run_failed</span>(m) =&gt; <span class="ty">Err</span>(m) }
+<a class="ln" id="L753" href="#L753">753</a>      e.at := focus
+<a class="ln" id="L754" href="#L754">754</a>      out
+<a class="ln" id="L755" href="#L755">755</a>    }
+<a class="ln" id="L756" href="#L756">756</a>    _ =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown namespace &quot;</span>, ns))
+<a class="ln" id="L757" href="#L757">757</a>  }
+<a class="ln" id="L758" href="#L758">758</a>}
+</code></pre>
+</html>

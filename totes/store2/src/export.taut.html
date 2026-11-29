@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/export.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/export.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::list
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;value.taut&quot;</span> { <span class="ty">Value</span>, <span class="ty">TypeKey</span>, <span class="ty">Registry</span>, key_of, state_name, word_at, words_list }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;chunk.taut&quot;</span> { <span class="ty">Row</span>, has, chunk_row }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;pages.taut&quot;</span> { page_at, page_count }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;version.taut&quot;</span> { <span class="ty">Version</span>, <span class="ty">Cell</span>, arch_at, arch_count, arch_row, type_list, ids_of }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;nodes.taut&quot;</span> { at, size }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// A save names every type by its public key and schema version, in this</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// order: each archetype in archetype order (empty ones too), then its living rows in row order,</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// each with its components in type order. World type numbers and stamps</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// never leave the store.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Saved</span>(<span class="ty">A</span>: <span class="ty">Shared</span>) {
+<a class="ln" id="L15" href="#L15">15</a>  <span class="ty">SavedArchetype</span>(<span class="ty">List</span>(<a href="../../../totes/store2/src/value.taut.html#L14"><span class="ty">TypeKey</span></a>)), <span class="ty">SavedEntity</span>(u64), <span class="ty">SavedComponent</span>(<a href="../../../totes/store2/src/value.taut.html#L14"><span class="ty">TypeKey</span></a>, u64, <span class="ty">A</span>)
+<a class="ln" id="L16" href="#L16">16</a>}
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">SavedState</span>(<span class="ty">A</span>: <span class="ty">Shared</span>) { owner: <span class="ty">Text</span>, key: <a href="../../../totes/store2/src/value.taut.html#L14"><span class="ty">TypeKey</span></a>, version: u64, value: <span class="ty">A</span> }
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">keys_of</span>(<span class="var">r</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L19"><span class="ty">Registry</span></a>, <span class="var">types</span>: <span class="ty">List</span>(u64)): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="../../../totes/store2/src/value.taut.html#L14"><span class="ty">TypeKey</span></a>), <span class="ty">Text</span>) {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> types {
+<a class="ln" id="L21" href="#L21">21</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L22" href="#L22">22</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">match</span> <a href="../../../totes/store2/src/value.taut.html#L52"><span class="fn">key_of</span></a>(&amp;r, t) {
+<a class="ln" id="L23" href="#L23">23</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;a stored column type has no public type ID&quot;</span>)
+<a class="ln" id="L24" href="#L24">24</a>      <span class="ty">Some</span>(k) =&gt; <span class="kw">match</span> <a href="#L19"><span class="fn">keys_of</span></a>(&amp;r, rest) { <span class="ty">Ok</span>(ks) =&gt; <span class="ty">Ok</span>(<span class="ty">Cons</span>(k, ks)), <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e) }
+<a class="ln" id="L25" href="#L25">25</a>    }
+<a class="ln" id="L26" href="#L26">26</a>  }
+<a class="ln" id="L27" href="#L27">27</a>}
+<a class="ln" id="L28" href="#L28">28</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rev_export</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(<span class="var">r</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L19"><span class="ty">Registry</span></a>, <span class="var">v</span>: &amp;<a href="../../../totes/store2/src/version.taut.html#L20"><span class="ty">Version</span></a>, <span class="var">encode</span>: (u64, &amp;<a href="../../../totes/store2/src/value.taut.html#L10"><span class="ty">Value</span></a>) -&gt; <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow}): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L14"><span class="ty">Saved</span></a>(<span class="ty">A</span>)), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L29" href="#L29">29</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<a href="#L14"><span class="ty">Saved</span></a>(<span class="ty">A</span>)) := <span class="ty">Nil</span>
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">var</span> a: u64 := <span class="num">0</span>
+<a class="ln" id="L32" href="#L32">32</a>  <span class="kw">while</span> a &lt; <a href="../../../totes/store2/src/version.taut.html#L35"><span class="fn">arch_count</span></a>(&amp;v) &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L33" href="#L33">33</a>    <span class="kw">match</span> <a href="../../../totes/store2/src/version.taut.html#L36"><span class="fn">arch_at</span></a>(&amp;v, a) {
+<a class="ln" id="L34" href="#L34">34</a>      <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L35" href="#L35">35</a>      <span class="ty">Some</span>(x) =&gt; {
+<a class="ln" id="L36" href="#L36">36</a>        <span class="kw">let</span> types := <a href="../../../totes/store2/src/version.taut.html#L37"><span class="fn">type_list</span></a>(&amp;x.types)
+<a class="ln" id="L37" href="#L37">37</a>        <span class="kw">match</span> <a href="#L19"><span class="fn">keys_of</span></a>(&amp;r, types) {
+<a class="ln" id="L38" href="#L38">38</a>          <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }
+<a class="ln" id="L39" href="#L39">39</a>          <span class="ty">Ok</span>(keys) =&gt; {
+<a class="ln" id="L40" href="#L40">40</a>            out := <span class="ty">Cons</span>(<a href="#L15"><span class="ty">SavedArchetype</span></a>(keys), out)
+<a class="ln" id="L41" href="#L41">41</a>            <span class="com">// Page by page: the page's chunks are taken once, then each</span>
+<a class="ln" id="L42" href="#L42">42</a>            <span class="com">// living row's components are read from them.</span>
+<a class="ln" id="L43" href="#L43">43</a>            <span class="kw">let</span> ncols := <span class="fn">Vec::len</span>(&amp;x.types)
+<a class="ln" id="L44" href="#L44">44</a>            <span class="kw">var</span> pi: u64 := <span class="num">0</span>
+<a class="ln" id="L45" href="#L45">45</a>            <span class="kw">while</span> pi * <span class="num">64</span> &lt; x.rows &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L46" href="#L46">46</a>              <span class="kw">match</span> <a href="../../../totes/store2/src/pages.taut.html#L18"><span class="fn">page_at</span></a>(&amp;x.pages, pi) {
+<a class="ln" id="L47" href="#L47">47</a>                <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L48" href="#L48">48</a>                <span class="ty">Some</span>(p) =&gt; <span class="kw">match</span> <a href="../../../totes/store2/src/version.taut.html#L45"><span class="fn">ids_of</span></a>(&amp;p) {
+<a class="ln" id="L49" href="#L49">49</a>                  <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L50" href="#L50">50</a>                  <span class="ty">Some</span>(idc) =&gt; {
+<a class="ln" id="L51" href="#L51">51</a>                    <span class="kw">var</span> slot: u64 := <span class="num">0</span>
+<a class="ln" id="L52" href="#L52">52</a>                    <span class="kw">while</span> slot &lt; <span class="num">64</span> &amp;&amp; pi * <span class="num">64</span> + slot &lt; x.rows &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L53" href="#L53">53</a>                      <span class="kw">if</span> <a href="../../../totes/store2/src/chunk.taut.html#L33"><span class="fn">has</span></a>(idc.present, slot) {
+<a class="ln" id="L54" href="#L54">54</a>                        out := <span class="ty">Cons</span>(<a href="#L15"><span class="ty">SavedEntity</span></a>(<a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;idc.words, slot * <span class="num">2</span> + <span class="num">1</span>)), out)
+<a class="ln" id="L55" href="#L55">55</a>                        <span class="kw">var</span> c: u64 := <span class="num">0</span>
+<a class="ln" id="L56" href="#L56">56</a>                        <span class="kw">var</span> ks := keys
+<a class="ln" id="L57" href="#L57">57</a>                        <span class="kw">while</span> c &lt; ncols &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L58" href="#L58">58</a>                          <span class="kw">match</span> #(ks, <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;p.cols, c), <span class="fn">Vec::get</span>(&amp;x.layouts, c)) {
+<a class="ln" id="L59" href="#L59">59</a>                            #(<span class="ty">Cons</span>(k, krest), <span class="ty">Some</span>(ch), <span class="ty">Some</span>(l)) =&gt; {
+<a class="ln" id="L60" href="#L60">60</a>                              <span class="kw">match</span> <a href="../../../totes/store2/src/chunk.taut.html#L87"><span class="fn">chunk_row</span></a>(&amp;ch, &amp;l, slot) {
+<a class="ln" id="L61" href="#L61">61</a>                                <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L62" href="#L62">62</a>                                <span class="ty">Some</span>(rw) =&gt; <span class="kw">match</span> <span class="fn">encode</span>(<a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;x.types, c), &amp;rw.value) { <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }, <span class="ty">Ok</span>(enc) =&gt; { out := <span class="ty">Cons</span>(<a href="#L15"><span class="ty">SavedComponent</span></a>(k, rw.version, enc), out) } }
+<a class="ln" id="L63" href="#L63">63</a>                              }
+<a class="ln" id="L64" href="#L64">64</a>                              ks := krest
+<a class="ln" id="L65" href="#L65">65</a>                            }
+<a class="ln" id="L66" href="#L66">66</a>                            _ =&gt; {}
+<a class="ln" id="L67" href="#L67">67</a>                          }
+<a class="ln" id="L68" href="#L68">68</a>                          c := c + <span class="num">1</span>
+<a class="ln" id="L69" href="#L69">69</a>                        }
+<a class="ln" id="L70" href="#L70">70</a>                      }
+<a class="ln" id="L71" href="#L71">71</a>                      slot := slot + <span class="num">1</span>
+<a class="ln" id="L72" href="#L72">72</a>                    }
+<a class="ln" id="L73" href="#L73">73</a>                  }
+<a class="ln" id="L74" href="#L74">74</a>                }
+<a class="ln" id="L75" href="#L75">75</a>              }
+<a class="ln" id="L76" href="#L76">76</a>              pi := pi + <span class="num">1</span>
+<a class="ln" id="L77" href="#L77">77</a>            }
+<a class="ln" id="L78" href="#L78">78</a>          }
+<a class="ln" id="L79" href="#L79">79</a>        }
+<a class="ln" id="L80" href="#L80">80</a>      }
+<a class="ln" id="L81" href="#L81">81</a>    }
+<a class="ln" id="L82" href="#L82">82</a>    a := a + <span class="num">1</span>
+<a class="ln" id="L83" href="#L83">83</a>  }
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">match</span> error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(out)) }
+<a class="ln" id="L85" href="#L85">85</a>}
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">placed</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × u64), <span class="var">order</span>: u64, <span class="var">slot</span>: u64): <span class="ty">List</span>(u64 × u64) {
+<a class="ln" id="L87" href="#L87">87</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; [#(order, slot)], <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> order &lt; x.fst { <span class="ty">Cons</span>(#(order, slot), xs) } <span class="kw">else</span> { <span class="ty">Cons</span>(x, <a href="#L86"><span class="fn">placed</span></a>(rest, order, slot)) } }
+<a class="ln" id="L88" href="#L88">88</a>}
+<a class="ln" id="L89" href="#L89">89</a><span class="com">// The State slots that hold a value, in the order they were first set.</span>
+<a class="ln" id="L90" href="#L90">90</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">states_in_order</span>(<span class="var">v</span>: &amp;<a href="../../../totes/store2/src/version.taut.html#L20"><span class="ty">Version</span></a>): <span class="ty">List</span>(u64) ! {div, overflow} {
+<a class="ln" id="L91" href="#L91">91</a>  <span class="kw">var</span> found: <span class="ty">List</span>(u64 × u64) := <span class="ty">Nil</span>
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L93" href="#L93">93</a>  <span class="kw">while</span> i &lt; <a href="../../../totes/store2/src/nodes.taut.html#L10"><span class="fn">size</span></a>(&amp;v.states) { <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;v.states, i) { <span class="ty">Some</span>(c) =&gt; <span class="kw">match</span> c.value { <span class="ty">Some</span>(_) =&gt; { found := <a href="#L86"><span class="fn">placed</span></a>(found, c.order, i) }, <span class="ty">None</span> =&gt; {} }, <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L94" href="#L94">94</a>  <span class="fn">List::map</span>((<span class="var">x</span>: u64 × u64) =&gt; x.snd, found)
+<a class="ln" id="L95" href="#L95">95</a>}
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">states_export</span>&lt;<span class="ty">A</span>: <span class="ty">Shared</span>&gt;(<span class="var">r</span>: &amp;<a href="../../../totes/store2/src/value.taut.html#L19"><span class="ty">Registry</span></a>, <span class="var">v</span>: &amp;<a href="../../../totes/store2/src/version.taut.html#L20"><span class="ty">Version</span></a>, <span class="var">encode</span>: (u64, &amp;<a href="../../../totes/store2/src/value.taut.html#L10"><span class="ty">Value</span></a>) -&gt; <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>) ! {div, overflow}): <span class="ty">Result</span>(<span class="ty">List</span>(<a href="#L17"><span class="ty">SavedState</span></a>(<span class="ty">A</span>)), <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">var</span> out: <span class="ty">List</span>(<a href="#L17"><span class="ty">SavedState</span></a>(<span class="ty">A</span>)) := <span class="ty">Nil</span>
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">var</span> error: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L99" href="#L99">99</a>  <span class="kw">var</span> rest := <a href="#L90"><span class="fn">states_in_order</span></a>(&amp;v)
+<a class="ln" id="L100" href="#L100">100</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L101" href="#L101">101</a>  <span class="kw">while</span> more &amp;&amp; error == <span class="ty">None</span> {
+<a class="ln" id="L102" href="#L102">102</a>    <span class="kw">match</span> rest {
+<a class="ln" id="L103" href="#L103">103</a>      <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }
+<a class="ln" id="L104" href="#L104">104</a>      <span class="ty">Cons</span>(slot, tail) =&gt; {
+<a class="ln" id="L105" href="#L105">105</a>        rest := tail
+<a class="ln" id="L106" href="#L106">106</a>        <span class="kw">match</span> #(<a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;v.states, slot), <a href="../../../totes/store2/src/value.taut.html#L78"><span class="fn">state_name</span></a>(&amp;r, slot)) {
+<a class="ln" id="L107" href="#L107">107</a>          #(<span class="ty">Some</span>(c), <span class="ty">Some</span>(named)) =&gt; <span class="kw">match</span> c.value {
+<a class="ln" id="L108" href="#L108">108</a>            <span class="ty">Some</span>(val) =&gt; <span class="kw">match</span> <span class="fn">encode</span>(slot, &amp;val) { <span class="ty">Err</span>(e) =&gt; { error := <span class="ty">Some</span>(e) }, <span class="ty">Ok</span>(enc) =&gt; { out := <span class="ty">Cons</span>(<span class="ty">SavedState</span> { owner: named.fst, key: named.snd, version: c.version, value: enc }, out) } }
+<a class="ln" id="L109" href="#L109">109</a>            <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L110" href="#L110">110</a>          }
+<a class="ln" id="L111" href="#L111">111</a>          _ =&gt; { error := <span class="ty">Some</span>(<span class="str">&quot;a stored State slot has no registration&quot;</span>) }
+<a class="ln" id="L112" href="#L112">112</a>        }
+<a class="ln" id="L113" href="#L113">113</a>      }
+<a class="ln" id="L114" href="#L114">114</a>    }
+<a class="ln" id="L115" href="#L115">115</a>  }
+<a class="ln" id="L116" href="#L116">116</a>  <span class="kw">match</span> error { <span class="ty">Some</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">List::reverse</span>(out)) }
+<a class="ln" id="L117" href="#L117">117</a>}
+</code></pre>
+</html>

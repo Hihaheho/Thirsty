@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/games.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/games.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The games cases/ticks.taut steps, tick by tick, against their reference</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// files (tests/references/ticks/, cases/references.taut).</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// `mods`: the MODs in place of those of the project's `Thirsty.eure`, when given.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Game</span> { name: <span class="ty">Text</span>, root: <span class="ty">Text</span>, mods: <span class="ty">List</span>(<span class="ty">Text</span>), ticks: i64 }
+<a class="ln" id="L8" href="#L8">8</a>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// cells without board, sand and field, plus the fixed scene of cells/scene</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// (the MODs of cases/cellsfire.taut).</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">fn</span> <span class="fn">scene_mods</span>(): <span class="ty">List</span>(<span class="ty">Text</span>) { [<span class="str">&quot;world&quot;</span>, <span class="str">&quot;stone&quot;</span>, <span class="str">&quot;water&quot;</span>, <span class="str">&quot;wood&quot;</span>, <span class="str">&quot;health&quot;</span>, <span class="str">&quot;fire&quot;</span>, <span class="str">&quot;scene&quot;</span>] }
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// What is compared: boids and cells as src/verify.taut runs them (headless,</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// their own MODs), cells with its fixed scene, the fixtures that stay in</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// main's primary namespace, and those with other worlds and namespaces.</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// `ghosts` is rejected at install; `potions` stops at its sixth tick;</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// `reloading` waits. `clocks` has a free-running world and one that follows</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// main; `follow` has `PhaseDone` triggers, `query_in_world`, `sync_world` and</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// the input queue; `lanes` branches a namespace and makes it active;</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// `placing` places systems by world; `sleeper` has a paused world,</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// `while_paused` content and a world synced from another; `spawning` has a</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// `PhaseDone` trigger that spawns in its own world; `starts` and `trio` have</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// a world that starts empty; `saving` and `values` save and load from</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// content (the save file is written and read at the path the fixture names).</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">games</span>(): <span class="ty">List</span>(<a href="#L7"><span class="ty">Game</span></a>) {
+<a class="ln" id="L26" href="#L26">26</a>  [
+<a class="ln" id="L27" href="#L27">27</a>    <span class="ty">Game</span> { name: <span class="str">&quot;boids&quot;</span>, root: <span class="str">&quot;boids&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L28" href="#L28">28</a>    <span class="ty">Game</span> { name: <span class="str">&quot;cells&quot;</span>, root: <span class="str">&quot;cells&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L29" href="#L29">29</a>    <span class="ty">Game</span> { name: <span class="str">&quot;cells-scene&quot;</span>, root: <span class="str">&quot;cells&quot;</span>, mods: <a href="#L11"><span class="fn">scene_mods</span></a>(), ticks: <span class="num">10</span> },
+<a class="ln" id="L30" href="#L30">30</a>    <span class="ty">Game</span> { name: <span class="str">&quot;before&quot;</span>, root: <span class="str">&quot;fixtures/before&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L31" href="#L31">31</a>    <span class="ty">Game</span> { name: <span class="str">&quot;dice&quot;</span>, root: <span class="str">&quot;fixtures/dice&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L32" href="#L32">32</a>    <span class="ty">Game</span> { name: <span class="str">&quot;events&quot;</span>, root: <span class="str">&quot;fixtures/events&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L33" href="#L33">33</a>    <span class="ty">Game</span> { name: <span class="str">&quot;ghosts&quot;</span>, root: <span class="str">&quot;fixtures/ghosts&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L34" href="#L34">34</a>    <span class="ty">Game</span> { name: <span class="str">&quot;lookup&quot;</span>, root: <span class="str">&quot;fixtures/lookup&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L35" href="#L35">35</a>    <span class="ty">Game</span> { name: <span class="str">&quot;mapbench&quot;</span>, root: <span class="str">&quot;fixtures/mapbench&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L36" href="#L36">36</a>    <span class="ty">Game</span> { name: <span class="str">&quot;potions&quot;</span>, root: <span class="str">&quot;fixtures/potions&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">10</span> },
+<a class="ln" id="L37" href="#L37">37</a>    <span class="ty">Game</span> { name: <span class="str">&quot;reloading&quot;</span>, root: <span class="str">&quot;fixtures/reloading&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">20</span> },
+<a class="ln" id="L38" href="#L38">38</a>    <span class="ty">Game</span> { name: <span class="str">&quot;clocks&quot;</span>, root: <span class="str">&quot;fixtures/clocks&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L39" href="#L39">39</a>    <span class="ty">Game</span> { name: <span class="str">&quot;follow&quot;</span>, root: <span class="str">&quot;fixtures/follow&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L40" href="#L40">40</a>    <span class="ty">Game</span> { name: <span class="str">&quot;lanes&quot;</span>, root: <span class="str">&quot;fixtures/lanes&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Game</span> { name: <span class="str">&quot;placing&quot;</span>, root: <span class="str">&quot;fixtures/placing&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L42" href="#L42">42</a>    <span class="ty">Game</span> { name: <span class="str">&quot;sleeper&quot;</span>, root: <span class="str">&quot;fixtures/sleeper&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L43" href="#L43">43</a>    <span class="ty">Game</span> { name: <span class="str">&quot;spawning&quot;</span>, root: <span class="str">&quot;fixtures/spawning&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L44" href="#L44">44</a>    <span class="ty">Game</span> { name: <span class="str">&quot;starts&quot;</span>, root: <span class="str">&quot;fixtures/starts&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">Game</span> { name: <span class="str">&quot;trio&quot;</span>, root: <span class="str">&quot;fixtures/trio&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">Game</span> { name: <span class="str">&quot;saving&quot;</span>, root: <span class="str">&quot;fixtures/saving&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L47" href="#L47">47</a>    <span class="ty">Game</span> { name: <span class="str">&quot;values&quot;</span>, root: <span class="str">&quot;fixtures/values&quot;</span>, mods: <span class="ty">Nil</span>, ticks: <span class="num">12</span> },
+<a class="ln" id="L48" href="#L48">48</a>  ]
+<a class="ln" id="L49" href="#L49">49</a>}
+<a class="ln" id="L50" href="#L50">50</a>
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// The reference file of game `name`: what every tick gave, kept under Git.</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">reference_path</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> { <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;tests/references/ticks/&quot;</span>, name, <span class="str">&quot;.txt&quot;</span>]) }
+</code></pre>
+</html>

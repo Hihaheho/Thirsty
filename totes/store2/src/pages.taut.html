@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/pages.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/pages.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;chunk.taut&quot;</span> { <span class="ty">Chunk</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;nodes.taut&quot;</span> { at, size, no_nodes }
+<a class="ln" id="L4" href="#L4">4</a>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// The pages of one archetype: a two-level table (leaves of `fan()` pages),</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// so a commit copies one leaf of references and the short top level, not a</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// table as long as the archetype (parallel.md §3, step 4).</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// The chunks of a page: one per column, then the ID chunk.</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Page</span> { cols: &amp;rc <span class="ty">Vec</span>(<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>) }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Leaf</span> { pages: &amp;rc <span class="ty">Vec</span>(<a href="#L9"><span class="ty">Page</span></a>) }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Pages</span> { count: u64, leaves: &amp;rc <span class="ty">Vec</span>(<a href="#L10"><span class="ty">Leaf</span></a>) }
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// 32 = 2^5: the page number splits by shifts.</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fan</span>(): u64 { <span class="num">32</span> }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">no_pages</span>(): <a href="#L11"><span class="ty">Pages</span></a> { <span class="ty">Pages</span> { count: <span class="num">0</span>, leaves: <a href="../../../totes/store2/src/nodes.taut.html#L19"><span class="fn">no_nodes</span></a>() } }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">page_count</span>(<span class="var">ps</span>: &amp;<a href="#L11"><span class="ty">Pages</span></a>): u64 { ps.count }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">leaf_count</span>(<span class="var">ps</span>: &amp;<a href="#L11"><span class="ty">Pages</span></a>): u64 ! {overflow} { <a href="../../../totes/store2/src/nodes.taut.html#L10"><span class="fn">size</span></a>(&amp;ps.leaves) }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">page_at</span>(<span class="var">ps</span>: &amp;<a href="#L11"><span class="ty">Pages</span></a>, <span class="var">i</span>: u64): <span class="ty">Option</span>(<a href="#L9"><span class="ty">Page</span></a>) ! {div, overflow} {
+<a class="ln" id="L19" href="#L19">19</a>  <span class="kw">if</span> i &gt;= ps.count { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L20" href="#L20">20</a>    <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;ps.leaves, <span class="fn">U64::shr</span>(i, <span class="num">5</span>)) { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(l) =&gt; <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;l.pages, <span class="fn">U64::and</span>(i, <span class="num">31</span>)) }
+<a class="ln" id="L21" href="#L21">21</a>  }
+<a class="ln" id="L22" href="#L22">22</a>}
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">column_at</span>(<span class="var">p</span>: &amp;<a href="#L9"><span class="ty">Page</span></a>, <span class="var">c</span>: u64): <span class="ty">Option</span>(<a href="../../../totes/store2/src/chunk.taut.html#L16"><span class="ty">Chunk</span></a>) { <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;p.cols, c) }
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">column_count</span>(<span class="var">p</span>: &amp;<a href="#L9"><span class="ty">Page</span></a>): u64 ! {overflow} { <a href="../../../totes/store2/src/nodes.taut.html#L10"><span class="fn">size</span></a>(&amp;p.cols) }
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">fn</span> <span class="fn">change_in</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × <a href="#L9"><span class="ty">Page</span></a>), <span class="var">i</span>: u64): <span class="ty">Option</span>(<a href="#L9"><span class="ty">Page</span></a>) {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> x.fst == i { <span class="ty">Some</span>(x.snd) } <span class="kw">else</span> <span class="kw">if</span> x.fst &gt; i { <span class="ty">None</span> } <span class="kw">else</span> { <a href="#L26"><span class="fn">change_in</span></a>(rest, i) } }
+<a class="ln" id="L28" href="#L28">28</a>}
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">fn</span> <span class="fn">drop_before</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × <a href="#L9"><span class="ty">Page</span></a>), <span class="var">i</span>: u64): <span class="ty">List</span>(u64 × <a href="#L9"><span class="ty">Page</span></a>) {
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> x.fst &lt; i { <a href="#L29"><span class="fn">drop_before</span></a>(rest, i) } <span class="kw">else</span> { xs } }
+<a class="ln" id="L31" href="#L31">31</a>}
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// `ps` with the pages of `changes` (ascending page numbers, each once; a</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// number at or past the end appends, and the numbers past the end must</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// follow on) put in. Leaves without a change are shared with `ps`.</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">with_pages</span>(<span class="var">ps</span>: &amp;<a href="#L11"><span class="ty">Pages</span></a>, <span class="var">changes</span>: <span class="ty">List</span>(u64 × <a href="#L9"><span class="ty">Page</span></a>)): <a href="#L11"><span class="ty">Pages</span></a> ! {div, overflow} {
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">var</span> count := ps.count
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">var</span> rest := changes
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">while</span> more { <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }, <span class="ty">Cons</span>(x, tail) =&gt; { <span class="kw">if</span> x.fst + <span class="num">1</span> &gt; count { count := x.fst + <span class="num">1</span> }; rest := tail } } }
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">let</span> leaves_needed := <span class="fn">U64::shr</span>(count + <span class="num">31</span>, <span class="num">5</span>)
+<a class="ln" id="L41" href="#L41">41</a>  <span class="kw">var</span> leaves: <span class="ty">Vec</span>(<a href="#L10"><span class="ty">Leaf</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">var</span> todo := changes
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">var</span> li: u64 := <span class="num">0</span>
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">while</span> li &lt; leaves_needed {
+<a class="ln" id="L45" href="#L45">45</a>    <span class="kw">let</span> start := li * <a href="#L14"><span class="fn">fan</span></a>()
+<a class="ln" id="L46" href="#L46">46</a>    todo := <a href="#L29"><span class="fn">drop_before</span></a>(todo, start)
+<a class="ln" id="L47" href="#L47">47</a>    <span class="kw">let</span> touched := <span class="kw">match</span> todo { <span class="ty">Cons</span>(x, _) =&gt; x.fst &lt; start + <a href="#L14"><span class="fn">fan</span></a>(), <span class="ty">Nil</span> =&gt; <span class="kw">false</span> }
+<a class="ln" id="L48" href="#L48">48</a>    <span class="kw">let</span> old := <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;ps.leaves, li)
+<a class="ln" id="L49" href="#L49">49</a>    <span class="kw">if</span> <span class="fn">not</span>(touched) {
+<a class="ln" id="L50" href="#L50">50</a>      <span class="kw">match</span> old { <span class="ty">Some</span>(l) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> leaves, l), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L51" href="#L51">51</a>    } <span class="kw">else</span> {
+<a class="ln" id="L52" href="#L52">52</a>      <span class="kw">var</span> pages: <span class="ty">Vec</span>(<a href="#L9"><span class="ty">Page</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L53" href="#L53">53</a>      <span class="kw">var</span> k: u64 := <span class="num">0</span>
+<a class="ln" id="L54" href="#L54">54</a>      <span class="kw">let</span> end := <span class="kw">if</span> count - start &lt; <a href="#L14"><span class="fn">fan</span></a>() { count - start } <span class="kw">else</span> { <a href="#L14"><span class="fn">fan</span></a>() }
+<a class="ln" id="L55" href="#L55">55</a>      <span class="kw">while</span> k &lt; end {
+<a class="ln" id="L56" href="#L56">56</a>        <span class="kw">match</span> <a href="#L26"><span class="fn">change_in</span></a>(todo, start + k) {
+<a class="ln" id="L57" href="#L57">57</a>          <span class="ty">Some</span>(p) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> pages, p)
+<a class="ln" id="L58" href="#L58">58</a>          <span class="ty">None</span> =&gt; <span class="kw">match</span> old { <span class="ty">Some</span>(l) =&gt; <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;l.pages, k) { <span class="ty">Some</span>(p) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> pages, p), <span class="ty">None</span> =&gt; {} }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L59" href="#L59">59</a>        }
+<a class="ln" id="L60" href="#L60">60</a>        k := k + <span class="num">1</span>
+<a class="ln" id="L61" href="#L61">61</a>      }
+<a class="ln" id="L62" href="#L62">62</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> leaves, <span class="ty">Leaf</span> { pages: &amp;rc pages })
+<a class="ln" id="L63" href="#L63">63</a>    }
+<a class="ln" id="L64" href="#L64">64</a>    li := li + <span class="num">1</span>
+<a class="ln" id="L65" href="#L65">65</a>  }
+<a class="ln" id="L66" href="#L66">66</a>  <span class="ty">Pages</span> { count: count, leaves: &amp;rc leaves }
+<a class="ln" id="L67" href="#L67">67</a>}
+</code></pre>
+</html>

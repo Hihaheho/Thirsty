@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/macros/src/common.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/macros/src/common.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::builtin::macro
+<a class="ln" id="L2" href="#L2">2</a>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Shared syntax builders for the author-facing declaration macros.</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// A macro is usable only from a later file, so this file declares none.</span>
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">AttrSpec</span> { name: <span class="ty">Text</span>, omega: <span class="ty">Bool</span> }
+<a class="ln" id="L7" href="#L7">7</a>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">local_ident</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynIdent</span> {
+<a class="ln" id="L9" href="#L9">9</a>  <span class="ty">SynIdent</span> { declaration: <span class="ty">None</span>, name: name, ctx: <span class="ty">SynCtx</span> { scopes: <span class="ty">Nil</span> }, span: at }
+<a class="ln" id="L10" href="#L10">10</a>}
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">bump</span>(<span class="var">n</span>: u64): u64 {
+<a class="ln" id="L13" href="#L13">13</a>  <span class="kw">handle</span> { n + <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; n }
+<a class="ln" id="L14" href="#L14">14</a>}
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">fn</span> <span class="fn">find_byte</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">b</span>: u8, <span class="var">i</span>: u64): <span class="ty">Option</span>(u64) ! {div} {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="kw">if</span> i &gt;= <span class="fn">Text::len</span>(t) {
+<a class="ln" id="L18" href="#L18">18</a>    <span class="ty">None</span>
+<a class="ln" id="L19" href="#L19">19</a>  } <span class="kw">else</span> {
+<a class="ln" id="L20" href="#L20">20</a>    <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) {
+<a class="ln" id="L21" href="#L21">21</a>      <span class="ty">Some</span>(x) =&gt; <span class="kw">if</span> x == b { <span class="ty">Some</span>(i) } <span class="kw">else</span> { <a href="#L16"><span class="fn">find_byte</span></a>(t, b, <a href="#L12"><span class="fn">bump</span></a>(i)) }
+<a class="ln" id="L22" href="#L22">22</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L23" href="#L23">23</a>    }
+<a class="ln" id="L24" href="#L24">24</a>  }
+<a class="ln" id="L25" href="#L25">25</a>}
+<a class="ln" id="L26" href="#L26">26</a>
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">fn</span> <span class="fn">skip_space</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): u64 ! {div} {
+<a class="ln" id="L28" href="#L28">28</a>  <span class="kw">if</span> i &gt;= <span class="fn">Text::len</span>(t) {
+<a class="ln" id="L29" href="#L29">29</a>    i
+<a class="ln" id="L30" href="#L30">30</a>  } <span class="kw">else</span> {
+<a class="ln" id="L31" href="#L31">31</a>    <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) {
+<a class="ln" id="L32" href="#L32">32</a>      <span class="ty">Some</span>(b) =&gt; <span class="kw">if</span> b == <span class="num">32</span> { <a href="#L27"><span class="fn">skip_space</span></a>(t, <a href="#L12"><span class="fn">bump</span></a>(i)) } <span class="kw">else</span> { i }
+<a class="ln" id="L33" href="#L33">33</a>      <span class="ty">None</span> =&gt; i
+<a class="ln" id="L34" href="#L34">34</a>    }
+<a class="ln" id="L35" href="#L35">35</a>  }
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">trim_end</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): u64 ! {div} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">if</span> i == <span class="num">0</span> {
+<a class="ln" id="L40" href="#L40">40</a>    <span class="num">0</span>
+<a class="ln" id="L41" href="#L41">41</a>  } <span class="kw">else</span> {
+<a class="ln" id="L42" href="#L42">42</a>    <span class="kw">let</span> prev := <span class="kw">handle</span> { i - <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="num">0</span> }
+<a class="ln" id="L43" href="#L43">43</a>    <span class="kw">match</span> <span class="fn">Text::byte</span>(t, prev) {
+<a class="ln" id="L44" href="#L44">44</a>      <span class="ty">Some</span>(b) =&gt; <span class="kw">if</span> b == <span class="num">32</span> { <a href="#L38"><span class="fn">trim_end</span></a>(t, prev) } <span class="kw">else</span> { i }
+<a class="ln" id="L45" href="#L45">45</a>      <span class="ty">None</span> =&gt; i
+<a class="ln" id="L46" href="#L46">46</a>    }
+<a class="ln" id="L47" href="#L47">47</a>  }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">trim</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">let</span> start := <a href="#L27"><span class="fn">skip_space</span></a>(t, <span class="num">0</span>)
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">let</span> end := <a href="#L38"><span class="fn">trim_end</span></a>(t, <span class="fn">Text::len</span>(t))
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">if</span> start &gt;= end {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="str">&quot;&quot;</span>
+<a class="ln" id="L55" href="#L55">55</a>  } <span class="kw">else</span> {
+<a class="ln" id="L56" href="#L56">56</a>    <span class="kw">match</span> <span class="fn">Text::slice</span>(t, start, end) {
+<a class="ln" id="L57" href="#L57">57</a>      <span class="ty">Some</span>(s) =&gt; s
+<a class="ln" id="L58" href="#L58">58</a>      <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L59" href="#L59">59</a>    }
+<a class="ln" id="L60" href="#L60">60</a>  }
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">is_start</span>(<span class="var">b</span>: u8): <span class="ty">Bool</span> {
+<a class="ln" id="L64" href="#L64">64</a>  (b &gt;= <span class="num">65</span> &amp;&amp; b &lt;= <span class="num">90</span>) || (b &gt;= <span class="num">97</span> &amp;&amp; b &lt;= <span class="num">122</span>) || b == <span class="num">95</span>
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="kw">fn</span> <span class="fn">is_cont</span>(<span class="var">b</span>: u8): <span class="ty">Bool</span> {
+<a class="ln" id="L68" href="#L68">68</a>  <a href="#L63"><span class="fn">is_start</span></a>(b) || (b &gt;= <span class="num">48</span> &amp;&amp; b &lt;= <span class="num">57</span>)
+<a class="ln" id="L69" href="#L69">69</a>}
+<a class="ln" id="L70" href="#L70">70</a>
+<a class="ln" id="L71" href="#L71">71</a><span class="kw">fn</span> <span class="fn">ident_rest</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L72" href="#L72">72</a>  <span class="kw">if</span> i &gt;= <span class="fn">Text::len</span>(t) {
+<a class="ln" id="L73" href="#L73">73</a>    <span class="kw">true</span>
+<a class="ln" id="L74" href="#L74">74</a>  } <span class="kw">else</span> {
+<a class="ln" id="L75" href="#L75">75</a>    <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) {
+<a class="ln" id="L76" href="#L76">76</a>      <span class="ty">Some</span>(b) =&gt; <span class="kw">if</span> <a href="#L67"><span class="fn">is_cont</span></a>(b) { <a href="#L71"><span class="fn">ident_rest</span></a>(t, <a href="#L12"><span class="fn">bump</span></a>(i)) } <span class="kw">else</span> { <span class="kw">false</span> }
+<a class="ln" id="L77" href="#L77">77</a>      <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L78" href="#L78">78</a>    }
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>}
+<a class="ln" id="L81" href="#L81">81</a>
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">is_ident</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">match</span> <span class="fn">Text::byte</span>(t, <span class="num">0</span>) {
+<a class="ln" id="L84" href="#L84">84</a>    <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L85" href="#L85">85</a>    <span class="ty">Some</span>(b) =&gt; <span class="kw">if</span> <a href="#L63"><span class="fn">is_start</span></a>(b) { <a href="#L71"><span class="fn">ident_rest</span></a>(t, <span class="num">1</span>) } <span class="kw">else</span> { <span class="kw">false</span> }
+<a class="ln" id="L86" href="#L86">86</a>  }
+<a class="ln" id="L87" href="#L87">87</a>}
+<a class="ln" id="L88" href="#L88">88</a>
+<a class="ln" id="L89" href="#L89">89</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_attr</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>): <a href="#L6"><span class="ty">AttrSpec</span></a> ! {macro_error, div} {
+<a class="ln" id="L90" href="#L90">90</a>  <span class="kw">match</span> e {
+<a class="ln" id="L91" href="#L91">91</a>    <span class="ty">ExText</span>(t, at) =&gt; <a href="#L96"><span class="fn">parse_text</span></a>(t, at)
+<a class="ln" id="L92" href="#L92">92</a>    other =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;write the name as \&quot;name\&quot; or \&quot;name, ω\&quot;&quot;</span>)
+<a class="ln" id="L93" href="#L93">93</a>  }
+<a class="ln" id="L94" href="#L94">94</a>}
+<a class="ln" id="L95" href="#L95">95</a>
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">fn</span> <span class="fn">parse_text</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <a href="#L6"><span class="ty">AttrSpec</span></a> ! {macro_error, div} {
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">match</span> <a href="#L16"><span class="fn">find_byte</span></a>(t, <span class="num">44</span>, <span class="num">0</span>) {
+<a class="ln" id="L98" href="#L98">98</a>    <span class="ty">None</span> =&gt; <a href="#L117"><span class="fn">named</span></a>(<a href="#L50"><span class="fn">trim</span></a>(t), <span class="kw">false</span>, at)
+<a class="ln" id="L99" href="#L99">99</a>    <span class="ty">Some</span>(i) =&gt; {
+<a class="ln" id="L100" href="#L100">100</a>      <span class="kw">let</span> name := <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <span class="num">0</span>, i) {
+<a class="ln" id="L101" href="#L101">101</a>        <span class="ty">Some</span>(s) =&gt; <a href="#L50"><span class="fn">trim</span></a>(s)
+<a class="ln" id="L102" href="#L102">102</a>        <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L103" href="#L103">103</a>      }
+<a class="ln" id="L104" href="#L104">104</a>      <span class="kw">let</span> rest := <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <a href="#L12"><span class="fn">bump</span></a>(i), <span class="fn">Text::len</span>(t)) {
+<a class="ln" id="L105" href="#L105">105</a>        <span class="ty">Some</span>(s) =&gt; <a href="#L50"><span class="fn">trim</span></a>(s)
+<a class="ln" id="L106" href="#L106">106</a>        <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span>
+<a class="ln" id="L107" href="#L107">107</a>      }
+<a class="ln" id="L108" href="#L108">108</a>      <span class="kw">if</span> rest == <span class="str">&quot;ω&quot;</span> || rest == <span class="str">&quot;omega&quot;</span> {
+<a class="ln" id="L109" href="#L109">109</a>        <a href="#L117"><span class="fn">named</span></a>(name, <span class="kw">true</span>, at)
+<a class="ln" id="L110" href="#L110">110</a>      } <span class="kw">else</span> {
+<a class="ln" id="L111" href="#L111">111</a>        <span class="fn">Syn::error</span>(at, <span class="str">&quot;the resume mark is ω or omega&quot;</span>)
+<a class="ln" id="L112" href="#L112">112</a>      }
+<a class="ln" id="L113" href="#L113">113</a>    }
+<a class="ln" id="L114" href="#L114">114</a>  }
+<a class="ln" id="L115" href="#L115">115</a>}
+<a class="ln" id="L116" href="#L116">116</a>
+<a class="ln" id="L117" href="#L117">117</a><span class="kw">fn</span> <span class="fn">named</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">omega</span>: <span class="ty">Bool</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <a href="#L6"><span class="ty">AttrSpec</span></a> ! {macro_error, div} {
+<a class="ln" id="L118" href="#L118">118</a>  <span class="kw">if</span> <a href="#L82"><span class="fn">is_ident</span></a>(name) {
+<a class="ln" id="L119" href="#L119">119</a>    <span class="ty">AttrSpec</span> { name: name, omega: omega }
+<a class="ln" id="L120" href="#L120">120</a>  } <span class="kw">else</span> {
+<a class="ln" id="L121" href="#L121">121</a>    <span class="fn">Syn::error</span>(at, <span class="str">&quot;the name must be an identifier&quot;</span>)
+<a class="ln" id="L122" href="#L122">122</a>  }
+<a class="ln" id="L123" href="#L123">123</a>}
+<a class="ln" id="L124" href="#L124">124</a>
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">count</span>&lt;<span class="ty">T</span>&gt;(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">T</span>)): u64 ! {div} {
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L127" href="#L127">127</a>    <span class="ty">Nil</span> =&gt; <span class="num">0</span>
+<a class="ln" id="L128" href="#L128">128</a>    <span class="ty">Cons</span>(_, rest) =&gt; <a href="#L12"><span class="fn">bump</span></a>(<a href="#L125"><span class="fn">count</span></a>(rest))
+<a class="ln" id="L129" href="#L129">129</a>  }
+<a class="ln" id="L130" href="#L130">130</a>}
+<a class="ln" id="L131" href="#L131">131</a>
+<a class="ln" id="L132" href="#L132">132</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">types_of</span>(<span class="var">ts</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynExpr</span>)), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynExpr</span>) ! {macro_error, div} {
+<a class="ln" id="L133" href="#L133">133</a>  <span class="kw">match</span> ts {
+<a class="ln" id="L134" href="#L134">134</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L135" href="#L135">135</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">match</span> t {
+<a class="ln" id="L136" href="#L136">136</a>      <span class="ty">Some</span>(ty) =&gt; <span class="ty">Cons</span>(ty, <a href="#L132"><span class="fn">types_of</span></a>(rest, at))
+<a class="ln" id="L137" href="#L137">137</a>      <span class="ty">None</span> =&gt; <span class="fn">Syn::error</span>(at, <span class="str">&quot;every parameter needs a type&quot;</span>)
+<a class="ln" id="L138" href="#L138">138</a>    }
+<a class="ln" id="L139" href="#L139">139</a>  }
+<a class="ln" id="L140" href="#L140">140</a>}
+<a class="ln" id="L141" href="#L141">141</a>
+<a class="ln" id="L142" href="#L142">142</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">ctor_fields</span>(<span class="var">ts</span>: <span class="ty">List</span>(<span class="ty">SynExpr</span>)): <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynIdent</span>) × <span class="ty">SynExpr</span>) ! {div} {
+<a class="ln" id="L143" href="#L143">143</a>  <span class="kw">match</span> ts {
+<a class="ln" id="L144" href="#L144">144</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L145" href="#L145">145</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="ty">Cons</span>(#(<span class="ty">None</span>, t), <a href="#L142"><span class="fn">ctor_fields</span></a>(rest))
+<a class="ln" id="L146" href="#L146">146</a>  }
+<a class="ln" id="L147" href="#L147">147</a>}
+<a class="ln" id="L148" href="#L148">148</a>
+<a class="ln" id="L149" href="#L149">149</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">binders</span>(<span class="var">n</span>: u64, <span class="var">i</span>: u64, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynPattern</span>) ! {div} {
+<a class="ln" id="L150" href="#L150">150</a>  <span class="kw">if</span> i == n {
+<a class="ln" id="L151" href="#L151">151</a>    <span class="ty">Nil</span>
+<a class="ln" id="L152" href="#L152">152</a>  } <span class="kw">else</span> {
+<a class="ln" id="L153" href="#L153">153</a>    <span class="ty">Cons</span>(<span class="ty">PtBind</span>(<a href="#L8"><span class="fn">local_ident</span></a>(<span class="fn">concat</span>(<span class="str">&quot;p&quot;</span>, <span class="fn">Text::of_u64</span>(i)), at), <span class="ty">None</span>), <a href="#L149"><span class="fn">binders</span></a>(n, <a href="#L12"><span class="fn">bump</span></a>(i), at))
+<a class="ln" id="L154" href="#L154">154</a>  }
+<a class="ln" id="L155" href="#L155">155</a>}
+<a class="ln" id="L156" href="#L156">156</a>
+<a class="ln" id="L157" href="#L157">157</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">vars_of</span>(<span class="var">ps</span>: <span class="ty">List</span>(<span class="ty">SynPattern</span>)): <span class="ty">List</span>(<span class="ty">SynExpr</span>) ! {div} {
+<a class="ln" id="L158" href="#L158">158</a>  <span class="kw">match</span> ps {
+<a class="ln" id="L159" href="#L159">159</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L160" href="#L160">160</a>    <span class="ty">Cons</span>(p, rest) =&gt; <span class="kw">match</span> p {
+<a class="ln" id="L161" href="#L161">161</a>      <span class="ty">PtBind</span>(id, _) =&gt; <span class="ty">Cons</span>(<span class="ty">ExVar</span>(id), <a href="#L157"><span class="fn">vars_of</span></a>(rest))
+<a class="ln" id="L162" href="#L162">162</a>      other =&gt; <a href="#L157"><span class="fn">vars_of</span></a>(rest)
+<a class="ln" id="L163" href="#L163">163</a>    }
+<a class="ln" id="L164" href="#L164">164</a>  }
+<a class="ln" id="L165" href="#L165">165</a>}
+<a class="ln" id="L166" href="#L166">166</a>
+<a class="ln" id="L167" href="#L167">167</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">execution_enum</span>(
+<a class="ln" id="L168" href="#L168">168</a>  <span class="var">model</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L169" href="#L169">169</a>  <span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">SynExpr</span>),
+<a class="ln" id="L170" href="#L170">170</a>  <span class="var">result</span>: <span class="ty">SynExpr</span>,
+<a class="ln" id="L171" href="#L171">171</a>  <span class="var">at</span>: <span class="ty">SynSpan</span>
+<a class="ln" id="L172" href="#L172">172</a>): <span class="ty">SynStmt</span> ! {div} {
+<a class="ln" id="L173" href="#L173">173</a>  <span class="kw">let</span> en := <span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Execution&quot;</span>)
+<a class="ln" id="L174" href="#L174">174</a>  <span class="kw">let</span> execute := <span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Execute&quot;</span>)
+<a class="ln" id="L175" href="#L175">175</a>  <span class="kw">let</span> ret := <span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Ret&quot;</span>)
+<a class="ln" id="L176" href="#L176">176</a>  <span class="ty">StEnum</span>(<span class="ty">SynData</span> {
+<a class="ln" id="L177" href="#L177">177</a>    kind: <span class="ty">None</span>,
+<a class="ln" id="L178" href="#L178">178</a>    name: en,
+<a class="ln" id="L179" href="#L179">179</a>    generics: <span class="ty">Nil</span>,
+<a class="ln" id="L180" href="#L180">180</a>    ctors: <span class="ty">Cons</span>(
+<a class="ln" id="L181" href="#L181">181</a>      <span class="ty">SynCtor</span> { name: execute, fields: <a href="#L142"><span class="fn">ctor_fields</span></a>(fields) },
+<a class="ln" id="L182" href="#L182">182</a>      <span class="ty">Cons</span>(<span class="ty">SynCtor</span> { name: ret, fields: <span class="ty">Cons</span>(#(<span class="ty">None</span>, result), <span class="ty">Nil</span>) }, <span class="ty">Nil</span>)
+<a class="ln" id="L183" href="#L183">183</a>    ),
+<a class="ln" id="L184" href="#L184">184</a>    <span class="var">span</span>: at,
+<a class="ln" id="L185" href="#L185">185</a>    <span class="var">unused_generics</span>: <span class="ty">Nil</span>,
+<a class="ln" id="L186" href="#L186">186</a>  })
+<a class="ln" id="L187" href="#L187">187</a>}
+<a class="ln" id="L188" href="#L188">188</a>
+<a class="ln" id="L189" href="#L189">189</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">execution_match</span>(
+<a class="ln" id="L190" href="#L190">190</a>  <span class="var">scrut</span>: <span class="ty">SynExpr</span>,
+<a class="ln" id="L191" href="#L191">191</a>  <span class="var">model</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L192" href="#L192">192</a>  <span class="var">callee</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L193" href="#L193">193</a>  <span class="var">nparams</span>: u64,
+<a class="ln" id="L194" href="#L194">194</a>  <span class="var">at</span>: <span class="ty">SynSpan</span>
+<a class="ln" id="L195" href="#L195">195</a>): <span class="ty">SynExpr</span> ! {div} {
+<a class="ln" id="L196" href="#L196">196</a>  <span class="kw">let</span> execute := <span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Execute&quot;</span>)
+<a class="ln" id="L197" href="#L197">197</a>  <span class="kw">let</span> ret := <span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Ret&quot;</span>)
+<a class="ln" id="L198" href="#L198">198</a>  <span class="kw">let</span> bound := <a href="#L149"><span class="fn">binders</span></a>(nparams, <span class="num">0</span>, at)
+<a class="ln" id="L199" href="#L199">199</a>  <span class="kw">let</span> ret_name := <a href="#L8"><span class="fn">local_ident</span></a>(<span class="str">&quot;retv&quot;</span>, at)
+<a class="ln" id="L200" href="#L200">200</a>  <span class="kw">let</span> exec_arm := <span class="ty">SynArm</span> {
+<a class="ln" id="L201" href="#L201">201</a>    pattern: <span class="ty">PtCtor</span>(execute, bound),
+<a class="ln" id="L202" href="#L202">202</a>    guard: <span class="ty">None</span>,
+<a class="ln" id="L203" href="#L203">203</a>    goal: <span class="ty">None</span>,
+<a class="ln" id="L204" href="#L204">204</a>    body: <span class="ty">ExApp</span>(<span class="ty">ExVar</span>(callee), <a href="#L157"><span class="fn">vars_of</span></a>(bound), at),
+<a class="ln" id="L205" href="#L205">205</a>  }
+<a class="ln" id="L206" href="#L206">206</a>  <span class="kw">let</span> ret_arm := <span class="ty">SynArm</span> {
+<a class="ln" id="L207" href="#L207">207</a>    pattern: <span class="ty">PtCtor</span>(ret, <span class="ty">Cons</span>(<span class="ty">PtBind</span>(ret_name, <span class="ty">None</span>), <span class="ty">Nil</span>)),
+<a class="ln" id="L208" href="#L208">208</a>    guard: <span class="ty">None</span>,
+<a class="ln" id="L209" href="#L209">209</a>    goal: <span class="ty">None</span>,
+<a class="ln" id="L210" href="#L210">210</a>    body: <span class="ty">ExVar</span>(ret_name),
+<a class="ln" id="L211" href="#L211">211</a>  }
+<a class="ln" id="L212" href="#L212">212</a>  <span class="ty">ExMatch</span>(scrut, <span class="ty">None</span>, <span class="ty">Cons</span>(exec_arm, <span class="ty">Cons</span>(ret_arm, <span class="ty">Nil</span>)), <span class="ty">None</span>, <span class="ty">None</span>, at)
+<a class="ln" id="L213" href="#L213">213</a>}
+<a class="ln" id="L214" href="#L214">214</a>
+<a class="ln" id="L215" href="#L215">215</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">require_result</span>(<span class="var">f</span>: <span class="ty">SynFn</span>): <span class="ty">SynExpr</span> ! {macro_error} {
+<a class="ln" id="L216" href="#L216">216</a>  <span class="kw">match</span> f.result {
+<a class="ln" id="L217" href="#L217">217</a>    <span class="ty">Some</span>(t) =&gt; t
+<a class="ln" id="L218" href="#L218">218</a>    <span class="ty">None</span> =&gt; <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;write the result type; Ret carries it&quot;</span>)
+<a class="ln" id="L219" href="#L219">219</a>  }
+<a class="ln" id="L220" href="#L220">220</a>}
+<a class="ln" id="L221" href="#L221">221</a>
+<a class="ln" id="L222" href="#L222">222</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">require_params</span>(<span class="var">f</span>: <span class="ty">SynFn</span>): <span class="ty">Unit</span> ! {macro_error} {
+<a class="ln" id="L223" href="#L223">223</a>  <span class="kw">match</span> f.params {
+<a class="ln" id="L224" href="#L224">224</a>    <span class="ty">Nil</span> =&gt; <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;the declaration needs a parameter&quot;</span>)
+<a class="ln" id="L225" href="#L225">225</a>    <span class="ty">Cons</span>(_, _) =&gt; #()
+<a class="ln" id="L226" href="#L226">226</a>  }
+<a class="ln" id="L227" href="#L227">227</a>}
+<a class="ln" id="L228" href="#L228">228</a>
+<a class="ln" id="L229" href="#L229">229</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">first_ident</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">SynIdent</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>, <span class="var">what</span>: <span class="ty">Text</span>): <span class="ty">SynIdent</span> ! {macro_error} {
+<a class="ln" id="L230" href="#L230">230</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L231" href="#L231">231</a>    <span class="ty">Cons</span>(x, _) =&gt; x
+<a class="ln" id="L232" href="#L232">232</a>    <span class="ty">Nil</span> =&gt; <span class="fn">Syn::error</span>(at, what)
+<a class="ln" id="L233" href="#L233">233</a>  }
+<a class="ln" id="L234" href="#L234">234</a>}
+<a class="ln" id="L235" href="#L235">235</a>
+<a class="ln" id="L236" href="#L236">236</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">first_type</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> ! {macro_error} {
+<a class="ln" id="L237" href="#L237">237</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L238" href="#L238">238</a>    <span class="ty">Cons</span>(t, _) =&gt; t
+<a class="ln" id="L239" href="#L239">239</a>    <span class="ty">Nil</span> =&gt; <span class="fn">Syn::error</span>(at, <span class="str">&quot;the declaration needs a parameter type&quot;</span>)
+<a class="ln" id="L240" href="#L240">240</a>  }
+<a class="ln" id="L241" href="#L241">241</a>}
+<a class="ln" id="L242" href="#L242">242</a>
+<a class="ln" id="L243" href="#L243">243</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">first_borrow</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">Bool</span>))): <span class="ty">Option</span>(<span class="ty">Bool</span>) {
+<a class="ln" id="L244" href="#L244">244</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L245" href="#L245">245</a>    <span class="ty">Cons</span>(b, _) =&gt; b
+<a class="ln" id="L246" href="#L246">246</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L247" href="#L247">247</a>  }
+<a class="ln" id="L248" href="#L248">248</a>}
+<a class="ln" id="L249" href="#L249">249</a>
+<a class="ln" id="L250" href="#L250">250</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">only_stmt</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">SynStmt</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynStmt</span> ! {macro_error} {
+<a class="ln" id="L251" href="#L251">251</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L252" href="#L252">252</a>    <span class="ty">Cons</span>(x, <span class="ty">Nil</span>) =&gt; x
+<a class="ln" id="L253" href="#L253">253</a>    other =&gt; <span class="fn">Syn::error</span>(at, <span class="str">&quot;the quoted declaration was not one statement&quot;</span>)
+<a class="ln" id="L254" href="#L254">254</a>  }
+<a class="ln" id="L255" href="#L255">255</a>}
+<a class="ln" id="L256" href="#L256">256</a>
+<a class="ln" id="L257" href="#L257">257</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">qual</span>(<span class="var">model</span>: <span class="ty">SynIdent</span>, <span class="var">path</span>: <span class="ty">Text</span>): <span class="ty">SynIdent</span> {
+<a class="ln" id="L258" href="#L258">258</a>  <span class="fn">Syn::decl_name</span>(model, path)
+<a class="ln" id="L259" href="#L259">259</a>}
+<a class="ln" id="L260" href="#L260">260</a>
+<a class="ln" id="L261" href="#L261">261</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">call_qual</span>(<span class="var">model</span>: <span class="ty">SynIdent</span>, <span class="var">path</span>: <span class="ty">Text</span>, <span class="var">arg</span>: <span class="ty">SynIdent</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> {
+<a class="ln" id="L262" href="#L262">262</a>  <span class="ty">ExApp</span>(<span class="ty">ExVar</span>(<a href="#L257"><span class="fn">qual</span></a>(model, path)), <span class="ty">Cons</span>(<span class="ty">ExVar</span>(arg), <span class="ty">Nil</span>), at)
+<a class="ln" id="L263" href="#L263">263</a>}
+<a class="ln" id="L264" href="#L264">264</a>
+<a class="ln" id="L265" href="#L265">265</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fn_shell</span>(
+<a class="ln" id="L266" href="#L266">266</a>  <span class="var">name</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L267" href="#L267">267</a>  <span class="var">param</span>: <span class="ty">SynIdent</span>,
+<a class="ln" id="L268" href="#L268">268</a>  <span class="var">borrowed</span>: <span class="ty">Option</span>(<span class="ty">Bool</span>),
+<a class="ln" id="L269" href="#L269">269</a>  <span class="var">ty</span>: <span class="ty">SynExpr</span>,
+<a class="ln" id="L270" href="#L270">270</a>  <span class="var">result</span>: <span class="ty">SynExpr</span>,
+<a class="ln" id="L271" href="#L271">271</a>  <span class="var">body</span>: <span class="ty">SynExpr</span>,
+<a class="ln" id="L272" href="#L272">272</a>  <span class="var">at</span>: <span class="ty">SynSpan</span>
+<a class="ln" id="L273" href="#L273">273</a>): <span class="ty">SynStmt</span> {
+<a class="ln" id="L274" href="#L274">274</a>  <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L275" href="#L275">275</a>    name: name,
+<a class="ln" id="L276" href="#L276">276</a>    generics: <span class="ty">Nil</span>,
+<a class="ln" id="L277" href="#L277">277</a>    generic_types: <span class="ty">Nil</span>,
+<a class="ln" id="L278" href="#L278">278</a>    bounds: <span class="ty">Nil</span>,
+<a class="ln" id="L279" href="#L279">279</a>    params: <span class="ty">Cons</span>(param, <span class="ty">Nil</span>),
+<a class="ln" id="L280" href="#L280">280</a>    r#borrows: <span class="ty">Cons</span>(borrowed, <span class="ty">Nil</span>),
+<a class="ln" id="L281" href="#L281">281</a>    param_types: <span class="ty">Cons</span>(<span class="ty">Some</span>(ty), <span class="ty">Nil</span>),
+<a class="ln" id="L282" href="#L282">282</a>    result: <span class="ty">Some</span>(result),
+<a class="ln" id="L283" href="#L283">283</a>    effects: <span class="ty">None</span>,
+<a class="ln" id="L284" href="#L284">284</a>    where_: <span class="ty">Nil</span>,
+<a class="ln" id="L285" href="#L285">285</a>    body: body,
+<a class="ln" id="L286" href="#L286">286</a>    span: at,
+<a class="ln" id="L287" href="#L287">287</a>    unused: <span class="ty">None</span>,
+<a class="ln" id="L288" href="#L288">288</a>    unused_params: <span class="ty">Nil</span>,
+<a class="ln" id="L289" href="#L289">289</a>    unused_generics: <span class="ty">Nil</span>,
+<a class="ln" id="L290" href="#L290">290</a>  })
+<a class="ln" id="L291" href="#L291">291</a>}
+<a class="ln" id="L292" href="#L292">292</a>
+<a class="ln" id="L293" href="#L293">293</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_fn</span>(<span class="var">f</span>: <span class="ty">SynFn</span>, <span class="var">name</span>: <span class="ty">SynIdent</span>): <span class="ty">SynStmt</span> {
+<a class="ln" id="L294" href="#L294">294</a>  <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L295" href="#L295">295</a>    name: name,
+<a class="ln" id="L296" href="#L296">296</a>    generics: f.generics,
+<a class="ln" id="L297" href="#L297">297</a>    generic_types: f.generic_types,
+<a class="ln" id="L298" href="#L298">298</a>    bounds: f.bounds,
+<a class="ln" id="L299" href="#L299">299</a>    params: f.params,
+<a class="ln" id="L300" href="#L300">300</a>    r#borrows: f.r#borrows,
+<a class="ln" id="L301" href="#L301">301</a>    param_types: f.param_types,
+<a class="ln" id="L302" href="#L302">302</a>    result: f.result,
+<a class="ln" id="L303" href="#L303">303</a>    effects: f.effects,
+<a class="ln" id="L304" href="#L304">304</a>    where_: f.where_,
+<a class="ln" id="L305" href="#L305">305</a>    body: f.body,
+<a class="ln" id="L306" href="#L306">306</a>    span: f.span,
+<a class="ln" id="L307" href="#L307">307</a>    unused: f.unused,
+<a class="ln" id="L308" href="#L308">308</a>    unused_params: f.unused_params,
+<a class="ln" id="L309" href="#L309">309</a>    unused_generics: f.unused_generics,
+<a class="ln" id="L310" href="#L310">310</a>  })
+<a class="ln" id="L311" href="#L311">311</a>}
+<a class="ln" id="L312" href="#L312">312</a>
+<a class="ln" id="L313" href="#L313">313</a><span class="com">// The same function with the row `{effect_name}` plus `rest`. A quoted row does not splice.</span>
+<a class="ln" id="L314" href="#L314">314</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">with_row_of</span>(<span class="var">target</span>: <span class="ty">SynStmt</span>, <span class="var">effect_name</span>: <span class="ty">Text</span>, <span class="var">rest</span>: <span class="ty">Option</span>(<span class="ty">List</span>(<span class="ty">SynRowEntry</span>))): <span class="ty">SynStmt</span> {
+<a class="ln" id="L315" href="#L315">315</a>  <span class="kw">match</span> target {
+<a class="ln" id="L316" href="#L316">316</a>    <span class="ty">StFn</span>(f) =&gt; <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L317" href="#L317">317</a>      name: f.name,
+<a class="ln" id="L318" href="#L318">318</a>      generics: f.generics,
+<a class="ln" id="L319" href="#L319">319</a>      generic_types: f.generic_types,
+<a class="ln" id="L320" href="#L320">320</a>      bounds: f.bounds,
+<a class="ln" id="L321" href="#L321">321</a>      params: f.params,
+<a class="ln" id="L322" href="#L322">322</a>      r#borrows: f.r#borrows,
+<a class="ln" id="L323" href="#L323">323</a>      param_types: f.param_types,
+<a class="ln" id="L324" href="#L324">324</a>      result: f.result,
+<a class="ln" id="L325" href="#L325">325</a>      effects: <span class="ty">Some</span>(<span class="ty">Cons</span>(<span class="ty">EffName</span>(effect_name, <span class="ty">None</span>), <span class="kw">match</span> rest { <span class="ty">None</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Some</span>(es) =&gt; es })),
+<a class="ln" id="L326" href="#L326">326</a>      where_: f.where_,
+<a class="ln" id="L327" href="#L327">327</a>      body: f.body,
+<a class="ln" id="L328" href="#L328">328</a>      span: f.span,
+<a class="ln" id="L329" href="#L329">329</a>      unused: f.unused,
+<a class="ln" id="L330" href="#L330">330</a>      unused_params: f.unused_params,
+<a class="ln" id="L331" href="#L331">331</a>      unused_generics: f.unused_generics,
+<a class="ln" id="L332" href="#L332">332</a>    })
+<a class="ln" id="L333" href="#L333">333</a>    _ =&gt; target
+<a class="ln" id="L334" href="#L334">334</a>  }
+<a class="ln" id="L335" href="#L335">335</a>}
+<a class="ln" id="L336" href="#L336">336</a>
+<a class="ln" id="L337" href="#L337">337</a><span class="com">// `target` with the effect row `effects` (that of the function it wraps).</span>
+<a class="ln" id="L338" href="#L338">338</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">with_effects</span>(<span class="var">target</span>: <span class="ty">SynStmt</span>, <span class="var">effects</span>: <span class="ty">Option</span>(<span class="ty">List</span>(<span class="ty">SynRowEntry</span>))): <span class="ty">SynStmt</span> {
+<a class="ln" id="L339" href="#L339">339</a>  <span class="kw">match</span> target {
+<a class="ln" id="L340" href="#L340">340</a>    <span class="ty">StFn</span>(f) =&gt; <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L341" href="#L341">341</a>      name: f.name,
+<a class="ln" id="L342" href="#L342">342</a>      generics: f.generics,
+<a class="ln" id="L343" href="#L343">343</a>      generic_types: f.generic_types,
+<a class="ln" id="L344" href="#L344">344</a>      bounds: f.bounds,
+<a class="ln" id="L345" href="#L345">345</a>      params: f.params,
+<a class="ln" id="L346" href="#L346">346</a>      r#borrows: f.r#borrows,
+<a class="ln" id="L347" href="#L347">347</a>      param_types: f.param_types,
+<a class="ln" id="L348" href="#L348">348</a>      result: f.result,
+<a class="ln" id="L349" href="#L349">349</a>      effects: effects,
+<a class="ln" id="L350" href="#L350">350</a>      where_: f.where_,
+<a class="ln" id="L351" href="#L351">351</a>      body: f.body,
+<a class="ln" id="L352" href="#L352">352</a>      span: f.span,
+<a class="ln" id="L353" href="#L353">353</a>      unused: f.unused,
+<a class="ln" id="L354" href="#L354">354</a>      unused_params: f.unused_params,
+<a class="ln" id="L355" href="#L355">355</a>      unused_generics: f.unused_generics,
+<a class="ln" id="L356" href="#L356">356</a>    })
+<a class="ln" id="L357" href="#L357">357</a>    _ =&gt; target
+<a class="ln" id="L358" href="#L358">358</a>  }
+<a class="ln" id="L359" href="#L359">359</a>}
+<a class="ln" id="L360" href="#L360">360</a>
+<a class="ln" id="L361" href="#L361">361</a><span class="com">// The last path segment of a row entry, such as `wait` from `api::src::world::wait`.</span>
+<a class="ln" id="L362" href="#L362">362</a><span class="kw">fn</span> <span class="fn">row_name</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} { <a href="#L364"><span class="fn">segment_from</span></a>(t, <span class="num">0</span>, <span class="num">0</span>) }
+<a class="ln" id="L363" href="#L363">363</a>
+<a class="ln" id="L364" href="#L364">364</a><span class="kw">fn</span> <span class="fn">segment_from</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64, <span class="var">start</span>: u64): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L365" href="#L365">365</a>  <span class="kw">if</span> i &gt;= <span class="fn">Text::len</span>(t) { <span class="kw">match</span> <span class="fn">Text::slice</span>(t, start, <span class="fn">Text::len</span>(t)) { <span class="ty">Some</span>(s) =&gt; s, <span class="ty">None</span> =&gt; t } } <span class="kw">else</span> {
+<a class="ln" id="L366" href="#L366">366</a>    <span class="kw">match</span> #(<span class="fn">Text::byte</span>(t, i), <span class="fn">Text::byte</span>(t, <a href="#L12"><span class="fn">bump</span></a>(i))) {
+<a class="ln" id="L367" href="#L367">367</a>      #(<span class="ty">Some</span>(<span class="num">58</span>), <span class="ty">Some</span>(<span class="num">58</span>)) =&gt; <a href="#L364"><span class="fn">segment_from</span></a>(t, <a href="#L12"><span class="fn">bump</span></a>(<a href="#L12"><span class="fn">bump</span></a>(i)), <a href="#L12"><span class="fn">bump</span></a>(<a href="#L12"><span class="fn">bump</span></a>(i)))
+<a class="ln" id="L368" href="#L368">368</a>      _ =&gt; <a href="#L364"><span class="fn">segment_from</span></a>(t, <a href="#L12"><span class="fn">bump</span></a>(i), start)
+<a class="ln" id="L369" href="#L369">369</a>    }
+<a class="ln" id="L370" href="#L370">370</a>  }
+<a class="ln" id="L371" href="#L371">371</a>}
+<a class="ln" id="L372" href="#L372">372</a>
+<a class="ln" id="L373" href="#L373">373</a><span class="com">// `query_in_world(W, T)`, `sync_world(W)` and `send_to_world(W, T)` entries of an effect row, as the</span>
+<a class="ln" id="L374" href="#L374">374</a><span class="com">// world structs `W` (a world may appear more than once).</span>
+<a class="ln" id="L375" href="#L375">375</a><span class="kw">fn</span> <span class="fn">read_worlds</span>(<span class="var">row</span>: <span class="ty">List</span>(<span class="ty">SynRowEntry</span>)): <span class="ty">List</span>(<span class="ty">SynIdent</span>) ! {macro_error, div} {
+<a class="ln" id="L376" href="#L376">376</a>  <span class="kw">match</span> row {
+<a class="ln" id="L377" href="#L377">377</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L378" href="#L378">378</a>    <span class="ty">Cons</span>(e, rest) =&gt; <span class="kw">match</span> e {
+<a class="ln" id="L379" href="#L379">379</a>      <span class="ty">EffName</span>(_, _) =&gt; <a href="#L375"><span class="fn">read_worlds</span></a>(rest)
+<a class="ln" id="L380" href="#L380">380</a>      <span class="ty">EffApplied</span>(full, args, _, _, _) =&gt; <span class="kw">if</span> <a href="#L362"><span class="fn">row_name</span></a>(full) == <span class="str">&quot;query_in_world&quot;</span> || <a href="#L362"><span class="fn">row_name</span></a>(full) == <span class="str">&quot;sync_world&quot;</span> || <a href="#L362"><span class="fn">row_name</span></a>(full) == <span class="str">&quot;send_to_world&quot;</span> {
+<a class="ln" id="L381" href="#L381">381</a>        <span class="kw">match</span> args {
+<a class="ln" id="L382" href="#L382">382</a>          <span class="ty">Cons</span>(<span class="ty">ExVar</span>(w), _) =&gt; <span class="ty">Cons</span>(w, <a href="#L375"><span class="fn">read_worlds</span></a>(rest))
+<a class="ln" id="L383" href="#L383">383</a>          _ =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="fn">concat</span>(<a href="#L362"><span class="fn">row_name</span></a>(full), <span class="str">&quot; in the row names the world it reads by its struct (`Main` or a struct with `@world!`)&quot;</span>))
+<a class="ln" id="L384" href="#L384">384</a>        }
+<a class="ln" id="L385" href="#L385">385</a>      } <span class="kw">else</span> { <a href="#L375"><span class="fn">read_worlds</span></a>(rest) }
+<a class="ln" id="L386" href="#L386">386</a>    }
+<a class="ln" id="L387" href="#L387">387</a>  }
+<a class="ln" id="L388" href="#L388">388</a>}
+<a class="ln" id="L389" href="#L389">389</a>
+<a class="ln" id="L390" href="#L390">390</a><span class="kw">fn</span> <span class="fn">read_list</span>(<span class="var">model</span>: <span class="ty">SynIdent</span>, <span class="var">ws</span>: <span class="ty">List</span>(<span class="ty">SynIdent</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> ! {div} {
+<a class="ln" id="L391" href="#L391">391</a>  <span class="kw">match</span> ws {
+<a class="ln" id="L392" href="#L392">392</a>    <span class="ty">Nil</span> =&gt; <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Nil&quot;</span>))
+<a class="ln" id="L393" href="#L393">393</a>    <span class="ty">Cons</span>(w, rest) =&gt; {
+<a class="ln" id="L394" href="#L394">394</a>      <span class="kw">let</span> world_id := <span class="ty">ExField</span>(<span class="ty">ExApp</span>(<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(w, <span class="fn">concat</span>(w.name, <span class="str">&quot;::world&quot;</span>))), <span class="ty">Nil</span>, at), <span class="str">&quot;id&quot;</span>, at)
+<a class="ln" id="L395" href="#L395">395</a>      <span class="kw">let</span> read := <span class="ty">ExRecord</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;WorldRead&quot;</span>), [#(world_id, <span class="str">&quot;world&quot;</span>), #(<span class="ty">ExText</span>(w.name, at), <span class="str">&quot;name&quot;</span>)], at)
+<a class="ln" id="L396" href="#L396">396</a>      <span class="ty">ExApp</span>(<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Cons&quot;</span>)), [read, <a href="#L390"><span class="fn">read_list</span></a>(model, rest, at)], at)
+<a class="ln" id="L397" href="#L397">397</a>    }
+<a class="ln" id="L398" href="#L398">398</a>  }
+<a class="ln" id="L399" href="#L399">399</a>}
+<a class="ln" id="L400" href="#L400">400</a>
+<a class="ln" id="L401" href="#L401">401</a><span class="com">// The `reads` of a registration: the worlds `f` reads with `query_in_world`,</span>
+<a class="ln" id="L402" href="#L402">402</a><span class="com">// `sync_world` or `send_to_world` (empty when its row names none). The</span>
+<a class="ln" id="L403" href="#L403">403</a><span class="com">// engine makes each one an edge of the world graph.</span>
+<a class="ln" id="L404" href="#L404">404</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">world_reads</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>): <span class="ty">SynExpr</span> ! {macro_error, div} {
+<a class="ln" id="L405" href="#L405">405</a>  <a href="#L390"><span class="fn">read_list</span></a>(f.name, <span class="kw">match</span> f.effects { <span class="ty">None</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Some</span>(row) =&gt; <a href="#L375"><span class="fn">read_worlds</span></a>(row) }, f.span)
+<a class="ln" id="L406" href="#L406">406</a>}
+<a class="ln" id="L407" href="#L407">407</a>
+<a class="ln" id="L408" href="#L408">408</a><span class="com">// `{fn}::{member}()` of `f`, of type `ty`, with the value `value`: the one</span>
+<a class="ln" id="L409" href="#L409">409</a><span class="com">// function `@system!` and `@trigger!` make. It takes the span and the</span>
+<a class="ln" id="L410" href="#L410">410</a><span class="com">// visibility of `f`.</span>
+<a class="ln" id="L411" href="#L411">411</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">registration_fn</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>, <span class="var">member</span>: <span class="ty">Text</span>, <span class="var">ty</span>: <span class="ty">SynExpr</span>, <span class="var">value</span>: <span class="ty">SynExpr</span>): <span class="ty">SynStmt</span> {
+<a class="ln" id="L412" href="#L412">412</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L413" href="#L413">413</a>  <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L414" href="#L414">414</a>    name: <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(<span class="fn">concat</span>(model.name, <span class="str">&quot;::&quot;</span>), member)),
+<a class="ln" id="L415" href="#L415">415</a>    generics: <span class="ty">Nil</span>,
+<a class="ln" id="L416" href="#L416">416</a>    generic_types: <span class="ty">Nil</span>,
+<a class="ln" id="L417" href="#L417">417</a>    bounds: <span class="ty">Nil</span>,
+<a class="ln" id="L418" href="#L418">418</a>    params: <span class="ty">Nil</span>,
+<a class="ln" id="L419" href="#L419">419</a>    r#borrows: <span class="ty">Nil</span>,
+<a class="ln" id="L420" href="#L420">420</a>    param_types: <span class="ty">Nil</span>,
+<a class="ln" id="L421" href="#L421">421</a>    result: <span class="ty">Some</span>(ty),
+<a class="ln" id="L422" href="#L422">422</a>    effects: <span class="ty">Some</span>(<span class="ty">Nil</span>),
+<a class="ln" id="L423" href="#L423">423</a>    where_: <span class="ty">Nil</span>,
+<a class="ln" id="L424" href="#L424">424</a>    body: value,
+<a class="ln" id="L425" href="#L425">425</a>    span: f.span,
+<a class="ln" id="L426" href="#L426">426</a>    unused: <span class="ty">None</span>,
+<a class="ln" id="L427" href="#L427">427</a>    unused_params: <span class="ty">Nil</span>,
+<a class="ln" id="L428" href="#L428">428</a>    unused_generics: <span class="ty">Nil</span>,
+<a class="ln" id="L429" href="#L429">429</a>  })
+<a class="ln" id="L430" href="#L430">430</a>}
+<a class="ln" id="L431" href="#L431">431</a>
+<a class="ln" id="L432" href="#L432">432</a><span class="kw">fn</span> <span class="fn">param_list</span>(<span class="var">names</span>: <span class="ty">List</span>(<span class="ty">SynIdent</span>), <span class="var">types</span>: <span class="ty">List</span>(<span class="ty">Option</span>(<span class="ty">SynExpr</span>)), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">List</span>(<span class="ty">SynParam</span>) {
+<a class="ln" id="L433" href="#L433">433</a>  <span class="kw">match</span> types {
+<a class="ln" id="L434" href="#L434">434</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L435" href="#L435">435</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="ty">Cons</span>(<span class="ty">SynParam</span> { name: <span class="ty">None</span>, ty: <span class="kw">match</span> t { <span class="ty">Some</span>(ty) =&gt; ty, <span class="ty">None</span> =&gt; <span class="ty">ExUnit</span>(at) }, unused: <span class="ty">None</span> }, <a href="#L432"><span class="fn">param_list</span></a>(names, rest, at))
+<a class="ln" id="L436" href="#L436">436</a>  }
+<a class="ln" id="L437" href="#L437">437</a>}
+<a class="ln" id="L438" href="#L438">438</a>
+<a class="ln" id="L439" href="#L439">439</a><span class="com">// The type of `f` as a value, with its row: `F` of a registration.</span>
+<a class="ln" id="L440" href="#L440">440</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fn_type</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>): <span class="ty">SynExpr</span> {
+<a class="ln" id="L441" href="#L441">441</a>  <span class="kw">let</span> result := <span class="kw">match</span> f.result { <span class="ty">Some</span>(t) =&gt; t, <span class="ty">None</span> =&gt; <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(f.name, <span class="str">&quot;Unit&quot;</span>)) }
+<a class="ln" id="L442" href="#L442">442</a>  <span class="ty">ExPi</span>(<a href="#L432"><span class="fn">param_list</span></a>(f.params, f.param_types, f.span), result, <span class="kw">match</span> f.effects { <span class="ty">Some</span>(row) =&gt; <span class="ty">Some</span>(row), <span class="ty">None</span> =&gt; <span class="ty">Some</span>(<span class="ty">Nil</span>) }, f.span)
+<a class="ln" id="L443" href="#L443">443</a>}
+<a class="ln" id="L444" href="#L444">444</a>
+<a class="ln" id="L445" href="#L445">445</a><span class="com">// `f` named as a value at its declaration.</span>
+<a class="ln" id="L446" href="#L446">446</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fn_value</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>): <span class="ty">SynExpr</span> { <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(f.name, f.name.name)) }
+<a class="ln" id="L447" href="#L447">447</a>
+<a class="ln" id="L448" href="#L448">448</a><span class="com">// `Some(x)` or `None`.</span>
+<a class="ln" id="L449" href="#L449">449</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">optional</span>(<span class="var">model</span>: <span class="ty">SynIdent</span>, <span class="var">x</span>: <span class="ty">Option</span>(<span class="ty">SynExpr</span>), <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynExpr</span> {
+<a class="ln" id="L450" href="#L450">450</a>  <span class="kw">match</span> x {
+<a class="ln" id="L451" href="#L451">451</a>    <span class="ty">Some</span>(e) =&gt; <span class="ty">ExApp</span>(<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Some&quot;</span>)), [e], at)
+<a class="ln" id="L452" href="#L452">452</a>    <span class="ty">None</span> =&gt; <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;None&quot;</span>))
+<a class="ln" id="L453" href="#L453">453</a>  }
+<a class="ln" id="L454" href="#L454">454</a>}
+<a class="ln" id="L455" href="#L455">455</a>
+<a class="ln" id="L456" href="#L456">456</a><span class="com">// `@trigger!(&quot;name&quot;)` or `@trigger!(&quot;name, after_commit&quot;)` (declarations.md</span>
+<a class="ln" id="L457" href="#L457">457</a><span class="com">// 「trigger」): the second part says the trigger starts on its own, after the</span>
+<a class="ln" id="L458" href="#L458">458</a><span class="com">// execution that fired it has committed, instead of inheriting it.</span>
+<a class="ln" id="L459" href="#L459">459</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_trigger_attr</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>): <a href="#L6"><span class="ty">AttrSpec</span></a> × <span class="ty">Bool</span> ! {macro_error, div} {
+<a class="ln" id="L460" href="#L460">460</a>  <span class="kw">match</span> e {
+<a class="ln" id="L461" href="#L461">461</a>    <span class="ty">ExText</span>(t, at) =&gt; <span class="kw">match</span> <a href="#L16"><span class="fn">find_byte</span></a>(t, <span class="num">44</span>, <span class="num">0</span>) {
+<a class="ln" id="L462" href="#L462">462</a>      <span class="ty">None</span> =&gt; #(<a href="#L117"><span class="fn">named</span></a>(<a href="#L50"><span class="fn">trim</span></a>(t), <span class="kw">false</span>, at), <span class="kw">false</span>)
+<a class="ln" id="L463" href="#L463">463</a>      <span class="ty">Some</span>(i) =&gt; {
+<a class="ln" id="L464" href="#L464">464</a>        <span class="kw">let</span> name := <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <span class="num">0</span>, i) { <span class="ty">Some</span>(s) =&gt; <a href="#L50"><span class="fn">trim</span></a>(s), <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span> }
+<a class="ln" id="L465" href="#L465">465</a>        <span class="kw">let</span> rest := <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <a href="#L12"><span class="fn">bump</span></a>(i), <span class="fn">Text::len</span>(t)) { <span class="ty">Some</span>(s) =&gt; <a href="#L50"><span class="fn">trim</span></a>(s), <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span> }
+<a class="ln" id="L466" href="#L466">466</a>        <span class="kw">if</span> rest == <span class="str">&quot;after_commit&quot;</span> { #(<a href="#L117"><span class="fn">named</span></a>(name, <span class="kw">false</span>, at), <span class="kw">true</span>) } <span class="kw">else</span> {
+<a class="ln" id="L467" href="#L467">467</a>          <span class="fn">Syn::error</span>(at, <span class="str">&quot;write the trigger as \&quot;name\&quot; or \&quot;name, after_commit\&quot;&quot;</span>)
+<a class="ln" id="L468" href="#L468">468</a>        }
+<a class="ln" id="L469" href="#L469">469</a>      }
+<a class="ln" id="L470" href="#L470">470</a>    }
+<a class="ln" id="L471" href="#L471">471</a>    other =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;write the trigger as \&quot;name\&quot; or \&quot;name, after_commit\&quot;&quot;</span>)
+<a class="ln" id="L472" href="#L472">472</a>  }
+<a class="ln" id="L473" href="#L473">473</a>}
+<a class="ln" id="L474" href="#L474">474</a>
+<a class="ln" id="L475" href="#L475">475</a><span class="com">// `@component!(&quot;feature::name&quot;)`: the ID.</span>
+<a class="ln" id="L476" href="#L476">476</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_component_attr</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>): <a href="#L6"><span class="ty">AttrSpec</span></a> ! {macro_error, div} {
+<a class="ln" id="L477" href="#L477">477</a>  <span class="kw">match</span> e {
+<a class="ln" id="L478" href="#L478">478</a>    <span class="ty">ExText</span>(t, at) =&gt; <span class="kw">match</span> <a href="#L16"><span class="fn">find_byte</span></a>(t, <span class="num">44</span>, <span class="num">0</span>) {
+<a class="ln" id="L479" href="#L479">479</a>      <span class="ty">None</span> =&gt; <span class="ty">AttrSpec</span> { name: <a href="#L50"><span class="fn">trim</span></a>(t), omega: <span class="kw">false</span> }
+<a class="ln" id="L480" href="#L480">480</a>      <span class="ty">Some</span>(_) =&gt; <span class="fn">Syn::error</span>(at, <span class="str">&quot;write the component as \&quot;feature::name\&quot;&quot;</span>)
+<a class="ln" id="L481" href="#L481">481</a>    }
+<a class="ln" id="L482" href="#L482">482</a>    other =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;write the component as \&quot;feature::name\&quot;&quot;</span>)
+<a class="ln" id="L483" href="#L483">483</a>  }
+<a class="ln" id="L484" href="#L484">484</a>}
+<a class="ln" id="L485" href="#L485">485</a>
+<a class="ln" id="L486" href="#L486">486</a><span class="com">// `#(&quot;name…&quot;, placement)`: the attribute text, and the `Placement` expression</span>
+<a class="ln" id="L487" href="#L487">487</a><span class="com">// of the namespaces the entry runs in (namespaces.md 「配置」). A bare</span>
+<a class="ln" id="L488" href="#L488">488</a><span class="com">// `&quot;name…&quot;` has no placement.</span>
+<a class="ln" id="L489" href="#L489">489</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">split_placement</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>): <span class="ty">SynExpr</span> × <span class="ty">Option</span>(<span class="ty">SynExpr</span>) {
+<a class="ln" id="L490" href="#L490">490</a>  <span class="kw">match</span> e {
+<a class="ln" id="L491" href="#L491">491</a>    <span class="ty">ExRecord</span>(_, <span class="ty">Cons</span>(#(name, <span class="str">&quot;fst&quot;</span>), <span class="ty">Cons</span>(#(p, <span class="str">&quot;snd&quot;</span>), <span class="ty">Nil</span>)), _) =&gt; #(name, <span class="ty">Some</span>(p))
+<a class="ln" id="L492" href="#L492">492</a>    _ =&gt; #(e, <span class="ty">None</span>)
+<a class="ln" id="L493" href="#L493">493</a>  }
+<a class="ln" id="L494" href="#L494">494</a>}
+<a class="ln" id="L495" href="#L495">495</a>
+<a class="ln" id="L496" href="#L496">496</a><span class="kw">fn</span> <span class="fn">row_names</span>(<span class="var">row</span>: <span class="ty">List</span>(<span class="ty">SynRowEntry</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L497" href="#L497">497</a>  <span class="kw">match</span> row {
+<a class="ln" id="L498" href="#L498">498</a>    <span class="ty">Nil</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L499" href="#L499">499</a>    <span class="ty">Cons</span>(e, rest) =&gt; <span class="kw">match</span> e {
+<a class="ln" id="L500" href="#L500">500</a>      <span class="ty">EffName</span>(full, _) =&gt; <a href="#L362"><span class="fn">row_name</span></a>(full) == name || <a href="#L496"><span class="fn">row_names</span></a>(rest, name)
+<a class="ln" id="L501" href="#L501">501</a>      <span class="ty">EffApplied</span>(full, _, _, _, _) =&gt; <a href="#L362"><span class="fn">row_name</span></a>(full) == name || <a href="#L496"><span class="fn">row_names</span></a>(rest, name)
+<a class="ln" id="L502" href="#L502">502</a>    }
+<a class="ln" id="L503" href="#L503">503</a>  }
+<a class="ln" id="L504" href="#L504">504</a>}
+<a class="ln" id="L505" href="#L505">505</a>
+<a class="ln" id="L506" href="#L506">506</a><span class="com">// Whether the effect row of `f` names `name`, with or without `^`.</span>
+<a class="ln" id="L507" href="#L507">507</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">row_has</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L508" href="#L508">508</a>  <span class="kw">match</span> f.effects { <span class="ty">None</span> =&gt; <span class="kw">false</span>, <span class="ty">Some</span>(row) =&gt; <a href="#L496"><span class="fn">row_names</span></a>(row, name) }
+<a class="ln" id="L509" href="#L509">509</a>}
+<a class="ln" id="L510" href="#L510">510</a>
+<a class="ln" id="L511" href="#L511">511</a><span class="kw">fn</span> <span class="fn">placement_fn</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">body</span>: <span class="ty">SynExpr</span>): <span class="ty">SynStmt</span> {
+<a class="ln" id="L512" href="#L512">512</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L513" href="#L513">513</a>  <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L514" href="#L514">514</a>    name: <span class="fn">Syn::decl_name</span>(model, name),
+<a class="ln" id="L515" href="#L515">515</a>    generics: <span class="ty">Nil</span>,
+<a class="ln" id="L516" href="#L516">516</a>    generic_types: <span class="ty">Nil</span>,
+<a class="ln" id="L517" href="#L517">517</a>    bounds: <span class="ty">Nil</span>,
+<a class="ln" id="L518" href="#L518">518</a>    params: <span class="ty">Nil</span>,
+<a class="ln" id="L519" href="#L519">519</a>    r#borrows: <span class="ty">Nil</span>,
+<a class="ln" id="L520" href="#L520">520</a>    param_types: <span class="ty">Nil</span>,
+<a class="ln" id="L521" href="#L521">521</a>    result: <span class="ty">Some</span>(<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Placement&quot;</span>))),
+<a class="ln" id="L522" href="#L522">522</a>    effects: <span class="ty">Some</span>(<span class="ty">Nil</span>),
+<a class="ln" id="L523" href="#L523">523</a>    where_: <span class="ty">Nil</span>,
+<a class="ln" id="L524" href="#L524">524</a>    body: body,
+<a class="ln" id="L525" href="#L525">525</a>    span: f.span,
+<a class="ln" id="L526" href="#L526">526</a>    unused: <span class="ty">None</span>,
+<a class="ln" id="L527" href="#L527">527</a>    unused_params: <span class="ty">Nil</span>,
+<a class="ln" id="L528" href="#L528">528</a>    unused_generics: <span class="ty">Nil</span>,
+<a class="ln" id="L529" href="#L529">529</a>  })
+<a class="ln" id="L530" href="#L530">530</a>}
+<a class="ln" id="L531" href="#L531">531</a>
+<a class="ln" id="L532" href="#L532">532</a><span class="kw">fn</span> <span class="fn">primary_placement</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>): <span class="ty">SynExpr</span> {
+<a class="ln" id="L533" href="#L533">533</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L534" href="#L534">534</a>  <span class="kw">let</span> at := f.span
+<a class="ln" id="L535" href="#L535">535</a>  <span class="kw">let</span> primary := <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;NamespaceTarget::Primary&quot;</span>))
+<a class="ln" id="L536" href="#L536">536</a>  <span class="kw">let</span> one := <span class="ty">ExApp</span>(<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Cons&quot;</span>)), [primary, <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Nil&quot;</span>))], at)
+<a class="ln" id="L537" href="#L537">537</a>  <span class="ty">ExRecord</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Placement&quot;</span>), [#(one, <span class="str">&quot;namespaces&quot;</span>)], at)
+<a class="ln" id="L538" href="#L538">538</a>}
+<a class="ln" id="L539" href="#L539">539</a>
+<a class="ln" id="L540" href="#L540">540</a><span class="com">// The world `W` of a `^world(W)` entry of the row, if there is one.</span>
+<a class="ln" id="L541" href="#L541">541</a><span class="kw">fn</span> <span class="fn">row_world</span>(<span class="var">row</span>: <span class="ty">List</span>(<span class="ty">SynRowEntry</span>)): <span class="ty">Option</span>(<span class="ty">SynExpr</span>) ! {div} {
+<a class="ln" id="L542" href="#L542">542</a>  <span class="kw">match</span> row {
+<a class="ln" id="L543" href="#L543">543</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L544" href="#L544">544</a>    <span class="ty">Cons</span>(e, rest) =&gt; <span class="kw">match</span> e {
+<a class="ln" id="L545" href="#L545">545</a>      <span class="ty">EffApplied</span>(full, args, _, _, _) =&gt; <span class="kw">if</span> <a href="#L362"><span class="fn">row_name</span></a>(full) == <span class="str">&quot;world&quot;</span> {
+<a class="ln" id="L546" href="#L546">546</a>        <span class="kw">match</span> args { <span class="ty">Cons</span>(w, <span class="ty">Nil</span>) =&gt; <span class="ty">Some</span>(w), _ =&gt; <a href="#L541"><span class="fn">row_world</span></a>(rest) }
+<a class="ln" id="L547" href="#L547">547</a>      } <span class="kw">else</span> { <a href="#L541"><span class="fn">row_world</span></a>(rest) }
+<a class="ln" id="L548" href="#L548">548</a>      <span class="ty">EffName</span>(_, _) =&gt; <a href="#L541"><span class="fn">row_world</span></a>(rest)
+<a class="ln" id="L549" href="#L549">549</a>    }
+<a class="ln" id="L550" href="#L550">550</a>  }
+<a class="ln" id="L551" href="#L551">551</a>}
+<a class="ln" id="L552" href="#L552">552</a>
+<a class="ln" id="L553" href="#L553">553</a><span class="kw">fn</span> <span class="fn">world_of_fn</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>): <span class="ty">Option</span>(<span class="ty">SynExpr</span>) ! {div} {
+<a class="ln" id="L554" href="#L554">554</a>  <span class="kw">match</span> f.effects { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(row) =&gt; <a href="#L541"><span class="fn">row_world</span></a>(row) }
+<a class="ln" id="L555" href="#L555">555</a>}
+<a class="ln" id="L556" href="#L556">556</a>
+<a class="ln" id="L557" href="#L557">557</a><span class="com">// `Placement { namespaces: [InWorld(W::world().id)] }`, with `Primary` too</span>
+<a class="ln" id="L558" href="#L558">558</a><span class="com">// when the row also names `^primary_only`.</span>
+<a class="ln" id="L559" href="#L559">559</a><span class="kw">fn</span> <span class="fn">world_placement</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>, <span class="var">w</span>: <span class="ty">SynExpr</span>, <span class="var">primary</span>: <span class="ty">Bool</span>): <span class="ty">SynExpr</span> ! {macro_error} {
+<a class="ln" id="L560" href="#L560">560</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L561" href="#L561">561</a>  <span class="kw">let</span> at := f.span
+<a class="ln" id="L562" href="#L562">562</a>  <span class="kw">let</span> world_fn := <span class="kw">match</span> w {
+<a class="ln" id="L563" href="#L563">563</a>    <span class="ty">ExVar</span>(id) =&gt; <span class="fn">Syn::decl_name</span>(id, <span class="fn">concat</span>(id.name, <span class="str">&quot;::world&quot;</span>))
+<a class="ln" id="L564" href="#L564">564</a>    _ =&gt; <span class="fn">Syn::error</span>(at, <span class="str">&quot;write ^world(W) with the struct that carries @world! (or Main)&quot;</span>)
+<a class="ln" id="L565" href="#L565">565</a>  }
+<a class="ln" id="L566" href="#L566">566</a>  <span class="kw">let</span> id := <span class="ty">ExField</span>(<span class="ty">ExApp</span>(<span class="ty">ExVar</span>(world_fn), <span class="ty">Nil</span>, at), <span class="str">&quot;id&quot;</span>, at)
+<a class="ln" id="L567" href="#L567">567</a>  <span class="kw">let</span> inside := <span class="ty">ExApp</span>(<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;NamespaceTarget::InWorld&quot;</span>)), [id], at)
+<a class="ln" id="L568" href="#L568">568</a>  <span class="kw">let</span> nil := <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Nil&quot;</span>))
+<a class="ln" id="L569" href="#L569">569</a>  <span class="kw">let</span> cons := <span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Cons&quot;</span>))
+<a class="ln" id="L570" href="#L570">570</a>  <span class="kw">let</span> tail := <span class="kw">if</span> primary { <span class="ty">ExApp</span>(cons, [<span class="ty">ExVar</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;NamespaceTarget::Primary&quot;</span>)), nil], at) } <span class="kw">else</span> { nil }
+<a class="ln" id="L571" href="#L571">571</a>  <span class="ty">ExRecord</span>(<span class="fn">Syn::decl_name</span>(model, <span class="str">&quot;Placement&quot;</span>), [#(<span class="ty">ExApp</span>(cons, [inside, tail], at), <span class="str">&quot;namespaces&quot;</span>)], at)
+<a class="ln" id="L572" href="#L572">572</a>}
+<a class="ln" id="L573" href="#L573">573</a>
+<a class="ln" id="L574" href="#L574">574</a><span class="com">// `thirsty_placement_&lt;name&gt;()` of an entry: the placement written in the</span>
+<a class="ln" id="L575" href="#L575">575</a><span class="com">// attribute; or from the row, `[Primary]` when it names `^primary_only`,</span>
+<a class="ln" id="L576" href="#L576">576</a><span class="com">// `[InWorld(W)]` when it names `^world(W)`, and `[InWorld(W), Primary]` with</span>
+<a class="ln" id="L577" href="#L577">577</a><span class="com">// both (namespaces.md 「配置」). An entry with none of these runs in every</span>
+<a class="ln" id="L578" href="#L578">578</a><span class="com">// active namespace of every world.</span>
+<a class="ln" id="L579" href="#L579">579</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">placement_named</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">given</span>: <span class="ty">Option</span>(<span class="ty">SynExpr</span>)): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error, div} {
+<a class="ln" id="L580" href="#L580">580</a>  <span class="kw">match</span> <a href="#L588"><span class="fn">placement_of</span></a>(f, given) {
+<a class="ln" id="L581" href="#L581">581</a>    <span class="ty">Some</span>(p) =&gt; [<a href="#L511"><span class="fn">placement_fn</span></a>(f, name, p)]
+<a class="ln" id="L582" href="#L582">582</a>    <span class="ty">None</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L583" href="#L583">583</a>  }
+<a class="ln" id="L584" href="#L584">584</a>}
+<a class="ln" id="L585" href="#L585">585</a>
+<a class="ln" id="L586" href="#L586">586</a><span class="com">// The same placement as an expression, `None` for an entry that runs in every</span>
+<a class="ln" id="L587" href="#L587">587</a><span class="com">// active namespace of every world.</span>
+<a class="ln" id="L588" href="#L588">588</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">placement_of</span>(<span class="var">f</span>: &amp;<span class="ty">SynFn</span>, <span class="var">given</span>: <span class="ty">Option</span>(<span class="ty">SynExpr</span>)): <span class="ty">Option</span>(<span class="ty">SynExpr</span>) ! {macro_error, div} {
+<a class="ln" id="L589" href="#L589">589</a>  <span class="kw">let</span> primary := <a href="#L507"><span class="fn">row_has</span></a>(f, <span class="str">&quot;primary_only&quot;</span>)
+<a class="ln" id="L590" href="#L590">590</a>  <span class="kw">let</span> world := <a href="#L553"><span class="fn">world_of_fn</span></a>(f)
+<a class="ln" id="L591" href="#L591">591</a>  <span class="kw">match</span> given {
+<a class="ln" id="L592" href="#L592">592</a>    <span class="ty">Some</span>(p) =&gt; <span class="kw">if</span> primary {
+<a class="ln" id="L593" href="#L593">593</a>      <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;an entry with primary_only in its row takes no placement in its attribute&quot;</span>)
+<a class="ln" id="L594" href="#L594">594</a>    } <span class="kw">else</span> {
+<a class="ln" id="L595" href="#L595">595</a>      <span class="kw">match</span> world {
+<a class="ln" id="L596" href="#L596">596</a>        <span class="ty">Some</span>(_) =&gt; <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;an entry with ^world(W) in its row takes no placement in its attribute; its namespaces already name their world&quot;</span>)
+<a class="ln" id="L597" href="#L597">597</a>        <span class="ty">None</span> =&gt; <span class="ty">Some</span>(p)
+<a class="ln" id="L598" href="#L598">598</a>      }
+<a class="ln" id="L599" href="#L599">599</a>    }
+<a class="ln" id="L600" href="#L600">600</a>    <span class="ty">None</span> =&gt; <span class="kw">match</span> world {
+<a class="ln" id="L601" href="#L601">601</a>      <span class="ty">Some</span>(w) =&gt; <span class="ty">Some</span>(<a href="#L559"><span class="fn">world_placement</span></a>(f, w, primary))
+<a class="ln" id="L602" href="#L602">602</a>      <span class="ty">None</span> =&gt; <span class="kw">if</span> primary { <span class="ty">Some</span>(<a href="#L532"><span class="fn">primary_placement</span></a>(f)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L603" href="#L603">603</a>    }
+<a class="ln" id="L604" href="#L604">604</a>  }
+<a class="ln" id="L605" href="#L605">605</a>}
+<a class="ln" id="L606" href="#L606">606</a>
+<a class="ln" id="L607" href="#L607">607</a><span class="kw">fn</span> <span class="fn">row_without</span>(<span class="var">row</span>: <span class="ty">List</span>(<span class="ty">SynRowEntry</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">SynRowEntry</span>) ! {div} {
+<a class="ln" id="L608" href="#L608">608</a>  <span class="kw">match</span> row {
+<a class="ln" id="L609" href="#L609">609</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L610" href="#L610">610</a>    <span class="ty">Cons</span>(e, rest) =&gt; {
+<a class="ln" id="L611" href="#L611">611</a>      <span class="kw">let</span> named := <span class="kw">match</span> e { <span class="ty">EffName</span>(full, _) =&gt; <a href="#L362"><span class="fn">row_name</span></a>(full) == name, <span class="ty">EffApplied</span>(full, _, _, _, _) =&gt; <a href="#L362"><span class="fn">row_name</span></a>(full) == name }
+<a class="ln" id="L612" href="#L612">612</a>      <span class="kw">if</span> named { <a href="#L607"><span class="fn">row_without</span></a>(rest, name) } <span class="kw">else</span> { <span class="ty">Cons</span>(e, <a href="#L607"><span class="fn">row_without</span></a>(rest, name)) }
+<a class="ln" id="L613" href="#L613">613</a>    }
+<a class="ln" id="L614" href="#L614">614</a>  }
+<a class="ln" id="L615" href="#L615">615</a>}
+<a class="ln" id="L616" href="#L616">616</a>
+<a class="ln" id="L617" href="#L617">617</a><span class="com">// `f` without the row entry `name` (`^primary_only`, once the macro has read it:</span>
+<a class="ln" id="L618" href="#L618">618</a><span class="com">// the functions an effect generates are called by content, whose rows do not name it).</span>
+<a class="ln" id="L619" href="#L619">619</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">without_row_entry</span>(<span class="var">f</span>: <span class="ty">SynFn</span>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">SynFn</span> ! {div} {
+<a class="ln" id="L620" href="#L620">620</a>  <span class="ty">SynFn</span> {
+<a class="ln" id="L621" href="#L621">621</a>    name: f.name, generics: f.generics, generic_types: f.generic_types, bounds: f.bounds,
+<a class="ln" id="L622" href="#L622">622</a>    params: f.params, r#borrows: f.r#borrows, param_types: f.param_types, result: f.result,
+<a class="ln" id="L623" href="#L623">623</a>    effects: <span class="kw">match</span> f.effects { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(row) =&gt; <span class="ty">Some</span>(<a href="#L607"><span class="fn">row_without</span></a>(row, name)) },
+<a class="ln" id="L624" href="#L624">624</a>    where_: f.where_, body: f.body, span: f.span, unused: f.unused,
+<a class="ln" id="L625" href="#L625">625</a>    unused_params: f.unused_params, unused_generics: f.unused_generics,
+<a class="ln" id="L626" href="#L626">626</a>  }
+<a class="ln" id="L627" href="#L627">627</a>}
+<a class="ln" id="L628" href="#L628">628</a>
+<a class="ln" id="L629" href="#L629">629</a><span class="com">// The marks of an attribute text `&quot;name, mark, …&quot;` that are among `marks`</span>
+<a class="ln" id="L630" href="#L630">630</a><span class="com">// (such as `always` and `while_paused` of `@system!`), and the text without</span>
+<a class="ln" id="L631" href="#L631">631</a><span class="com">// them: the name and the other parts, joined again by &quot;, &quot;.</span>
+<a class="ln" id="L632" href="#L632">632</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">attr_marks</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">marks</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Text</span> × <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L633" href="#L633">633</a>  <span class="kw">match</span> <a href="#L16"><span class="fn">find_byte</span></a>(t, <span class="num">44</span>, <span class="num">0</span>) {
+<a class="ln" id="L634" href="#L634">634</a>    <span class="ty">None</span> =&gt; <span class="kw">if</span> <a href="#L646"><span class="fn">is_mark</span></a>(<a href="#L50"><span class="fn">trim</span></a>(t), marks) { #(<span class="str">&quot;&quot;</span>, [<a href="#L50"><span class="fn">trim</span></a>(t)]) } <span class="kw">else</span> { #(<a href="#L50"><span class="fn">trim</span></a>(t), <span class="ty">Nil</span>) }
+<a class="ln" id="L635" href="#L635">635</a>    <span class="ty">Some</span>(i) =&gt; {
+<a class="ln" id="L636" href="#L636">636</a>      <span class="kw">let</span> head := <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <span class="num">0</span>, i) { <span class="ty">Some</span>(s) =&gt; <a href="#L50"><span class="fn">trim</span></a>(s), <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span> }
+<a class="ln" id="L637" href="#L637">637</a>      <span class="kw">let</span> rest := <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <a href="#L12"><span class="fn">bump</span></a>(i), <span class="fn">Text::len</span>(t)) { <span class="ty">Some</span>(s) =&gt; s, <span class="ty">None</span> =&gt; <span class="str">&quot;&quot;</span> }
+<a class="ln" id="L638" href="#L638">638</a>      <span class="kw">let</span> tail := <a href="#L632"><span class="fn">attr_marks</span></a>(rest, marks)
+<a class="ln" id="L639" href="#L639">639</a>      <span class="kw">if</span> <a href="#L646"><span class="fn">is_mark</span></a>(head, marks) { #(tail.fst, <span class="ty">Cons</span>(head, tail.snd)) } <span class="kw">else</span> <span class="kw">if</span> tail.fst == <span class="str">&quot;&quot;</span> { #(head, tail.snd) } <span class="kw">else</span> {
+<a class="ln" id="L640" href="#L640">640</a>        #(<span class="fn">concat</span>(<span class="fn">concat</span>(head, <span class="str">&quot;, &quot;</span>), tail.fst), tail.snd)
+<a class="ln" id="L641" href="#L641">641</a>      }
+<a class="ln" id="L642" href="#L642">642</a>    }
+<a class="ln" id="L643" href="#L643">643</a>  }
+<a class="ln" id="L644" href="#L644">644</a>}
+<a class="ln" id="L645" href="#L645">645</a>
+<a class="ln" id="L646" href="#L646">646</a><span class="kw">fn</span> <span class="fn">is_mark</span>(<span class="var">p</span>: <span class="ty">Text</span>, <span class="var">marks</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> {
+<a class="ln" id="L647" href="#L647">647</a>  <span class="kw">match</span> marks { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(m, rest) =&gt; m == p || <a href="#L646"><span class="fn">is_mark</span></a>(p, rest) }
+<a class="ln" id="L648" href="#L648">648</a>}
+</code></pre>
+</html>

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/args.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/args.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The engine's command line, split into what picks the mode and the rest</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// (docs/users-guide/running.md, rendering.md); src/cli.taut says what each</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// flag does. Nothing here knows the engine.</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> std::builtin::host { exit, fs_read, stderr }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;project.taut&quot;</span> { <span class="ty">Render</span>, render_settings }
+<a class="ln" id="L8" href="#L8">8</a>
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Mode</span> { <span class="ty">Default</span>, <span class="ty">Headless</span>, <span class="ty">Frames</span>(<span class="ty">Text</span>), <span class="ty">Windowed</span>(i64 × i64) }
+<a class="ln" id="L10" href="#L10">10</a>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// `rest`: the game and the flags of the run loop, in the order given.</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Args</span> { mode: <a href="#L9"><span class="ty">Mode</span></a>, size: <span class="ty">Option</span>(i64 × i64), pipeline: <span class="ty">Option</span>(<span class="ty">Text</span>), bad: <span class="ty">Option</span>(<span class="ty">Text</span>), rest: <span class="ty">List</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L13" href="#L13">13</a>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">fn</span> <span class="fn">digits</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64, <span class="var">end</span>: u64, <span class="var">acc</span>: i64): <span class="ty">Option</span>(i64) ! {div, overflow} {
+<a class="ln" id="L15" href="#L15">15</a>  <span class="kw">if</span> i &gt;= end { <span class="kw">if</span> end == <span class="num">0</span> { <span class="ty">None</span> } <span class="kw">else</span> { <span class="ty">Some</span>(acc) } } <span class="kw">else</span> {
+<a class="ln" id="L16" href="#L16">16</a>    <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) {
+<a class="ln" id="L17" href="#L17">17</a>      <span class="ty">Some</span>(b) =&gt; <span class="kw">if</span> b &gt;= <span class="num">48</span> &amp;&amp; b &lt;= <span class="num">57</span> &amp;&amp; acc &lt; <span class="num">100000</span> { <a href="#L14"><span class="fn">digits</span></a>(t, i + <span class="num">1</span>, end, acc * <span class="num">10</span> + <span class="fn">I64::of_u64</span>(<span class="fn">U64::of_u8</span>(b)) - <span class="num">48</span>) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L18" href="#L18">18</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L19" href="#L19">19</a>    }
+<a class="ln" id="L20" href="#L20">20</a>  }
+<a class="ln" id="L21" href="#L21">21</a>}
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">fn</span> <span class="fn">find_x</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L23" href="#L23">23</a>  <span class="kw">if</span> i &gt;= <span class="fn">Text::len</span>(t) { <span class="ty">None</span> } <span class="kw">else</span> { <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) { <span class="ty">Some</span>(<span class="num">120</span>) =&gt; <span class="ty">Some</span>(i), _ =&gt; <a href="#L22"><span class="fn">find_x</span></a>(t, i + <span class="num">1</span>) } }
+<a class="ln" id="L24" href="#L24">24</a>}
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// &quot;1280x720&quot; → (1280, 720); both positive.</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">parse_size</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(i64 × i64) ! {div, overflow} {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">match</span> <a href="#L22"><span class="fn">find_x</span></a>(t, <span class="num">0</span>) {
+<a class="ln" id="L28" href="#L28">28</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L29" href="#L29">29</a>    <span class="ty">Some</span>(at) =&gt; <span class="kw">match</span> <span class="fn">Text::slice</span>(t, at + <span class="num">1</span>, <span class="fn">Text::len</span>(t)) {
+<a class="ln" id="L30" href="#L30">30</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L31" href="#L31">31</a>      <span class="ty">Some</span>(tail) =&gt; <span class="kw">match</span> #(<a href="#L14"><span class="fn">digits</span></a>(t, <span class="num">0</span>, at, <span class="num">0</span>), <a href="#L14"><span class="fn">digits</span></a>(tail, <span class="num">0</span>, <span class="fn">Text::len</span>(tail), <span class="num">0</span>)) {
+<a class="ln" id="L32" href="#L32">32</a>        #(<span class="ty">Some</span>(w), <span class="ty">Some</span>(h)) =&gt; <span class="kw">if</span> w &gt; <span class="num">0</span> &amp;&amp; h &gt; <span class="num">0</span> { <span class="ty">Some</span>(#(w, h)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L33" href="#L33">33</a>        _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L34" href="#L34">34</a>      }
+<a class="ln" id="L35" href="#L35">35</a>    }
+<a class="ln" id="L36" href="#L36">36</a>  }
+<a class="ln" id="L37" href="#L37">37</a>}
+<a class="ln" id="L38" href="#L38">38</a>
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">fn</span> <span class="fn">with_mode</span>(<span class="var">a</span>: <a href="#L12"><span class="ty">Args</span></a>, <span class="var">m</span>: <a href="#L9"><span class="ty">Mode</span></a>): <a href="#L12"><span class="ty">Args</span></a> { <span class="ty">Args</span> { mode: m, size: a.size, pipeline: a.pipeline, bad: a.bad, rest: a.rest } }
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">fn</span> <span class="fn">with_bad</span>(<span class="var">a</span>: <a href="#L12"><span class="ty">Args</span></a>, <span class="var">m</span>: <span class="ty">Text</span>): <a href="#L12"><span class="ty">Args</span></a> { <span class="ty">Args</span> { mode: a.mode, size: a.size, pipeline: a.pipeline, bad: <span class="ty">Some</span>(m), rest: a.rest } }
+<a class="ln" id="L41" href="#L41">41</a>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">fn</span> <span class="fn">split_args</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">a</span>: <a href="#L12"><span class="ty">Args</span></a>): <a href="#L12"><span class="ty">Args</span></a> ! {div, overflow} {
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">match</span> args {
+<a class="ln" id="L44" href="#L44">44</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Args</span> { mode: a.mode, size: a.size, pipeline: a.pipeline, bad: a.bad, rest: <span class="fn">List::reverse</span>(a.rest) }
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">Cons</span>(<span class="str">&quot;--headless&quot;</span>, more) =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <a href="#L39"><span class="fn">with_mode</span></a>(a, <a href="#L9"><span class="ty">Headless</span></a>))
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">Cons</span>(<span class="str">&quot;--frames&quot;</span>, <span class="ty">Cons</span>(dir, more)) =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <a href="#L39"><span class="fn">with_mode</span></a>(a, <a href="#L9"><span class="ty">Frames</span></a>(dir)))
+<a class="ln" id="L47" href="#L47">47</a>    <span class="ty">Cons</span>(<span class="str">&quot;--windowed&quot;</span>, <span class="ty">Cons</span>(s, more)) =&gt; <span class="kw">match</span> <a href="#L26"><span class="fn">parse_size</span></a>(s) {
+<a class="ln" id="L48" href="#L48">48</a>      <span class="ty">Some</span>(wh) =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <a href="#L39"><span class="fn">with_mode</span></a>(a, <a href="#L9"><span class="ty">Windowed</span></a>(wh)))
+<a class="ln" id="L49" href="#L49">49</a>      <span class="ty">None</span> =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <a href="#L40"><span class="fn">with_bad</span></a>(a, <span class="fn">concat</span>(<span class="str">&quot;--windowed wants WIDTHxHEIGHT, not &quot;</span>, s)))
+<a class="ln" id="L50" href="#L50">50</a>    }
+<a class="ln" id="L51" href="#L51">51</a>    <span class="ty">Cons</span>(<span class="str">&quot;--size&quot;</span>, <span class="ty">Cons</span>(s, more)) =&gt; <span class="kw">match</span> <a href="#L26"><span class="fn">parse_size</span></a>(s) {
+<a class="ln" id="L52" href="#L52">52</a>      <span class="ty">Some</span>(wh) =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <span class="ty">Args</span> { mode: a.mode, size: <span class="ty">Some</span>(wh), pipeline: a.pipeline, bad: a.bad, rest: a.rest })
+<a class="ln" id="L53" href="#L53">53</a>      <span class="ty">None</span> =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <a href="#L40"><span class="fn">with_bad</span></a>(a, <span class="fn">concat</span>(<span class="str">&quot;--size wants WIDTHxHEIGHT, not &quot;</span>, s)))
+<a class="ln" id="L54" href="#L54">54</a>    }
+<a class="ln" id="L55" href="#L55">55</a>    <span class="ty">Cons</span>(<span class="str">&quot;--pipeline&quot;</span>, <span class="ty">Cons</span>(name, more)) =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <span class="ty">Args</span> { mode: a.mode, size: a.size, pipeline: <span class="ty">Some</span>(name), bad: a.bad, rest: a.rest })
+<a class="ln" id="L56" href="#L56">56</a>    <span class="ty">Cons</span>(x, more) =&gt; <a href="#L42"><span class="fn">split_args</span></a>(more, <span class="ty">Args</span> { mode: a.mode, size: a.size, pipeline: a.pipeline, bad: a.bad, rest: <span class="ty">Cons</span>(x, a.rest) })
+<a class="ln" id="L57" href="#L57">57</a>  }
+<a class="ln" id="L58" href="#L58">58</a>}
+<a class="ln" id="L59" href="#L59">59</a>
+<a class="ln" id="L60" href="#L60">60</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">split_command</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <a href="#L12"><span class="ty">Args</span></a> ! {div, overflow} {
+<a class="ln" id="L61" href="#L61">61</a>  <a href="#L42"><span class="fn">split_args</span></a>(args, <span class="ty">Args</span> { mode: <a href="#L9"><span class="ty">Default</span></a>, size: <span class="ty">None</span>, pipeline: <span class="ty">None</span>, bad: <span class="ty">None</span>, rest: <span class="ty">Nil</span> })
+<a class="ln" id="L62" href="#L62">62</a>}
+<a class="ln" id="L63" href="#L63">63</a>
+<a class="ln" id="L64" href="#L64">64</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">usage</span>(): <span class="ty">Text</span> { <span class="str">&quot;usage: thirsty GAME [--headless | --frames DIR [--size WxH] | --windowed WxH] [--pipeline NAME] [--ticks COUNT] [--realtime] [--dump] [--trace] [--save-after COUNT DIR] [--load DIR]&quot;</span> }
+<a class="ln" id="L65" href="#L65">65</a>
+<a class="ln" id="L66" href="#L66">66</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fail</span>(<span class="var">m</span>: <span class="ty">Text</span>): <span class="ty">Never</span> ! {stderr, exit} {
+<a class="ln" id="L67" href="#L67">67</a>  <span class="kw">perform</span> <span class="fn">stderr</span>(<span class="fn">concat</span>(m, <span class="str">&quot;\n&quot;</span>))
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">perform</span> <span class="fn">exit</span>(<span class="num">1</span>)
+<a class="ln" id="L69" href="#L69">69</a>}
+<a class="ln" id="L70" href="#L70">70</a>
+<a class="ln" id="L71" href="#L71">71</a><span class="com">// The game's `render` section; a missing or unreadable Thirsty.eure is left</span>
+<a class="ln" id="L72" href="#L72">72</a><span class="com">// to the run loop to report.</span>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">game_render</span>(<span class="var">rest</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Result</span>(<a href="../src/project.taut.html#L85"><span class="ty">Render</span></a>, <span class="ty">Text</span>) ! {fs_read, div, overflow} {
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">match</span> rest {
+<a class="ln" id="L75" href="#L75">75</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">Render</span> { pipeline: <span class="ty">None</span>, mods: <span class="ty">Nil</span> })
+<a class="ln" id="L76" href="#L76">76</a>    <span class="ty">Cons</span>(game, _) =&gt; {
+<a class="ln" id="L77" href="#L77">77</a>      <span class="kw">let</span> path := <span class="fn">concat</span>(game, <span class="str">&quot;/Thirsty.eure&quot;</span>)
+<a class="ln" id="L78" href="#L78">78</a>      <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_read</span>(path) {
+<a class="ln" id="L79" href="#L79">79</a>        <span class="ty">Err</span>(_) =&gt; <span class="ty">Ok</span>(<span class="ty">Render</span> { pipeline: <span class="ty">None</span>, mods: <span class="ty">Nil</span> })
+<a class="ln" id="L80" href="#L80">80</a>        <span class="ty">Ok</span>(source) =&gt; <span class="kw">match</span> <a href="../src/project.taut.html#L87"><span class="fn">render_settings</span></a>(source) { <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [path, <span class="str">&quot;: &quot;</span>, e])), <span class="ty">Ok</span>(r) =&gt; <span class="ty">Ok</span>(r) }
+<a class="ln" id="L81" href="#L81">81</a>      }
+<a class="ln" id="L82" href="#L82">82</a>    }
+<a class="ln" id="L83" href="#L83">83</a>  }
+<a class="ln" id="L84" href="#L84">84</a>}
+<a class="ln" id="L85" href="#L85">85</a>
+</code></pre>
+</html>

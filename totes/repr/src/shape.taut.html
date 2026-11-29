@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/shape.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/shape.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> sha256::sha256 { sha256_hex }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span>, <span class="ty">NData</span>, <span class="ty">NIndirect</span>, n_ty_eq, n_ty_form, n_ty_word, n_ty_parts }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;descriptor.taut&quot;</span> { <span class="ty">Field</span>, <span class="ty">Variant</span>, describe }
+<a class="ln" id="L6" href="#L6">6</a>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">fn</span> <span class="fn">atom</span>(<span class="var">t</span>: <span class="ty">Text</span>): <span class="ty">Text</span> { <span class="fn">Text::concat_all</span>([<span class="fn">Text::of_nat</span>(<span class="fn">Text::len</span>(t)), <span class="str">&quot;:&quot;</span>, t]) }
+<a class="ln" id="L8" href="#L8">8</a>
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">fn</span> <span class="fn">seen</span>(<span class="var">ts</span>: <span class="ty">List</span>(<span class="ty">NTy</span>), <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L10" href="#L10">10</a>  <span class="kw">match</span> ts { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, xs) =&gt; <span class="fn">n_ty_eq</span>(t, x) || <a href="#L9"><span class="fn">seen</span></a>(xs, t) }
+<a class="ln" id="L11" href="#L11">11</a>}
+<a class="ln" id="L12" href="#L12">12</a>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">mutual</span> {
+<a class="ln" id="L14" href="#L14">14</a>  <span class="kw">fn</span> <span class="fn">identity</span>(<span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L15" href="#L15">15</a>    <span class="fn">Text::concat_all</span>(
+<a class="ln" id="L16" href="#L16">16</a>      [<a href="#L7"><span class="fn">atom</span></a>(<span class="fn">Text::of_nat</span>(<span class="fn">n_ty_form</span>(t))), <a href="#L7"><span class="fn">atom</span></a>(<span class="fn">n_ty_word</span>(t)), <a href="#L7"><span class="fn">atom</span></a>(<a href="#L19"><span class="fn">identities</span></a>(<span class="fn">n_ty_parts</span>(t)))]
+<a class="ln" id="L17" href="#L17">17</a>    )
+<a class="ln" id="L18" href="#L18">18</a>  }
+<a class="ln" id="L19" href="#L19">19</a>  <span class="kw">fn</span> <span class="fn">identities</span>(<span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NTy</span>)): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L20" href="#L20">20</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Cons</span>(t, rest) =&gt; <span class="fn">Text::concat_all</span>([<a href="#L7"><span class="fn">atom</span></a>(<a href="#L14"><span class="fn">identity</span></a>(t)), <a href="#L19"><span class="fn">identities</span></a>(rest)]) }
+<a class="ln" id="L21" href="#L21">21</a>  }
+<a class="ln" id="L22" href="#L22">22</a>}
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">mutual</span> {
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">fn</span> <span class="fn">shape</span>(<span class="var">ds</span>: <span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">path</span>: <span class="ty">List</span>(<span class="ty">NTy</span>), <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L26" href="#L26">26</a>    <span class="kw">let</span> name := <a href="#L14"><span class="fn">identity</span></a>(t)
+<a class="ln" id="L27" href="#L27">27</a>    <span class="kw">if</span> <a href="#L9"><span class="fn">seen</span></a>(path, t) { <span class="ty">Ok</span>(<span class="fn">concat</span>(<span class="str">&quot;R&quot;</span>, <a href="#L7"><span class="fn">atom</span></a>(name))) } <span class="kw">else</span> {
+<a class="ln" id="L28" href="#L28">28</a>      <span class="kw">match</span> <a href="../../../totes/repr/src/descriptor.taut.html#L153"><span class="fn">describe</span></a>(ds, t) {
+<a class="ln" id="L29" href="#L29">29</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L30" href="#L30">30</a>        <span class="ty">Ok</span>(d) =&gt; {
+<a class="ln" id="L31" href="#L31">31</a>          <span class="kw">let</span> ancestors := <span class="ty">Cons</span>(t, path)
+<a class="ln" id="L32" href="#L32">32</a>          <span class="kw">match</span> #(
+<a class="ln" id="L33" href="#L33">33</a>            <a href="#L47"><span class="fn">type_shapes</span></a>(ds, ancestors, <span class="fn">n_ty_parts</span>(t)),
+<a class="ln" id="L34" href="#L34">34</a>            <a href="#L81"><span class="fn">variant_shapes</span></a>(ds, ancestors, d.variants)
+<a class="ln" id="L35" href="#L35">35</a>          ) {
+<a class="ln" id="L36" href="#L36">36</a>            #(<span class="ty">Ok</span>(args), <span class="ty">Ok</span>(cs)) =&gt; <span class="ty">Ok</span>(
+<a class="ln" id="L37" href="#L37">37</a>              <span class="fn">Text::concat_all</span>([<span class="str">&quot;T&quot;</span>, <a href="#L7"><span class="fn">atom</span></a>(name), <a href="#L7"><span class="fn">atom</span></a>(<span class="fn">Text::of_u64</span>(d.words)), <a href="#L7"><span class="fn">atom</span></a>(args), <a href="#L7"><span class="fn">atom</span></a>(cs)])
+<a class="ln" id="L38" href="#L38">38</a>            )
+<a class="ln" id="L39" href="#L39">39</a>            #(<span class="ty">Err</span>(e), _) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L40" href="#L40">40</a>            #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L41" href="#L41">41</a>          }
+<a class="ln" id="L42" href="#L42">42</a>        }
+<a class="ln" id="L43" href="#L43">43</a>      }
+<a class="ln" id="L44" href="#L44">44</a>    }
+<a class="ln" id="L45" href="#L45">45</a>  }
+<a class="ln" id="L46" href="#L46">46</a>
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">fn</span> <span class="fn">type_shapes</span>(
+<a class="ln" id="L48" href="#L48">48</a>    <span class="var">ds</span>: <span class="ty">List</span>(<span class="ty">NData</span>),
+<a class="ln" id="L49" href="#L49">49</a>    <span class="var">path</span>: <span class="ty">List</span>(<span class="ty">NTy</span>),
+<a class="ln" id="L50" href="#L50">50</a>    <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NTy</span>)
+<a class="ln" id="L51" href="#L51">51</a>  ): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L52" href="#L52">52</a>    <span class="kw">match</span> xs {
+<a class="ln" id="L53" href="#L53">53</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L54" href="#L54">54</a>      <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">match</span> #(<a href="#L25"><span class="fn">shape</span></a>(ds, path, t), <a href="#L47"><span class="fn">type_shapes</span></a>(ds, path, rest)) {
+<a class="ln" id="L55" href="#L55">55</a>        #(<span class="ty">Ok</span>(s), <span class="ty">Ok</span>(ss)) =&gt; <span class="ty">Ok</span>(<span class="fn">concat</span>(<a href="#L7"><span class="fn">atom</span></a>(s), ss))
+<a class="ln" id="L56" href="#L56">56</a>        #(<span class="ty">Err</span>(e), _) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L57" href="#L57">57</a>        #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L58" href="#L58">58</a>      }
+<a class="ln" id="L59" href="#L59">59</a>    }
+<a class="ln" id="L60" href="#L60">60</a>  }
+<a class="ln" id="L61" href="#L61">61</a>
+<a class="ln" id="L62" href="#L62">62</a>  <span class="kw">fn</span> <span class="fn">field_shapes</span>(
+<a class="ln" id="L63" href="#L63">63</a>    <span class="var">ds</span>: <span class="ty">List</span>(<span class="ty">NData</span>),
+<a class="ln" id="L64" href="#L64">64</a>    <span class="var">path</span>: <span class="ty">List</span>(<span class="ty">NTy</span>),
+<a class="ln" id="L65" href="#L65">65</a>    <span class="var">fs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>)
+<a class="ln" id="L66" href="#L66">66</a>  ): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L67" href="#L67">67</a>    <span class="kw">match</span> fs {
+<a class="ln" id="L68" href="#L68">68</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L69" href="#L69">69</a>      <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">match</span> #(<a href="#L25"><span class="fn">shape</span></a>(ds, path, f.ty), <a href="#L62"><span class="fn">field_shapes</span></a>(ds, path, rest)) {
+<a class="ln" id="L70" href="#L70">70</a>        #(<span class="ty">Ok</span>(s), <span class="ty">Ok</span>(ss)) =&gt; {
+<a class="ln" id="L71" href="#L71">71</a>          <span class="kw">let</span> storage := <span class="kw">match</span> f.storage { <span class="ty">NDirect</span> =&gt; <span class="str">&quot;D&quot;</span>, <span class="ty">NUnique</span> =&gt; <span class="str">&quot;U&quot;</span>, <span class="ty">NShared</span> =&gt; <span class="str">&quot;S&quot;</span> }
+<a class="ln" id="L72" href="#L72">72</a>          <span class="kw">let</span> label := <span class="kw">match</span> f.label { <span class="ty">Some</span>(n) =&gt; <span class="fn">concat</span>(<span class="str">&quot;L&quot;</span>, <a href="#L7"><span class="fn">atom</span></a>(n)), <span class="ty">None</span> =&gt; <span class="str">&quot;_&quot;</span> }
+<a class="ln" id="L73" href="#L73">73</a>          <span class="ty">Ok</span>(<span class="fn">Text::concat_all</span>([storage, label, <a href="#L7"><span class="fn">atom</span></a>(<span class="fn">Text::of_u64</span>(f.offset)), <a href="#L7"><span class="fn">atom</span></a>(s), ss]))
+<a class="ln" id="L74" href="#L74">74</a>        }
+<a class="ln" id="L75" href="#L75">75</a>        #(<span class="ty">Err</span>(e), _) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L76" href="#L76">76</a>        #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L77" href="#L77">77</a>      }
+<a class="ln" id="L78" href="#L78">78</a>    }
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">fn</span> <span class="fn">variant_shapes</span>(
+<a class="ln" id="L82" href="#L82">82</a>    <span class="var">ds</span>: <span class="ty">List</span>(<span class="ty">NData</span>),
+<a class="ln" id="L83" href="#L83">83</a>    <span class="var">path</span>: <span class="ty">List</span>(<span class="ty">NTy</span>),
+<a class="ln" id="L84" href="#L84">84</a>    <span class="var">cs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L14"><span class="ty">Variant</span></a>)
+<a class="ln" id="L85" href="#L85">85</a>  ): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L86" href="#L86">86</a>    <span class="kw">match</span> cs {
+<a class="ln" id="L87" href="#L87">87</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L88" href="#L88">88</a>      <span class="ty">Cons</span>(c, rest) =&gt; <span class="kw">match</span> #(<a href="#L62"><span class="fn">field_shapes</span></a>(ds, path, c.fields), <a href="#L81"><span class="fn">variant_shapes</span></a>(ds, path, rest)) {
+<a class="ln" id="L89" href="#L89">89</a>        #(<span class="ty">Ok</span>(fs), <span class="ty">Ok</span>(ss)) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::concat_all</span>([<a href="#L7"><span class="fn">atom</span></a>(c.name), <a href="#L7"><span class="fn">atom</span></a>(fs), ss]))
+<a class="ln" id="L90" href="#L90">90</a>        #(<span class="ty">Err</span>(e), _) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L91" href="#L91">91</a>        #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L92" href="#L92">92</a>      }
+<a class="ln" id="L93" href="#L93">93</a>    }
+<a class="ln" id="L94" href="#L94">94</a>  }
+<a class="ln" id="L95" href="#L95">95</a>}
+<a class="ln" id="L96" href="#L96">96</a>
+<a class="ln" id="L97" href="#L97">97</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">shape_hash</span>(<span class="var">ds</span>: <span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">match</span> <a href="#L25"><span class="fn">shape</span></a>(ds, <span class="ty">Nil</span>, t) { <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e), <span class="ty">Ok</span>(s) =&gt; <span class="ty">Ok</span>(<span class="fn">sha256_hex</span>([<span class="fn">Bytes::of_text</span>(s)])) }
+<a class="ln" id="L99" href="#L99">99</a>}
+</code></pre>
+</html>

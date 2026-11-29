@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/observe.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/observe.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span>, <span class="ty">InitValue</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::types { <span class="ty">Types</span>, at }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">Numbering</span>, <span class="ty">WorldStore</span>, store_primary }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;stores/saved.taut&quot;</span> { <span class="ty">SavedCell</span>, <span class="ty">SavedRow</span>, export_namespace }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;registration.taut&quot;</span> { <span class="ty">WorldPool</span> }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;engine.taut&quot;</span> { <span class="ty">Engine</span>, <span class="ty">Realm</span>, image, world_index }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;placement.taut&quot;</span> { <span class="ty">EntityBinding</span>, authored_key }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;stored.taut&quot;</span> { declared_value }
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// The worlds as values, for tests and tools that look at one entity, one</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// component or one State cell instead of the whole text (src/inspect.taut</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// gives the text). A stored value is seen as a declaration writes it</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// (src/stored.taut `declared_value`): its constructor and its fields by</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// name, each an integer, a Bool, a Float or a Text.</span>
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ObservedComponent</span> { name: <span class="ty">Text</span>, version: <span class="ty">Nat</span>, value: <span class="ty">InitValue</span> }
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// `key`: the ID the entity was declared with, when it was declared.</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ObservedEntity</span> { id: <span class="ty">Nat</span>, key: <span class="ty">Option</span>(<span class="ty">Text</span>), components: <span class="ty">List</span>(<a href="#L21"><span class="ty">ObservedComponent</span></a>) }
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// A State cell of system `owner`, or a WorldState cell (`owner` is &quot;&quot;).</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ObservedState</span> { owner: <span class="ty">Text</span>, ty: <span class="ty">Text</span>, version: <span class="ty">Nat</span>, value: <span class="ty">InitValue</span> }
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ObservedNamespace</span> {
+<a class="ln" id="L27" href="#L27">27</a>  name: <span class="ty">Text</span>, slot: <span class="ty">Nat</span>, primary: <span class="ty">Bool</span>, active: <span class="ty">Bool</span>, tick: i64,
+<a class="ln" id="L28" href="#L28">28</a>  entities: <span class="ty">List</span>(<a href="#L23"><span class="ty">ObservedEntity</span></a>), states: <span class="ty">List</span>(<a href="#L25"><span class="ty">ObservedState</span></a>)
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">fn</span> <span class="fn">seen</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Result</span>(<span class="ty">InitValue</span>, <span class="ty">Text</span>) ! {div, overflow} { <a href="../src/stored.taut.html#L78"><span class="fn">declared_value</span></a>(&amp;h, &amp;ts, x) }
+<a class="ln" id="L32" href="#L32">32</a>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// The rows of an export are an entity and then its components; they come</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// here newest first.</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">fn</span> <span class="fn">entities_of</span>(<span class="var">rows</span>: <span class="ty">List</span>(<a href="../src/stores/saved.taut.html#L24"><span class="ty">SavedRow</span></a>(<span class="ty">InitValue</span>)), <span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L34"><span class="ty">EntityBinding</span></a>), <span class="var">components</span>: <span class="ty">List</span>(<a href="#L21"><span class="ty">ObservedComponent</span></a>), <span class="var">done</span>: <span class="ty">List</span>(<a href="#L23"><span class="ty">ObservedEntity</span></a>)): <span class="ty">List</span>(<a href="#L23"><span class="ty">ObservedEntity</span></a>) {
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">match</span> rows {
+<a class="ln" id="L37" href="#L37">37</a>    <span class="ty">Nil</span> =&gt; done
+<a class="ln" id="L38" href="#L38">38</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">match</span> x {
+<a class="ln" id="L39" href="#L39">39</a>      <span class="ty">RowArchetype</span>(_) =&gt; <a href="#L35"><span class="fn">entities_of</span></a>(rest, bindings, components, done)
+<a class="ln" id="L40" href="#L40">40</a>      <span class="ty">RowComponent</span>(key, version, value) =&gt; <a href="#L35"><span class="fn">entities_of</span></a>(rest, bindings, <span class="ty">Cons</span>(<span class="ty">ObservedComponent</span> { name: key.id, version: <span class="fn">Nat::of_u64</span>(version), value: value }, components), done)
+<a class="ln" id="L41" href="#L41">41</a>      <span class="ty">RowEntity</span>(id) =&gt; <a href="#L35"><span class="fn">entities_of</span></a>(rest, bindings, <span class="ty">Nil</span>, <span class="ty">Cons</span>(<span class="ty">ObservedEntity</span> { id: <span class="fn">Nat::of_u64</span>(id), key: <a href="../src/placement.taut.html#L44"><span class="fn">authored_key</span></a>(bindings, id), components: components }, done))
+<a class="ln" id="L42" href="#L42">42</a>    }
+<a class="ln" id="L43" href="#L43">43</a>  }
+<a class="ln" id="L44" href="#L44">44</a>}
+<a class="ln" id="L45" href="#L45">45</a>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">fn</span> <span class="fn">states_of</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/stores/saved.taut.html#L25"><span class="ty">SavedCell</span></a>(<span class="ty">InitValue</span>))): <span class="ty">List</span>(<a href="#L25"><span class="ty">ObservedState</span></a>) {
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(s, rest) =&gt; <span class="ty">Cons</span>(<span class="ty">ObservedState</span> { owner: s.owner, ty: s.key.id, version: <span class="fn">Nat::of_u64</span>(s.version), value: s.value }, <a href="#L46"><span class="fn">states_of</span></a>(rest)) }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">namespaces_of</span>(
+<a class="ln" id="L51" href="#L51">51</a>  <span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L34"><span class="ty">EntityBinding</span></a>), <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">slot</span>: u64
+<a class="ln" id="L52" href="#L52">52</a>): <span class="ty">List</span>(<a href="#L26"><span class="ty">ObservedNamespace</span></a>) ! {div, overflow} {
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">match</span> names {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L55" href="#L55">55</a>    <span class="ty">Cons</span>(name, rest) =&gt; {
+<a class="ln" id="L56" href="#L56">56</a>      <span class="kw">let</span> later := <a href="#L50"><span class="fn">namespaces_of</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, bindings, rest, slot + <span class="num">1</span>)
+<a class="ln" id="L57" href="#L57">57</a>      <span class="kw">match</span> <a href="../src/stores/saved.taut.html#L93"><span class="fn">export_namespace</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, slot, <a href="#L31">seen</a>) {
+<a class="ln" id="L58" href="#L58">58</a>        <span class="ty">Some</span>(<span class="ty">Ok</span>(x)) =&gt; <span class="ty">Cons</span>(<span class="ty">ObservedNamespace</span> {
+<a class="ln" id="L59" href="#L59">59</a>          name: name, slot: <span class="fn">Nat::of_u64</span>(slot), primary: slot == <a href="../src/stores/worlds.taut.html#L82"><span class="fn">store_primary</span></a>(&amp;w), active: x.active, tick: x.tick,
+<a class="ln" id="L60" href="#L60">60</a>          entities: <a href="#L35"><span class="fn">entities_of</span></a>(<span class="fn">List::reverse</span>(x.rows), bindings, <span class="ty">Nil</span>, <span class="ty">Nil</span>), states: <a href="#L46"><span class="fn">states_of</span></a>(x.cells)
+<a class="ln" id="L61" href="#L61">61</a>        }, later)
+<a class="ln" id="L62" href="#L62">62</a>        _ =&gt; later
+<a class="ln" id="L63" href="#L63">63</a>      }
+<a class="ln" id="L64" href="#L64">64</a>    }
+<a class="ln" id="L65" href="#L65">65</a>  }
+<a class="ln" id="L66" href="#L66">66</a>}
+<a class="ln" id="L67" href="#L67">67</a>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">fn</span> <span class="fn">names_of_world</span>(<span class="var">ws</span>: <span class="ty">List</span>(<a href="../src/registration.taut.html#L17"><span class="ty">WorldPool</span></a>), <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L69" href="#L69">69</a>  <span class="kw">match</span> ws { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(w, t) =&gt; <span class="kw">if</span> w.id == id { w.names } <span class="kw">else</span> { <a href="#L68"><span class="fn">names_of_world</span></a>(t, id) } }
+<a class="ln" id="L70" href="#L70">70</a>}
+<a class="ln" id="L71" href="#L71">71</a>
+<a class="ln" id="L72" href="#L72">72</a><span class="com">// The namespaces of world `id`, in slot order; none when no such world is</span>
+<a class="ln" id="L73" href="#L73">73</a><span class="com">// registered. A namespace whose values cannot be read is left out.</span>
+<a class="ln" id="L74" href="#L74">74</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">observe_world_of</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<a href="#L26"><span class="ty">ObservedNamespace</span></a>) ! {div, overflow} {
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">match</span> #(<a href="../src/engine.taut.html#L686"><span class="fn">image</span></a>(&amp;e), <a href="../src/engine.taut.html#L742"><span class="fn">world_index</span></a>(&amp;e, id)) {
+<a class="ln" id="L76" href="#L76">76</a>    #(<span class="ty">Some</span>(img), <span class="ty">Some</span>(i)) =&gt; <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, i) {
+<a class="ln" id="L77" href="#L77">77</a>      <span class="ty">None</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L78" href="#L78">78</a>      <span class="ty">Some</span>(r) =&gt; {
+<a class="ln" id="L79" href="#L79">79</a>        <span class="kw">let</span> names := <span class="kw">if</span> i == <span class="num">0</span> { e.program.project.names } <span class="kw">else</span> { <a href="#L68"><span class="fn">names_of_world</span></a>(e.program.registered.worlds, id) }
+<a class="ln" id="L80" href="#L80">80</a>        <a href="#L50"><span class="fn">namespaces_of</span></a>(&amp;e.heap, &amp;img.types, &amp;e.generation.map, &amp;r.named, &amp;e.bindings, names, <span class="num">0</span>)
+<a class="ln" id="L81" href="#L81">81</a>      }
+<a class="ln" id="L82" href="#L82">82</a>    }
+<a class="ln" id="L83" href="#L83">83</a>    _ =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L84" href="#L84">84</a>  }
+<a class="ln" id="L85" href="#L85">85</a>}
+<a class="ln" id="L86" href="#L86">86</a><span class="com">// The namespaces of `main`.</span>
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">observe_world</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">List</span>(<a href="#L26"><span class="ty">ObservedNamespace</span></a>) ! {div, overflow} { <a href="#L74"><span class="fn">observe_world_of</span></a>(e, <span class="str">&quot;main&quot;</span>) }
+</code></pre>
+</html>

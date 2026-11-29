@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/macros/src/entity.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/macros/src/entity.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::builtin::macro
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> api::entity_spec { <span class="ty">Declaration</span>, <span class="ty">TemplateRef</span> }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// Registration preserves the authored builder. The project loader evaluates</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// the declarations of each selected tote before instantiating any entity.</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">fn</span> <span class="fn">registration_id</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>, <span class="var">model</span>: <span class="ty">SynIdent</span>): <span class="ty">SynExpr</span> ! {macro_error} {
+<a class="ln" id="L9" href="#L9">9</a>  <span class="kw">match</span> e {
+<a class="ln" id="L10" href="#L10">10</a>    <span class="ty">ExText</span>(id, at) =&gt; <span class="kw">if</span> id == <span class="str">&quot;&quot;</span> {
+<a class="ln" id="L11" href="#L11">11</a>      <span class="fn">Syn::error</span>(at, <span class="str">&quot;an explicit registration ID cannot be empty&quot;</span>)
+<a class="ln" id="L12" href="#L12">12</a>    } <span class="kw">else</span> { e }
+<a class="ln" id="L13" href="#L13">13</a>    <span class="ty">ExUnit</span>(_) =&gt; <span class="fn">Syn::lift_text</span>(model.name, model.span)
+<a class="ln" id="L14" href="#L14">14</a>    _ =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;use an empty argument or a registration ID in quotes&quot;</span>)
+<a class="ln" id="L15" href="#L15">15</a>  }
+<a class="ln" id="L16" href="#L16">16</a>}
+<a class="ln" id="L17" href="#L17">17</a>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// Each generated function takes the span of the authored one.</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">at_author</span>(<span class="var">s</span>: <span class="ty">SynStmt</span>, <span class="var">at</span>: <span class="ty">SynSpan</span>): <span class="ty">SynStmt</span> {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> s {
+<a class="ln" id="L21" href="#L21">21</a>    <span class="ty">StFn</span>(g) =&gt; <span class="ty">StFn</span>(<span class="ty">SynFn</span> {
+<a class="ln" id="L22" href="#L22">22</a>      name: g.name, generics: g.generics, generic_types: g.generic_types, bounds: g.bounds,
+<a class="ln" id="L23" href="#L23">23</a>      params: g.params, r#borrows: g.r#borrows, param_types: g.param_types, result: g.result,
+<a class="ln" id="L24" href="#L24">24</a>      effects: g.effects, where_: g.where_, body: g.body, span: at, unused: g.unused,
+<a class="ln" id="L25" href="#L25">25</a>      unused_params: g.unused_params, unused_generics: g.unused_generics,
+<a class="ln" id="L26" href="#L26">26</a>    })
+<a class="ln" id="L27" href="#L27">27</a>    other =&gt; other
+<a class="ln" id="L28" href="#L28">28</a>  }
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">fn</span> <span class="fn">entity_declaration</span>(<span class="var">f</span>: <span class="ty">SynFn</span>, <span class="var">id</span>: <span class="ty">SynExpr</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) {
+<a class="ln" id="L32" href="#L32">32</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L33" href="#L33">33</a>  <span class="kw">let</span> register := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(model.name, <span class="str">&quot;::registration&quot;</span>))
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">let</span> builder := <span class="fn">Syn::decl_name</span>(model, model.name)
+<a class="ln" id="L35" href="#L35">35</a>  <span class="kw">let</span> decl := <span class="fn">Syn::global</span>(<span class="str">&quot;Declaration&quot;</span>)
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">let</span> ctor := <span class="fn">Syn::global</span>(<span class="str">&quot;DeclaredEntity&quot;</span>)
+<a class="ln" id="L37" href="#L37">37</a>  <span class="fn">List::map</span>((<span class="var">s</span>: <span class="ty">SynStmt</span>) =&gt; <a href="#L19"><span class="fn">at_author</span></a>(s, f.span), <span class="kw">quote</span> stmts {
+<a class="ln" id="L38" href="#L38">38</a>    <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">$register</span>(): $decl { <span class="fn">$ctor</span>($id, <span class="fn">$builder</span>()) }
+<a class="ln" id="L39" href="#L39">39</a>  })
+<a class="ln" id="L40" href="#L40">40</a>}
+<a class="ln" id="L41" href="#L41">41</a>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">fn</span> <span class="fn">template_declaration</span>(<span class="var">f</span>: <span class="ty">SynFn</span>, <span class="var">id</span>: <span class="ty">SynExpr</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) {
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">let</span> model := f.name
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">let</span> register := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(model.name, <span class="str">&quot;::registration&quot;</span>))
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">let</span> template := <span class="fn">Syn::decl_name</span>(model, <span class="fn">concat</span>(model.name, <span class="str">&quot;::template&quot;</span>))
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">let</span> builder := <span class="fn">Syn::decl_name</span>(model, model.name)
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">let</span> ref_ty := <span class="fn">Syn::global</span>(<span class="str">&quot;TemplateRef&quot;</span>)
+<a class="ln" id="L48" href="#L48">48</a>  <span class="kw">let</span> decl := <span class="fn">Syn::global</span>(<span class="str">&quot;Declaration&quot;</span>)
+<a class="ln" id="L49" href="#L49">49</a>  <span class="kw">let</span> ctor := <span class="fn">Syn::global</span>(<span class="str">&quot;DeclaredTemplate&quot;</span>)
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">let</span> reference := <span class="ty">ExRecord</span>(ref_ty, <span class="ty">Cons</span>(#(id, <span class="str">&quot;id&quot;</span>), <span class="ty">Nil</span>), f.span)
+<a class="ln" id="L51" href="#L51">51</a>  <span class="fn">List::map</span>((<span class="var">s</span>: <span class="ty">SynStmt</span>) =&gt; <a href="#L19"><span class="fn">at_author</span></a>(s, f.span), <span class="kw">quote</span> stmts {
+<a class="ln" id="L52" href="#L52">52</a>    <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">$template</span>(): $ref_ty { $reference }
+<a class="ln" id="L53" href="#L53">53</a>    <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">$register</span>(): $decl { <span class="fn">$ctor</span>(<span class="fn">$template</span>(), <span class="fn">$builder</span>()) }
+<a class="ln" id="L54" href="#L54">54</a>  })
+<a class="ln" id="L55" href="#L55">55</a>}
+<a class="ln" id="L56" href="#L56">56</a>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">pub</span> <span class="kw">macro</span> <span class="kw">fn</span> <span class="fn">entity</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>, <span class="var">s</span>: <span class="ty">SynStmt</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error} {
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> s {
+<a class="ln" id="L59" href="#L59">59</a>    <span class="ty">StFn</span>(f) =&gt; <span class="kw">match</span> f.params {
+<a class="ln" id="L60" href="#L60">60</a>      <span class="ty">Nil</span> =&gt; <a href="#L31"><span class="fn">entity_declaration</span></a>(f, <a href="#L8"><span class="fn">registration_id</span></a>(e, f.name))
+<a class="ln" id="L61" href="#L61">61</a>      <span class="ty">Cons</span>(_, _) =&gt; <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;entity! needs a function with no parameters&quot;</span>)
+<a class="ln" id="L62" href="#L62">62</a>    }
+<a class="ln" id="L63" href="#L63">63</a>    _ =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;entity! goes on a function&quot;</span>)
+<a class="ln" id="L64" href="#L64">64</a>  }
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="kw">pub</span> <span class="kw">macro</span> <span class="kw">fn</span> <span class="fn">entity_template</span>(<span class="var">e</span>: <span class="ty">SynExpr</span>, <span class="var">s</span>: <span class="ty">SynStmt</span>): <span class="ty">List</span>(<span class="ty">SynStmt</span>) ! {macro_error} {
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">match</span> s {
+<a class="ln" id="L69" href="#L69">69</a>    <span class="ty">StFn</span>(f) =&gt; <span class="kw">match</span> f.params {
+<a class="ln" id="L70" href="#L70">70</a>      <span class="ty">Nil</span> =&gt; <a href="#L42"><span class="fn">template_declaration</span></a>(f, <a href="#L8"><span class="fn">registration_id</span></a>(e, f.name))
+<a class="ln" id="L71" href="#L71">71</a>      <span class="ty">Cons</span>(_, _) =&gt; <span class="fn">Syn::error</span>(f.span, <span class="str">&quot;entity_template! needs a function with no parameters&quot;</span>)
+<a class="ln" id="L72" href="#L72">72</a>    }
+<a class="ln" id="L73" href="#L73">73</a>    _ =&gt; <span class="fn">Syn::error</span>(<span class="fn">Syn::call_span</span>(), <span class="str">&quot;entity_template! goes on a function&quot;</span>)
+<a class="ln" id="L74" href="#L74">74</a>  }
+<a class="ln" id="L75" href="#L75">75</a>}
+</code></pre>
+</html>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>plugins/iso/src/iso.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / plugins/iso/src/iso.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// The rendering pipeline plugin `iso` (docs/users-guide/rendering.md 「iso」):</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// the boxes of a `Scene` (src/scene.taut) as one instanced draw of a unit</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// cube, seen from the fixed isometric eye, with the wgpu tote's depth</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// pipeline, so the nearest face stays whatever the order of the boxes. On</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// whatever target the engine gives (window surface or offscreen RGBA8). The</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// drawing is shallow code: it runs on the process main thread.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::base
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::list
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> wgpu::render
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> repr::types { <span class="ty">Types</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> pipeline::pipeline { <span class="ty">Plugin</span> }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;scene.taut&quot;</span> { <span class="ty">Scene</span>, box_bytes, decode_scene, instance_bytes, projection, projection_bytes, tallest }
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// What the engine links under the name &quot;iso&quot; (src/pipelines.taut).</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">iso_plugin</span>(): <span class="ty">Plugin</span>(<a href="../../../plugins/iso/src/scene.taut.html#L24"><span class="ty">Scene</span></a>, <a href="#L71"><span class="ty">Painter</span></a>) {
+<a class="ln" id="L18" href="#L18">18</a>  <span class="ty">Plugin</span> {
+<a class="ln" id="L19" href="#L19">19</a>    decode: (<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>) =&gt; <a href="../../../plugins/iso/src/scene.taut.html#L71"><span class="fn">decode_scene</span></a>(&amp;h, &amp;ts, x),
+<a class="ln" id="L20" href="#L20">20</a>    size: (<span class="var">f</span>: &amp;<span class="ty">Scene</span>) =&gt; #(f.width, f.height),
+<a class="ln" id="L21" href="#L21">21</a>    init: (<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">t</span>: <span class="ty">Target</span>, <span class="var">w</span>: i64, <span class="var">h</span>: i64) =&gt; <a href="#L73"><span class="fn">painter</span></a>(&amp;<span class="kw">mut</span> d, t, w, h),
+<a class="ln" id="L22" href="#L22">22</a>    resize: (<span class="var">p</span>: <span class="ty">Painter</span>, <span class="var">w</span>: i64, <span class="var">h</span>: i64) =&gt; <a href="#L88"><span class="fn">resized</span></a>(p, w, h),
+<a class="ln" id="L23" href="#L23">23</a>    draw: (<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <span class="ty">Painter</span>, <span class="var">f</span>: &amp;<span class="ty">Scene</span>) =&gt; <a href="#L120"><span class="fn">paint</span></a>(&amp;<span class="kw">mut</span> d, p, f),
+<a class="ln" id="L24" href="#L24">24</a>    close: (<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <span class="ty">Painter</span>) =&gt; <a href="#L93"><span class="fn">close_painter</span></a>(&amp;<span class="kw">mut</span> d, p),
+<a class="ln" id="L25" href="#L25">25</a>  }
+<a class="ln" id="L26" href="#L26">26</a>}
+<a class="ln" id="L27" href="#L27">27</a>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// A cube is 36 vertices: six faces of two triangles, the corner taken from</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// the vertex index. The faces come in the order top, -x, -y (the three the</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// eye sees), +x, +y, bottom; a face's light is fixed, the top the lightest</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// and the two sides darker by different amounts, which is what makes a box</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// read as a solid. Per instance (`B`): `at` = x, y, z and the colour</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">// 0xRRGGBBAA, `size` = w, d, h. `view` (`P`) is the projection of</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">// src/scene.taut: `origin` = ox, oy and `scale` = sx, sy, sz, each times 2^30.</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">shader</span>(): <span class="ty">Text</span> {
+<a class="ln" id="L36" href="#L36">36</a>  <span class="str">&quot;struct B { at: vec4i, size: vec4i }
+<a class="ln" id="L37" href="#L37">37</a>struct P { origin: vec4i, scale: vec4i }
+<a class="ln" id="L38" href="#L38">38</a>@group(0) @binding(0) var&lt;storage, read&gt; boxes: array&lt;B&gt;;
+<a class="ln" id="L39" href="#L39">39</a>@group(0) @binding(1) var&lt;uniform&gt; view: P;
+<a class="ln" id="L40" href="#L40">40</a>struct V { @builtin(position) p: vec4f, @location(0) @interpolate(flat) c: vec4f }
+<a class="ln" id="L41" href="#L41">41</a>@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -&gt; V {
+<a class="ln" id="L42" href="#L42">42</a>  let corners = array&lt;vec2i, 6&gt;(vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(0, 1), vec2i(1, 0), vec2i(1, 1));
+<a class="ln" id="L43" href="#L43">43</a>  let k = corners[v % 6u];
+<a class="ln" id="L44" href="#L44">44</a>  var c = vec3i(k.x, k.y, 1);
+<a class="ln" id="L45" href="#L45">45</a>  var light = 1.0;
+<a class="ln" id="L46" href="#L46">46</a>  switch v / 6u {
+<a class="ln" id="L47" href="#L47">47</a>    case 1u { c = vec3i(0, k.x, k.y); light = 0.8; }
+<a class="ln" id="L48" href="#L48">48</a>    case 2u { c = vec3i(k.x, 0, k.y); light = 0.62; }
+<a class="ln" id="L49" href="#L49">49</a>    case 3u { c = vec3i(1, k.x, k.y); light = 0.8; }
+<a class="ln" id="L50" href="#L50">50</a>    case 4u { c = vec3i(k.x, 1, k.y); light = 0.62; }
+<a class="ln" id="L51" href="#L51">51</a>    case 5u { c = vec3i(k.x, k.y, 0); light = 0.5; }
+<a class="ln" id="L52" href="#L52">52</a>    default { }
+<a class="ln" id="L53" href="#L53">53</a>  }
+<a class="ln" id="L54" href="#L54">54</a>  let b = boxes[i];
+<a class="ln" id="L55" href="#L55">55</a>  let p = b.at.xyz + c * b.size.xyz;
+<a class="ln" id="L56" href="#L56">56</a>  let u = f32(p.x - p.y - view.origin.x);
+<a class="ln" id="L57" href="#L57">57</a>  let w = f32(p.x + p.y + 2 * p.z - view.origin.y);
+<a class="ln" id="L58" href="#L58">58</a>  let n = f32(p.x + p.y - p.z - view.origin.y);
+<a class="ln" id="L59" href="#L59">59</a>  let s = vec3f(view.scale.xyz) / 1073741824.0;
+<a class="ln" id="L60" href="#L60">60</a>  let rgba = bitcast&lt;u32&gt;(b.at.w);
+<a class="ln" id="L61" href="#L61">61</a>  let col = vec3f(f32((rgba &gt;&gt; 24u) &amp; 255u), f32((rgba &gt;&gt; 16u) &amp; 255u), f32((rgba &gt;&gt; 8u) &amp; 255u)) / 255.0;
+<a class="ln" id="L62" href="#L62">62</a>  return V(vec4f(u * s.x, w * s.y, 0.5 + n * s.z, 1.0), vec4f(col * light, 1.0));
+<a class="ln" id="L63" href="#L63">63</a>}
+<a class="ln" id="L64" href="#L64">64</a>@fragment fn fs_main(input: V) -&gt; @location(0) vec4f { return input.c; }&quot;</span>
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// What the painter keeps between frames: the target and its pixel size,</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="com">// the pipeline, the instance buffer (room for `capacity` boxes) and the</span>
+<a class="ln" id="L69" href="#L69">69</a><span class="com">// projection uniform. The depth buffer is the device's (wgpu README 「深度」):</span>
+<a class="ln" id="L70" href="#L70">70</a><span class="com">// it follows the target's size by itself.</span>
+<a class="ln" id="L71" href="#L71">71</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Painter</span> { target: <span class="ty">Target</span>, pipeline: <span class="ty">Pipeline</span>, boxes: <span class="ty">Buffer</span>, capacity: u64, view: <span class="ty">Buffer</span>, width: i64, height: i64 }
+<a class="ln" id="L72" href="#L72">72</a>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">painter</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">target</span>: <span class="ty">Target</span>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <span class="ty">Result</span>(<a href="#L71"><span class="ty">Painter</span></a>, <span class="ty">Text</span>) {
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">match</span> <span class="fn">Pipeline::create_depth</span>(&amp;<span class="kw">mut</span> d, target, <a href="#L35"><span class="fn">shader</span></a>(), <span class="ty">Replace</span>) {
+<a class="ln" id="L75" href="#L75">75</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L76" href="#L76">76</a>    <span class="ty">Ok</span>(pipeline) =&gt; <span class="kw">match</span> <span class="fn">Buffer::create</span>(&amp;<span class="kw">mut</span> d, <a href="../../../plugins/iso/src/scene.taut.html#L179"><span class="fn">instance_bytes</span></a>(), <span class="ty">Storage</span>) {
+<a class="ln" id="L77" href="#L77">77</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L78" href="#L78">78</a>      <span class="ty">Ok</span>(boxes) =&gt; <span class="kw">match</span> <span class="fn">Buffer::create</span>(&amp;<span class="kw">mut</span> d, <span class="num">32</span>, <span class="ty">Uniform</span>) {
+<a class="ln" id="L79" href="#L79">79</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L80" href="#L80">80</a>        <span class="ty">Ok</span>(view) =&gt; <span class="ty">Ok</span>(<span class="ty">Painter</span> { target: target, pipeline: pipeline, boxes: boxes, capacity: <span class="num">1</span>, view: view, width: width, height: height })
+<a class="ln" id="L81" href="#L81">81</a>      }
+<a class="ln" id="L82" href="#L82">82</a>    }
+<a class="ln" id="L83" href="#L83">83</a>  }
+<a class="ln" id="L84" href="#L84">84</a>}
+<a class="ln" id="L85" href="#L85">85</a>
+<a class="ln" id="L86" href="#L86">86</a><span class="com">// The same painter for a target now `width` × `height` pixels: the next</span>
+<a class="ln" id="L87" href="#L87">87</a><span class="com">// frame is projected for that shape, so a unit stays as wide as it is tall.</span>
+<a class="ln" id="L88" href="#L88">88</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">resized</span>(<span class="var">p</span>: <a href="#L71"><span class="ty">Painter</span></a>, <span class="var">width</span>: i64, <span class="var">height</span>: i64): <a href="#L71"><span class="ty">Painter</span></a> {
+<a class="ln" id="L89" href="#L89">89</a>  <span class="ty">Painter</span> { target: p.target, pipeline: p.pipeline, boxes: p.boxes, capacity: p.capacity, view: p.view, width: width, height: height }
+<a class="ln" id="L90" href="#L90">90</a>}
+<a class="ln" id="L91" href="#L91">91</a>
+<a class="ln" id="L92" href="#L92">92</a><span class="com">// Releases what `painter` made (not the target).</span>
+<a class="ln" id="L93" href="#L93">93</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">close_painter</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <a href="#L71"><span class="ty">Painter</span></a>): <span class="ty">Unit</span> {
+<a class="ln" id="L94" href="#L94">94</a>  <span class="kw">let</span> _p := <span class="fn">Pipeline::close</span>(&amp;<span class="kw">mut</span> d, p.pipeline)
+<a class="ln" id="L95" href="#L95">95</a>  <span class="kw">let</span> _b := <span class="fn">Buffer::close</span>(&amp;<span class="kw">mut</span> d, p.boxes)
+<a class="ln" id="L96" href="#L96">96</a>  <span class="kw">let</span> _v := <span class="fn">Buffer::close</span>(&amp;<span class="kw">mut</span> d, p.view)
+<a class="ln" id="L97" href="#L97">97</a>  #()
+<a class="ln" id="L98" href="#L98">98</a>}
+<a class="ln" id="L99" href="#L99">99</a>
+<a class="ln" id="L100" href="#L100">100</a><span class="kw">fn</span> <span class="fn">with_room</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <a href="#L71"><span class="ty">Painter</span></a>, <span class="var">n</span>: u64): <span class="ty">Result</span>(<a href="#L71"><span class="ty">Painter</span></a>, <span class="ty">Text</span>) ! {overflow} {
+<a class="ln" id="L101" href="#L101">101</a>  <span class="kw">if</span> n &lt;= p.capacity { <span class="ty">Ok</span>(p) } <span class="kw">else</span> {
+<a class="ln" id="L102" href="#L102">102</a>    <span class="kw">match</span> <span class="fn">Buffer::close</span>(&amp;<span class="kw">mut</span> d, p.boxes) {
+<a class="ln" id="L103" href="#L103">103</a>      <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L104" href="#L104">104</a>      <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <span class="fn">Buffer::create</span>(&amp;<span class="kw">mut</span> d, n * <a href="../../../plugins/iso/src/scene.taut.html#L179"><span class="fn">instance_bytes</span></a>(), <span class="ty">Storage</span>) {
+<a class="ln" id="L105" href="#L105">105</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L106" href="#L106">106</a>        <span class="ty">Ok</span>(boxes) =&gt; <span class="ty">Ok</span>(<span class="ty">Painter</span> { target: p.target, pipeline: p.pipeline, boxes: boxes, capacity: n, view: p.view, width: p.width, height: p.height })
+<a class="ln" id="L107" href="#L107">107</a>      }
+<a class="ln" id="L108" href="#L108">108</a>    }
+<a class="ln" id="L109" href="#L109">109</a>  }
+<a class="ln" id="L110" href="#L110">110</a>}
+<a class="ln" id="L111" href="#L111">111</a>
+<a class="ln" id="L112" href="#L112">112</a><span class="kw">fn</span> <span class="fn">u32_of</span>(<span class="var">v</span>: i64): u32 ! {overflow} {
+<a class="ln" id="L113" href="#L113">113</a>  <span class="kw">let</span> m := <span class="fn">mod</span>(v, <span class="num">4294967296</span>)
+<a class="ln" id="L114" href="#L114">114</a>  <span class="fn">U32::of_u64</span>(<span class="fn">U64::of_i64</span>(<span class="kw">if</span> m &lt; <span class="num">0</span> { m + <span class="num">4294967296</span> } <span class="kw">else</span> { m }))
+<a class="ln" id="L115" href="#L115">115</a>}
+<a class="ln" id="L116" href="#L116">116</a>
+<a class="ln" id="L117" href="#L117">117</a><span class="com">// Clears to the frame's background (and the depth to the far plane) and</span>
+<a class="ln" id="L118" href="#L118">118</a><span class="com">// draws every box. Offscreen the status is always `Submitted`; on a window</span>
+<a class="ln" id="L119" href="#L119">119</a><span class="com">// see the wgpu README (`Outdated`, `Lost`, `TimedOut`).</span>
+<a class="ln" id="L120" href="#L120">120</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">paint</span>(<span class="var">d</span>: &amp;<span class="kw">mut</span> <span class="ty">Device</span>, <span class="var">p</span>: <a href="#L71"><span class="ty">Painter</span></a>, <span class="var">f</span>: &amp;<a href="../../../plugins/iso/src/scene.taut.html#L24"><span class="ty">Scene</span></a>): <span class="ty">Result</span>(<a href="#L71"><span class="ty">Painter</span></a> × <span class="ty">FrameStatus</span>, <span class="ty">Text</span>) ! {div, divzero, overflow} {
+<a class="ln" id="L121" href="#L121">121</a>  <span class="kw">let</span> data := <a href="../../../plugins/iso/src/scene.taut.html#L182"><span class="fn">box_bytes</span></a>(f.boxes)
+<a class="ln" id="L122" href="#L122">122</a>  <span class="kw">let</span> view := <a href="../../../plugins/iso/src/scene.taut.html#L209"><span class="fn">projection_bytes</span></a>(&amp;<a href="../../../plugins/iso/src/scene.taut.html#L143"><span class="fn">projection</span></a>(&amp;f.eye, <a href="../../../plugins/iso/src/scene.taut.html#L116"><span class="fn">tallest</span></a>(f.boxes), p.width, p.height))
+<a class="ln" id="L123" href="#L123">123</a>  <span class="kw">match</span> <a href="#L100"><span class="fn">with_room</span></a>(&amp;<span class="kw">mut</span> d, p, data.snd) {
+<a class="ln" id="L124" href="#L124">124</a>    <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L125" href="#L125">125</a>    <span class="ty">Ok</span>(q) =&gt; {
+<a class="ln" id="L126" href="#L126">126</a>      <span class="kw">let</span> uploaded := <span class="kw">if</span> data.snd == <span class="num">0</span> { <span class="ty">Ok</span>(#()) } <span class="kw">else</span> { <span class="fn">Buffer::write</span>(&amp;<span class="kw">mut</span> d, q.boxes, <span class="num">0</span>, &amp;data.fst) }
+<a class="ln" id="L127" href="#L127">127</a>      <span class="kw">match</span> uploaded {
+<a class="ln" id="L128" href="#L128">128</a>        <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L129" href="#L129">129</a>        <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <span class="fn">Buffer::write</span>(&amp;<span class="kw">mut</span> d, q.view, <span class="num">0</span>, &amp;view) {
+<a class="ln" id="L130" href="#L130">130</a>          <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L131" href="#L131">131</a>          <span class="ty">Ok</span>(_) =&gt; <span class="kw">match</span> <span class="fn">Pass::submit_frame</span>(&amp;<span class="kw">mut</span> d, <span class="ty">Pass</span> {
+<a class="ln" id="L132" href="#L132">132</a>            target: q.target, pipeline: q.pipeline, bindings: [<span class="ty">BindBuffer</span>(q.boxes), <span class="ty">BindBuffer</span>(q.view)],
+<a class="ln" id="L133" href="#L133">133</a>            clear_rgba: <span class="ty">Some</span>(<a href="#L112"><span class="fn">u32_of</span></a>(f.clear)), vertices: <span class="num">36</span>, instances: <span class="fn">U32::of_u64</span>(data.snd)
+<a class="ln" id="L134" href="#L134">134</a>          }) {
+<a class="ln" id="L135" href="#L135">135</a>            <span class="ty">Err</span>(e) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L136" href="#L136">136</a>            <span class="ty">Ok</span>(status) =&gt; <span class="ty">Ok</span>(#(q, status))
+<a class="ln" id="L137" href="#L137">137</a>          }
+<a class="ln" id="L138" href="#L138">138</a>        }
+<a class="ln" id="L139" href="#L139">139</a>      }
+<a class="ln" id="L140" href="#L140">140</a>    }
+<a class="ln" id="L141" href="#L141">141</a>  }
+<a class="ln" id="L142" href="#L142">142</a>}
+</code></pre>
+</html>

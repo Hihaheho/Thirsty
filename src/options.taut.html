@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/options.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/options.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// What a run of the engine starts from: the flags of the run loop and the</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// content compiled from the game's sources, for the run loop (src/run.taut).</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Nothing here knows the engine.</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::text { parse_dec }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> std::base { <span class="ty">List</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;compiler.taut&quot;</span> { <span class="ty">Compiled</span>, <span class="ty">SourceFile</span>, compile_content_reused, same_source_snapshot, source_snapshot }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;project.taut&quot;</span> { <span class="ty">Project</span>, parse_project, render_settings, with_packages }
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// `dump` prints the whole world as text to stdout before the first tick and</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// after each one; without it the engine prints nothing about the world</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// (docs/users-guide/running.md).</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// `trace`: whether the engine writes every interaction with the content's runs</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// to stderr after each tick (src/trace.taut, src/run.taut).</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// `share`: whether one execution of a system may serve several namespaces</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// (docs/design/namespaces.md 「namespace 間での実行の共有」); `--no-share` turns it off.</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// `save_after`: after that many ticks, the engine saves its worlds to</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// `DIR/world.save` (as a `save` from content would, at that boundary; the</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// directory is given so that the temporary file next to the save is inside</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// what the run may write). `load`: the engine loads `DIR/world.save` before</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// the first tick.</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// `compiler`: the `tauto` binary that compiles the content (`--compiler PATH`,</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// which src/cli.taut gives as the `tauto` found on PATH); the compiled content</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// is reused while nothing it is made from changed (src/compiler.taut</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// `compile_content_reused`); without it, content is compiled at every start.</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// `fresh` (`--fresh-content`): no kept content is used; what is compiled is kept.</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Options</span> { root: <span class="ty">Text</span>, ticks: <span class="ty">Option</span>(u64), trace: <span class="ty">Bool</span>, save_after: <span class="ty">Option</span>(u64 × <span class="ty">Text</span>), load: <span class="ty">Option</span>(<span class="ty">Text</span>), dump: <span class="ty">Bool</span>, profile: <span class="ty">Bool</span>, realtime: <span class="ty">Bool</span>, share: <span class="ty">Bool</span>, compiler: <span class="ty">Option</span>(<span class="ty">Text</span>), fresh: <span class="ty">Bool</span> }
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// The content of one reading of the sources. `Moved`: the sources changed</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// while it was compiled, so it is not what the files say now.</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Candidate</span> { project: <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, compiled: <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a>, reused: <span class="ty">Bool</span> }
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">CandidateRead</span> {
+<a class="ln" id="L34" href="#L34">34</a>  <span class="ty">Moved</span>
+<a class="ln" id="L35" href="#L35">35</a>  <span class="ty">Stable</span>(<span class="ty">Result</span>(<a href="#L32"><span class="ty">Candidate</span></a>, <span class="ty">Text</span>))
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">flags</span>(<span class="var">o</span>: <a href="#L29"><span class="ty">Options</span></a>, <span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<a href="#L29"><span class="ty">Options</span></a>) ! {div} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">match</span> args {
+<a class="ln" id="L40" href="#L40">40</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(o)
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Cons</span>(<span class="str">&quot;--ticks&quot;</span>, <span class="ty">Cons</span>(value, rest)) =&gt; <span class="kw">match</span> <span class="kw">handle</span> { <span class="fn">parse_dec</span>(value) } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="ty">None</span> } {
+<a class="ln" id="L42" href="#L42">42</a>      <span class="ty">Some</span>(n) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: o.root, ticks: <span class="ty">Some</span>(n), trace: o.trace, save_after: o.save_after, load: o.load, dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+<a class="ln" id="L43" href="#L43">43</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L44" href="#L44">44</a>    }
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">Cons</span>(<span class="str">&quot;--realtime&quot;</span>, rest) =&gt; { <span class="kw">var</span> paced := o; paced.realtime := <span class="kw">true</span>; <a href="#L38"><span class="fn">flags</span></a>(paced, rest) }
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">Cons</span>(<span class="str">&quot;--no-share&quot;</span>, rest) =&gt; { <span class="kw">var</span> alone := o; alone.share := <span class="kw">false</span>; <a href="#L38"><span class="fn">flags</span></a>(alone, rest) }
+<a class="ln" id="L47" href="#L47">47</a>    <span class="ty">Cons</span>(<span class="str">&quot;--fresh-content&quot;</span>, rest) =&gt; { <span class="kw">var</span> anew := o; anew.fresh := <span class="kw">true</span>; <a href="#L38"><span class="fn">flags</span></a>(anew, rest) }
+<a class="ln" id="L48" href="#L48">48</a>    <span class="ty">Cons</span>(<span class="str">&quot;--compiler&quot;</span>, <span class="ty">Cons</span>(path, rest)) =&gt; { <span class="kw">var</span> chosen := o; chosen.compiler := <span class="ty">Some</span>(path); <a href="#L38"><span class="fn">flags</span></a>(chosen, rest) }
+<a class="ln" id="L49" href="#L49">49</a>    <span class="ty">Cons</span>(<span class="str">&quot;--profile&quot;</span>, rest) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: o.root, ticks: o.ticks, trace: o.trace, save_after: o.save_after, load: o.load, dump: o.dump, profile: <span class="kw">true</span>, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+<a class="ln" id="L50" href="#L50">50</a>    <span class="ty">Cons</span>(<span class="str">&quot;--dump&quot;</span>, rest) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: o.root, ticks: o.ticks, trace: o.trace, save_after: o.save_after, load: o.load, dump: <span class="kw">true</span>, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+<a class="ln" id="L51" href="#L51">51</a>    <span class="ty">Cons</span>(<span class="str">&quot;--trace&quot;</span>, rest) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: o.root, ticks: o.ticks, trace: <span class="kw">true</span>, save_after: o.save_after, load: o.load, dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+<a class="ln" id="L52" href="#L52">52</a>    <span class="ty">Cons</span>(<span class="str">&quot;--save-after&quot;</span>, <span class="ty">Cons</span>(value, <span class="ty">Cons</span>(path, rest))) =&gt; <span class="kw">match</span> <span class="kw">handle</span> { <span class="fn">parse_dec</span>(value) } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="ty">None</span> } {
+<a class="ln" id="L53" href="#L53">53</a>      <span class="ty">Some</span>(n) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: o.root, ticks: o.ticks, trace: o.trace, save_after: <span class="ty">Some</span>(#(n, path)), <span class="var">load</span>: o.load, <span class="var">dump</span>: o.dump, <span class="var">profile</span>: o.profile, <span class="var">realtime</span>: o.realtime, <span class="var">share</span>: o.share, <span class="var">compiler</span>: o.compiler, <span class="var">fresh</span>: o.fresh }, rest)
+<a class="ln" id="L54" href="#L54">54</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L55" href="#L55">55</a>    }
+<a class="ln" id="L56" href="#L56">56</a>    <span class="ty">Cons</span>(<span class="str">&quot;--load&quot;</span>, <span class="ty">Cons</span>(path, rest)) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: o.root, ticks: o.ticks, trace: o.trace, save_after: o.save_after, load: <span class="ty">Some</span>(path), dump: o.dump, profile: o.profile, realtime: o.realtime, share: o.share, compiler: o.compiler, fresh: o.fresh }, rest)
+<a class="ln" id="L57" href="#L57">57</a>    _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L58" href="#L58">58</a>  }
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">options</span>(<span class="var">args</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Option</span>(<a href="#L29"><span class="ty">Options</span></a>) ! {div} {
+<a class="ln" id="L62" href="#L62">62</a>  <span class="kw">match</span> args {
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">Cons</span>(root, rest) =&gt; <a href="#L38"><span class="fn">flags</span></a>(<span class="ty">Options</span> { root: root, ticks: <span class="ty">None</span>, trace: <span class="kw">false</span>, save_after: <span class="ty">None</span>, load: <span class="ty">None</span>, dump: <span class="kw">false</span>, profile: <span class="kw">false</span>, realtime: <span class="kw">false</span>, share: <span class="kw">true</span>, compiler: <span class="ty">None</span>, fresh: <span class="kw">false</span> }, rest)
+<a class="ln" id="L64" href="#L64">64</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L65" href="#L65">65</a>  }
+<a class="ln" id="L66" href="#L66">66</a>}
+<a class="ln" id="L67" href="#L67">67</a>
+<a class="ln" id="L68" href="#L68">68</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">run_usage</span>(): <span class="ty">Text</span> { <span class="str">&quot;usage: thirsty PROJECT_DIRECTORY [--ticks COUNT] [--dump] [--trace] [--save-after COUNT DIR] [--load DIR] [--profile] [--realtime] [--no-share] [--fresh-content] [--compiler PATH]&quot;</span> }
+<a class="ln" id="L69" href="#L69">69</a>
+<a class="ln" id="L70" href="#L70">70</a><span class="kw">fn</span> <span class="fn">captured</span>(<span class="var">path</span>: <span class="ty">Text</span>, <span class="var">files</span>: <span class="ty">List</span>(<a href="../src/compiler.taut.html#L15"><span class="ty">SourceFile</span></a>)): <span class="ty">Option</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L71" href="#L71">71</a>  <span class="kw">match</span> files {
+<a class="ln" id="L72" href="#L72">72</a>    <span class="ty">Nil</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L73" href="#L73">73</a>    <span class="ty">Cons</span>(file, tail) =&gt; <span class="kw">if</span> file.path == path { <span class="ty">Some</span>(file.contents) } <span class="kw">else</span> { <a href="#L70"><span class="fn">captured</span></a>(path, tail) }
+<a class="ln" id="L74" href="#L74">74</a>  }
+<a class="ln" id="L75" href="#L75">75</a>}
+<a class="ln" id="L76" href="#L76">76</a>
+<a class="ln" id="L77" href="#L77">77</a><span class="kw">fn</span> <span class="fn">with_view</span>(<span class="var">project</span>: <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, <span class="var">source</span>: <span class="ty">Text</span>, <span class="var">view</span>: <span class="ty">Bool</span>): <span class="ty">Result</span>(<a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L78" href="#L78">78</a>  <span class="kw">if</span> view {
+<a class="ln" id="L79" href="#L79">79</a>    <span class="kw">match</span> <a href="../src/project.taut.html#L87"><span class="fn">render_settings</span></a>(source) {
+<a class="ln" id="L80" href="#L80">80</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L81" href="#L81">81</a>      <span class="ty">Ok</span>(r) =&gt; <span class="ty">Ok</span>(<a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(project, <span class="fn">List::append</span>(project.packages, r.mods)))
+<a class="ln" id="L82" href="#L82">82</a>    }
+<a class="ln" id="L83" href="#L83">83</a>  } <span class="kw">else</span> { <span class="ty">Ok</span>(project) }
+<a class="ln" id="L84" href="#L84">84</a>}
+<a class="ln" id="L85" href="#L85">85</a>
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">build_candidate</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">files</span>: <span class="ty">List</span>(<a href="../src/compiler.taut.html#L15"><span class="ty">SourceFile</span></a>), <span class="var">view</span>: <span class="ty">Bool</span>, <span class="var">compiler</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">fresh</span>: <span class="ty">Bool</span>): <span class="ty">Result</span>(<a href="#L32"><span class="ty">Candidate</span></a>, <span class="ty">Text</span>) ! {
+<a class="ln" id="L87" href="#L87">87</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_rename, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow,
+<a class="ln" id="L88" href="#L88">88</a>} {
+<a class="ln" id="L89" href="#L89">89</a>  <span class="kw">let</span> manifest := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [root, <span class="str">&quot;/Thirsty.eure&quot;</span>])
+<a class="ln" id="L90" href="#L90">90</a>  <span class="kw">match</span> <a href="#L70"><span class="fn">captured</span></a>(manifest, files) {
+<a class="ln" id="L91" href="#L91">91</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="fn">concat</span>(<span class="str">&quot;missing &quot;</span>, manifest))
+<a class="ln" id="L92" href="#L92">92</a>    <span class="ty">Some</span>(source) =&gt; <span class="kw">match</span> <span class="kw">match</span> <a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(source) { <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason), <span class="ty">Ok</span>(p) =&gt; <a href="#L77"><span class="fn">with_view</span></a>(p, source, view) } {
+<a class="ln" id="L93" href="#L93">93</a>      <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [manifest, <span class="str">&quot;: &quot;</span>, reason]))
+<a class="ln" id="L94" href="#L94">94</a>      <span class="ty">Ok</span>(project) =&gt; <span class="kw">match</span> <a href="../src/compiler.taut.html#L1033"><span class="fn">compile_content_reused</span></a>(root, project.packages, compiler, fresh) {
+<a class="ln" id="L95" href="#L95">95</a>        <span class="ty">Err</span>(reason) =&gt; <span class="ty">Err</span>(reason)
+<a class="ln" id="L96" href="#L96">96</a>        <span class="ty">Ok</span>(#(compiled, reused)) =&gt; <span class="ty">Ok</span>(<span class="ty">Candidate</span> { project: project, compiled: compiled, reused: reused })
+<a class="ln" id="L97" href="#L97">97</a>      }
+<a class="ln" id="L98" href="#L98">98</a>    }
+<a class="ln" id="L99" href="#L99">99</a>  }
+<a class="ln" id="L100" href="#L100">100</a>}
+<a class="ln" id="L101" href="#L101">101</a>
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">verify_candidate</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">before</span>: <span class="ty">List</span>(<a href="../src/compiler.taut.html#L15"><span class="ty">SourceFile</span></a>), <span class="var">view</span>: <span class="ty">Bool</span>, <span class="var">compiler</span>: <span class="ty">Option</span>(<span class="ty">Text</span>), <span class="var">fresh</span>: <span class="ty">Bool</span>): <a href="#L33"><span class="ty">CandidateRead</span></a> ! {
+<a class="ln" id="L103" href="#L103">103</a>  fs_list_dir, fs_read_link, fs_stat, fs_read, fs_write, fs_rename, fs_create_dir, fs_temp_dir, fs_remove, proc_run, div, overflow,
+<a class="ln" id="L104" href="#L104">104</a>} {
+<a class="ln" id="L105" href="#L105">105</a>  <span class="kw">let</span> candidate := <a href="#L86"><span class="fn">build_candidate</span></a>(root, before, view, compiler, fresh)
+<a class="ln" id="L106" href="#L106">106</a>  <span class="kw">match</span> <a href="../src/compiler.taut.html#L105"><span class="fn">source_snapshot</span></a>(root) {
+<a class="ln" id="L107" href="#L107">107</a>    <span class="ty">Ok</span>(after) =&gt; <span class="kw">if</span> <a href="../src/compiler.taut.html#L109"><span class="fn">same_source_snapshot</span></a>(before, after) { <a href="#L35"><span class="ty">Stable</span></a>(candidate) } <span class="kw">else</span> { <a href="#L34"><span class="ty">Moved</span></a> }
+<a class="ln" id="L108" href="#L108">108</a>    <span class="ty">Err</span>(_) =&gt; <a href="#L34"><span class="ty">Moved</span></a>
+<a class="ln" id="L109" href="#L109">109</a>  }
+<a class="ln" id="L110" href="#L110">110</a>}
+</code></pre>
+</html>

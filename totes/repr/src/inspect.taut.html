@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/inspect.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/inspect.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> nir::model { <span class="ty">NTy</span>, <span class="ty">NIndirect</span> }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;memory.taut&quot;</span> { <span class="ty">Memory</span>, read_word }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;descriptor.taut&quot;</span> { <span class="ty">Descriptor</span>, <span class="ty">Field</span>, <span class="ty">Variant</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> <span class="str">&quot;types.taut&quot;</span> { <span class="ty">Types</span>, find }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;word.taut&quot;</span> { word_float, word_int }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;text.taut&quot;</span> { get_text }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">struct</span> <span class="ty">PairAt</span> { ty: <span class="ty">NTy</span>, a: u64, b: u64 }
+<a class="ln" id="L11" href="#L11">11</a>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// Where the words of a field are: in the row, or after the count of its box.</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">payload</span>(<span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, <span class="var">at</span>: u64, <span class="var">how</span>: <span class="ty">NIndirect</span>): <span class="ty">Option</span>(u64) ! {overflow} {
+<a class="ln" id="L14" href="#L14">14</a>  <span class="kw">match</span> how {
+<a class="ln" id="L15" href="#L15">15</a>    <span class="ty">NDirect</span> =&gt; <span class="ty">Some</span>(at)
+<a class="ln" id="L16" href="#L16">16</a>    _ =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, at) { <span class="ty">Some</span>(boxed) =&gt; <span class="ty">Some</span>(boxed + <span class="num">1</span>), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L17" href="#L17">17</a>  }
+<a class="ln" id="L18" href="#L18">18</a>}
+<a class="ln" id="L19" href="#L19">19</a>
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">fn</span> <span class="fn">field_pairs</span>(
+<a class="ln" id="L21" href="#L21">21</a>  <span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>,
+<a class="ln" id="L22" href="#L22">22</a>  <span class="var">fs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>),
+<a class="ln" id="L23" href="#L23">23</a>  <span class="var">a</span>: u64,
+<a class="ln" id="L24" href="#L24">24</a>  <span class="var">b</span>: u64,
+<a class="ln" id="L25" href="#L25">25</a>  <span class="var">rest</span>: <span class="ty">List</span>(<a href="#L10"><span class="ty">PairAt</span></a>)
+<a class="ln" id="L26" href="#L26">26</a>): <span class="ty">Option</span>(<span class="ty">List</span>(<a href="#L10"><span class="ty">PairAt</span></a>)) ! {overflow} {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L28" href="#L28">28</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(rest)
+<a class="ln" id="L29" href="#L29">29</a>    <span class="ty">Cons</span>(f, more) =&gt; <span class="kw">match</span> #(
+<a class="ln" id="L30" href="#L30">30</a>      <a href="#L13"><span class="fn">payload</span></a>(&amp;m, a + f.offset, f.storage),
+<a class="ln" id="L31" href="#L31">31</a>      <a href="#L13"><span class="fn">payload</span></a>(&amp;m, b + f.offset, f.storage)
+<a class="ln" id="L32" href="#L32">32</a>    ) {
+<a class="ln" id="L33" href="#L33">33</a>      #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <a href="#L20"><span class="fn">field_pairs</span></a>(
+<a class="ln" id="L34" href="#L34">34</a>        &amp;m,
+<a class="ln" id="L35" href="#L35">35</a>        more,
+<a class="ln" id="L36" href="#L36">36</a>        a,
+<a class="ln" id="L37" href="#L37">37</a>        b,
+<a class="ln" id="L38" href="#L38">38</a>        <span class="ty">Cons</span>(<span class="ty">PairAt</span> { ty: f.ty, a: x, b: y }, rest)
+<a class="ln" id="L39" href="#L39">39</a>      )
+<a class="ln" id="L40" href="#L40">40</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L41" href="#L41">41</a>    }
+<a class="ln" id="L42" href="#L42">42</a>  }
+<a class="ln" id="L43" href="#L43">43</a>}
+<a class="ln" id="L44" href="#L44">44</a>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">tag</span>(<span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">at</span>: u64): <span class="ty">Option</span>(u64) {
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">match</span> ty { <span class="ty">NPair</span>(_, _) =&gt; <span class="ty">Some</span>(<span class="num">0</span>), _ =&gt; <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, at) }
+<a class="ln" id="L47" href="#L47">47</a>}
+<a class="ln" id="L48" href="#L48">48</a>
+<a class="ln" id="L49" href="#L49">49</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">equal</span>(<span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">a</span>: u64, <span class="var">b</span>: u64): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">var</span> todo := [<span class="ty">PairAt</span> { ty: ty, a: a, b: b }]
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">var</span> same := <span class="kw">true</span>
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">var</span> running := <span class="kw">true</span>
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">while</span> same &amp;&amp; running {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="kw">match</span> todo {
+<a class="ln" id="L55" href="#L55">55</a>      <span class="ty">Nil</span> =&gt; { running := <span class="kw">false</span> }
+<a class="ln" id="L56" href="#L56">56</a>      <span class="ty">Cons</span>(p, rest) =&gt; {
+<a class="ln" id="L57" href="#L57">57</a>        todo := rest
+<a class="ln" id="L58" href="#L58">58</a>        <span class="kw">match</span> p.ty {
+<a class="ln" id="L59" href="#L59">59</a>          <span class="ty">NUnit</span> =&gt; {}
+<a class="ln" id="L60" href="#L60">60</a>          <span class="ty">NInt</span>(_) =&gt; { same := <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.a) == <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.b) }
+<a class="ln" id="L61" href="#L61">61</a>          <span class="ty">NBool</span> =&gt; { same := <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.a) == <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.b) }
+<a class="ln" id="L62" href="#L62">62</a>          <span class="ty">NFloat</span> =&gt; <span class="kw">match</span> #(<a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.a), <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.b)) {
+<a class="ln" id="L63" href="#L63">63</a>            #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; { same := <a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(x) == <a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(y) }
+<a class="ln" id="L64" href="#L64">64</a>            _ =&gt; { same := <span class="kw">false</span> }
+<a class="ln" id="L65" href="#L65">65</a>          }
+<a class="ln" id="L66" href="#L66">66</a>          <span class="ty">NText</span> =&gt; <span class="kw">match</span> #(<a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.a), <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, p.b)) {
+<a class="ln" id="L67" href="#L67">67</a>            #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; { same := <a href="../../../totes/repr/src/text.taut.html#L26"><span class="fn">get_text</span></a>(&amp;m, x) == <a href="../../../totes/repr/src/text.taut.html#L26"><span class="fn">get_text</span></a>(&amp;m, y) }
+<a class="ln" id="L68" href="#L68">68</a>            _ =&gt; { same := <span class="kw">false</span> }
+<a class="ln" id="L69" href="#L69">69</a>          }
+<a class="ln" id="L70" href="#L70">70</a>          t =&gt; <span class="kw">match</span> #(<a href="#L45"><span class="fn">tag</span></a>(&amp;m, t, p.a), <a href="#L45"><span class="fn">tag</span></a>(&amp;m, t, p.b), <a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, t)) {
+<a class="ln" id="L71" href="#L71">71</a>            #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y), <span class="ty">Some</span>(d)) =&gt; <span class="kw">if</span> x == y {
+<a class="ln" id="L72" href="#L72">72</a>              <span class="kw">match</span> <span class="fn">List::nth</span>(&amp;d.variants, <span class="fn">Nat::of_u64</span>(x)) {
+<a class="ln" id="L73" href="#L73">73</a>                <span class="ty">None</span> =&gt; { same := <span class="kw">false</span> }
+<a class="ln" id="L74" href="#L74">74</a>                <span class="ty">Some</span>(v) =&gt; <span class="kw">match</span> <a href="#L20"><span class="fn">field_pairs</span></a>(&amp;m, v.fields, p.a, p.b, todo) {
+<a class="ln" id="L75" href="#L75">75</a>                  <span class="ty">Some</span>(next) =&gt; { todo := next }
+<a class="ln" id="L76" href="#L76">76</a>                  <span class="ty">None</span> =&gt; { same := <span class="kw">false</span> }
+<a class="ln" id="L77" href="#L77">77</a>                }
+<a class="ln" id="L78" href="#L78">78</a>              }
+<a class="ln" id="L79" href="#L79">79</a>            } <span class="kw">else</span> { same := <span class="kw">false</span> }
+<a class="ln" id="L80" href="#L80">80</a>            _ =&gt; { same := <span class="kw">false</span> }
+<a class="ln" id="L81" href="#L81">81</a>          }
+<a class="ln" id="L82" href="#L82">82</a>        }
+<a class="ln" id="L83" href="#L83">83</a>      }
+<a class="ln" id="L84" href="#L84">84</a>    }
+<a class="ln" id="L85" href="#L85">85</a>  }
+<a class="ln" id="L86" href="#L86">86</a>  same
+<a class="ln" id="L87" href="#L87">87</a>}
+<a class="ln" id="L88" href="#L88">88</a>
+<a class="ln" id="L89" href="#L89">89</a><span class="kw">mutual</span> {
+<a class="ln" id="L90" href="#L90">90</a>  <span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">display</span>(<span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>, <span class="var">t</span>: <span class="ty">NTy</span>, <span class="var">addr</span>: u64): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L91" href="#L91">91</a>    <span class="kw">let</span> w := <a href="../../../totes/repr/src/memory.taut.html#L15"><span class="fn">read_word</span></a>(&amp;m, addr)
+<a class="ln" id="L92" href="#L92">92</a>    <span class="kw">match</span> t {
+<a class="ln" id="L93" href="#L93">93</a>      <span class="ty">NUnit</span> =&gt; <span class="ty">Some</span>(<span class="str">&quot;()&quot;</span>)
+<a class="ln" id="L94" href="#L94">94</a>      <span class="ty">NInt</span>(_) =&gt; <span class="kw">match</span> w { <span class="ty">Some</span>(x) =&gt; <span class="ty">Some</span>(<span class="fn">Text::of_i64</span>(<a href="../../../totes/repr/src/word.taut.html#L7"><span class="fn">word_int</span></a>(x))), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L95" href="#L95">95</a>      <span class="ty">NBool</span> =&gt; <span class="kw">match</span> w { <span class="ty">Some</span>(<span class="num">0</span>) =&gt; <span class="ty">Some</span>(<span class="str">&quot;false&quot;</span>), <span class="ty">Some</span>(<span class="num">1</span>) =&gt; <span class="ty">Some</span>(<span class="str">&quot;true&quot;</span>), _ =&gt; <span class="ty">None</span> }
+<a class="ln" id="L96" href="#L96">96</a>      <span class="ty">NFloat</span> =&gt; <span class="kw">match</span> w { <span class="ty">Some</span>(x) =&gt; <span class="ty">Some</span>(<span class="fn">Text::of_float</span>(<a href="../../../totes/repr/src/word.taut.html#L14"><span class="fn">word_float</span></a>(x))), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L97" href="#L97">97</a>      <span class="ty">NText</span> =&gt; <span class="kw">match</span> w {
+<a class="ln" id="L98" href="#L98">98</a>        <span class="ty">Some</span>(p) =&gt; <span class="kw">match</span> <a href="../../../totes/repr/src/text.taut.html#L26"><span class="fn">get_text</span></a>(
+<a class="ln" id="L99" href="#L99">99</a>          &amp;m,
+<a class="ln" id="L100" href="#L100">100</a>          p
+<a class="ln" id="L101" href="#L101">101</a>        ) { <span class="ty">Some</span>(s) =&gt; <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;\&quot;&quot;</span>, s, <span class="str">&quot;\&quot;&quot;</span>])), <span class="ty">None</span> =&gt; <span class="ty">None</span> },
+<a class="ln" id="L102" href="#L102">102</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L103" href="#L103">103</a>      }
+<a class="ln" id="L104" href="#L104">104</a>      _ =&gt; <span class="kw">match</span> #(<a href="../../../totes/repr/src/types.taut.html#L182"><span class="fn">find</span></a>(&amp;ts, t), <a href="#L45"><span class="fn">tag</span></a>(&amp;m, t, addr)) {
+<a class="ln" id="L105" href="#L105">105</a>        #(<span class="ty">Some</span>(d), <span class="ty">Some</span>(n)) =&gt; <span class="kw">match</span> <span class="fn">List::nth</span>(&amp;d.variants, <span class="fn">Nat::of_u64</span>(n)) {
+<a class="ln" id="L106" href="#L106">106</a>          <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L107" href="#L107">107</a>          <span class="ty">Some</span>(v) =&gt; <span class="kw">match</span> <a href="#L125"><span class="fn">show_fields</span></a>(&amp;m, &amp;ts, v.fields, addr) {
+<a class="ln" id="L108" href="#L108">108</a>            <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L109" href="#L109">109</a>            <span class="ty">Some</span>(fs) =&gt; {
+<a class="ln" id="L110" href="#L110">110</a>              <span class="kw">let</span> owner := <span class="kw">match</span> t {
+<a class="ln" id="L111" href="#L111">111</a>                <span class="ty">NData</span>(name, _) =&gt; name,
+<a class="ln" id="L112" href="#L112">112</a>                <span class="ty">NOption</span>(_) =&gt; <span class="str">&quot;Option&quot;</span>,
+<a class="ln" id="L113" href="#L113">113</a>                <span class="ty">NResult</span>(_, _) =&gt; <span class="str">&quot;Result&quot;</span>,
+<a class="ln" id="L114" href="#L114">114</a>                _ =&gt; <span class="str">&quot;Pair&quot;</span>
+<a class="ln" id="L115" href="#L115">115</a>              }
+<a class="ln" id="L116" href="#L116">116</a>              <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [owner, <span class="str">&quot;.&quot;</span>, v.name, <span class="str">&quot;#&quot;</span>, <span class="fn">Text::of_u64</span>(n), fs]))
+<a class="ln" id="L117" href="#L117">117</a>            }
+<a class="ln" id="L118" href="#L118">118</a>          }
+<a class="ln" id="L119" href="#L119">119</a>        }
+<a class="ln" id="L120" href="#L120">120</a>        _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L121" href="#L121">121</a>      }
+<a class="ln" id="L122" href="#L122">122</a>    }
+<a class="ln" id="L123" href="#L123">123</a>  }
+<a class="ln" id="L124" href="#L124">124</a>
+<a class="ln" id="L125" href="#L125">125</a>  <span class="kw">fn</span> <span class="fn">show_fields</span>(
+<a class="ln" id="L126" href="#L126">126</a>    <span class="var">m</span>: &amp;<a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>,
+<a class="ln" id="L127" href="#L127">127</a>    <span class="var">ts</span>: &amp;<a href="../../../totes/repr/src/types.taut.html#L18"><span class="ty">Types</span></a>,
+<a class="ln" id="L128" href="#L128">128</a>    <span class="var">fs</span>: <span class="ty">List</span>(<a href="../../../totes/repr/src/descriptor.taut.html#L13"><span class="ty">Field</span></a>),
+<a class="ln" id="L129" href="#L129">129</a>    <span class="var">base</span>: u64
+<a class="ln" id="L130" href="#L130">130</a>  ): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L131" href="#L131">131</a>    <span class="kw">match</span> fs {
+<a class="ln" id="L132" href="#L132">132</a>      <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L133" href="#L133">133</a>      <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">match</span> <a href="#L13"><span class="fn">payload</span></a>(&amp;m, base + f.offset, f.storage) {
+<a class="ln" id="L134" href="#L134">134</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L135" href="#L135">135</a>        <span class="ty">Some</span>(p) =&gt; <span class="kw">match</span> #(<a href="#L90"><span class="fn">display</span></a>(&amp;m, &amp;ts, f.ty, p), <a href="#L125"><span class="fn">show_fields</span></a>(&amp;m, &amp;ts, rest, base)) {
+<a class="ln" id="L136" href="#L136">136</a>          #(<span class="ty">Some</span>(s), <span class="ty">Some</span>(tail)) =&gt; <span class="ty">Some</span>(
+<a class="ln" id="L137" href="#L137">137</a>            <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot; &quot;</span>, <span class="kw">match</span> f.label { <span class="ty">Some</span>(name) =&gt; name, <span class="ty">None</span> =&gt; <span class="str">&quot;_&quot;</span> }, <span class="str">&quot;=&quot;</span>, s, tail])
+<a class="ln" id="L138" href="#L138">138</a>          )
+<a class="ln" id="L139" href="#L139">139</a>          _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L140" href="#L140">140</a>        }
+<a class="ln" id="L141" href="#L141">141</a>      }
+<a class="ln" id="L142" href="#L142">142</a>    }
+<a class="ln" id="L143" href="#L143">143</a>  }
+<a class="ln" id="L144" href="#L144">144</a>}
+</code></pre>
+</html>

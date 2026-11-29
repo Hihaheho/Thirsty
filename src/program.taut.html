@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/program.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/program.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> nir::model { <span class="ty">NCtor</span>, <span class="ty">NData</span>, <span class="ty">NField</span>, <span class="ty">NTy</span>, n_ty_eq }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> api::entity_spec { <span class="ty">ComponentType</span> }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> api::worlds { <span class="ty">PhaseSubscription</span>, <span class="ty">WorldRead</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> scheduler::schedule { <span class="ty">Phase</span>, <span class="ty">PlanInput</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> repr::host { <span class="ty">Entry</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> api::text { split_text }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">Filters</span>, <span class="ty">RowFilter</span>, <span class="ty">FilterTerm</span>, filter_of_terms, filters_of_list, filters_types, no_filters }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;compiler.taut&quot;</span> { <span class="ty">CompiledAction</span>, <span class="ty">CompiledEntry</span>, <span class="ty">EntryKind</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;content.taut&quot;</span> {
+<a class="ln" id="L13" href="#L13">13</a>  <span class="ty">Availability</span>, <span class="ty">ReadDef</span>, <span class="ty">TriggerDef</span>, build_error, find_pool,
+<a class="ln" id="L14" href="#L14">14</a>  check_cross_reads, check_cross_world, check_trigger_phases, check_world_graph,
+<a class="ln" id="L15" href="#L15">15</a>}
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">import</span> <span class="str">&quot;project.taut&quot;</span> { <span class="ty">Project</span>, with_namespaces }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">import</span> <span class="str">&quot;registration.taut&quot;</span> { <span class="ty">Registered</span>, <span class="ty">WorldNamespace</span>, <span class="ty">WorldPool</span>, main_of }
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">import</span> <span class="str">&quot;schema.taut&quot;</span> { <span class="ty">ComponentSchema</span> }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">import</span> <span class="str">&quot;readers.taut&quot;</span> { <span class="ty">Target</span>, install_error }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">import</span> <span class="str">&quot;placement.taut&quot;</span> { <span class="ty">BoundType</span> }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">import</span> <span class="str">&quot;starts.taut&quot;</span> { <span class="ty">StartQuery</span>, <span class="ty">StartRows</span> }
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// What the installed content says, decoded, and the checks an install makes</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// of it.</span>
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// Where a standing system starts (namespaces.md 「配置」). Without an</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// explicit placement it is a candidate in every namespace of every world,</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">// and its effect row decides where it actually starts: the registration</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// `@system!` writes lists the facts of the row (`runs`) and performs its</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">// queries in a closure it never calls, whose operations give their row types</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// (src/starts.taut), however the row writes them.</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">// - `QueryBound`: it has `query(Q)` entries (performed, or declared with</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">//   `^query(Q)`) or `query_across(Q)` entries. It starts in a namespace that</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">//   holds an entity matching one of its `query` row types, or, for</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">//   `query_across`, when any active namespace of the world does. Other</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">//   entries (state, `spawn`, …) do not matter.</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// - `ByCells`: no query entry, but `world_state_get(T)` entries; it starts</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="com">//   where the namespace has at least one of those WorldState cells.</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// - `Everywhere`: `@system!(&quot;name, always&quot;)`, or a query-bound system for one</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="com">//   of whose row types the generation has no plan (starting it is never wrong).</span>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// A system with none of these is a registration error.</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">RunGate</span> { <span class="ty">QueryBound</span>, <span class="ty">ByCells</span>, <span class="ty">Everywhere</span> }
+<a class="ln" id="L43" href="#L43">43</a><span class="com">// The rule of one system, with its filters in the world's type numbers.</span>
+<a class="ln" id="L44" href="#L44">44</a><span class="com">// `cells` are the WorldState types of a `ByCells` system as its effect row</span>
+<a class="ln" id="L45" href="#L45">45</a><span class="com">// names them.</span>
+<a class="ln" id="L46" href="#L46">46</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">RunRule</span> {
+<a class="ln" id="L47" href="#L47">47</a>  name: <span class="ty">Text</span>, gate: <a href="#L42"><span class="ty">RunGate</span></a>, local: <a href="../src/stores/worlds.taut.html#L151"><span class="ty">Filters</span></a>, across: <a href="../src/stores/worlds.taut.html#L151"><span class="ty">Filters</span></a>,
+<a class="ln" id="L48" href="#L48">48</a>  cells: <span class="ty">List</span>(<span class="ty">Text</span>), components: <span class="ty">List</span>(u64)
+<a class="ln" id="L49" href="#L49">49</a>}
+<a class="ln" id="L50" href="#L50">50</a>
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Program</span> {
+<a class="ln" id="L52" href="#L52">52</a>  project: <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, schedule: <span class="ty">PlanInput</span>, placements: <span class="ty">List</span>(<a href="../src/content.taut.html#L23"><span class="ty">Availability</span></a>),
+<a class="ln" id="L53" href="#L53">53</a>  components: <span class="ty">List</span>(<span class="ty">ComponentType</span>), schemas: <span class="ty">List</span>(<a href="../src/schema.taut.html#L18"><span class="ty">ComponentSchema</span></a>),
+<a class="ln" id="L54" href="#L54">54</a>  actions: <span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), registered: <a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>,
+<a class="ln" id="L55" href="#L55">55</a>  <span class="com">// The systems and the triggers, as the host knows them (registration name</span>
+<a class="ln" id="L56" href="#L56">56</a>  <span class="com">// and compiled function), in registration order.</span>
+<a class="ln" id="L57" href="#L57">57</a>  systems: <span class="ty">List</span>(<span class="ty">Entry</span>), trigger_entries: <span class="ty">List</span>(<span class="ty">Entry</span>),
+<a class="ln" id="L58" href="#L58">58</a>  <span class="com">// The cross-world triggers with their `PhaseDone` subscription.</span>
+<a class="ln" id="L59" href="#L59">59</a>  triggers: <span class="ty">List</span>(<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>),
+<a class="ln" id="L60" href="#L60">60</a>  <span class="com">// The first parameter type of each trigger, by registration name, and the</span>
+<a class="ln" id="L61" href="#L61">61</a>  <span class="com">// triggers registered `after_commit`: what the same-world listeners are</span>
+<a class="ln" id="L62" href="#L62">62</a>  <span class="com">// built from.</span>
+<a class="ln" id="L63" href="#L63">63</a>  events: <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>), independent: <span class="ty">List</span>(<span class="ty">Text</span>),
+<a class="ln" id="L64" href="#L64">64</a>  reads: <span class="ty">List</span>(<a href="../src/content.taut.html#L17"><span class="ty">ReadDef</span></a>),
+<a class="ln" id="L65" href="#L65">65</a>  rules: <span class="ty">List</span>(<a href="#L46"><span class="ty">RunRule</span></a>), run_index: <span class="ty">List</span>(u64 × <span class="ty">List</span>(<span class="ty">Text</span>)),
+<a class="ln" id="L66" href="#L66">66</a>  <span class="com">// The triggers of `ToteLoaded`, in registration order.</span>
+<a class="ln" id="L67" href="#L67">67</a>  loaded: <span class="ty">List</span>(<span class="ty">Text</span>),
+<a class="ln" id="L68" href="#L68">68</a>  while_paused: <span class="ty">List</span>(<span class="ty">Text</span>)
+<a class="ln" id="L69" href="#L69">69</a>}
+<a class="ln" id="L70" href="#L70">70</a>
+<a class="ln" id="L71" href="#L71">71</a><span class="com">// ---- placements ------------------------------------------------------------</span>
+<a class="ln" id="L72" href="#L72">72</a>
+<a class="ln" id="L73" href="#L73">73</a><span class="kw">fn</span> <span class="fn">find_world</span>(<span class="var">ws</span>: &amp;<span class="ty">List</span>(<a href="../src/registration.taut.html#L17"><span class="ty">WorldPool</span></a>), <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<a href="../src/registration.taut.html#L17"><span class="ty">WorldPool</span></a>) {
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">match</span> ws { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(w, t) =&gt; <span class="kw">if</span> w.id == id { <span class="ty">Some</span>(w) } <span class="kw">else</span> { <a href="#L73"><span class="fn">find_world</span></a>(t, id) } }
+<a class="ln" id="L75" href="#L75">75</a>}
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">slots_from</span>(<span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">slot</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<a href="../src/registration.taut.html#L12"><span class="ty">WorldNamespace</span></a>) {
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">match</span> names { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(_, t) =&gt; <span class="ty">Cons</span>(<span class="ty">WorldNamespace</span> { slot: slot }, <a href="#L76"><span class="fn">slots_from</span></a>(t, <span class="ty">Succ</span>(slot))) }
+<a class="ln" id="L78" href="#L78">78</a>}
+<a class="ln" id="L79" href="#L79">79</a><span class="kw">fn</span> <span class="fn">every_namespace</span>(<span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">world</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<a href="../src/registration.taut.html#L12"><span class="ty">WorldNamespace</span></a>) {
+<a class="ln" id="L80" href="#L80">80</a>  <span class="kw">match</span> <a href="#L73"><span class="fn">find_world</span></a>(&amp;r.worlds, world) { <span class="ty">Some</span>(w) =&gt; <a href="#L76"><span class="fn">slots_from</span></a>(w.names, <span class="ty">Zero</span>), <span class="ty">None</span> =&gt; <span class="ty">Nil</span> }
+<a class="ln" id="L81" href="#L81">81</a>}
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">is_primary</span>(<span class="var">t</span>: &amp;<a href="../src/readers.taut.html#L129"><span class="ty">Target</span></a>): <span class="ty">Bool</span> { <span class="kw">match</span> t { <span class="ty">OnPrimary</span> =&gt; <span class="kw">true</span>, _ =&gt; <span class="kw">false</span> } }
+<a class="ln" id="L83" href="#L83">83</a><span class="kw">fn</span> <span class="fn">in_worlds</span>(<span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="../src/readers.taut.html#L129"><span class="ty">Target</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {install_error} {
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L85" href="#L85">85</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L86" href="#L86">86</a>    <span class="ty">Cons</span>(c, t) =&gt; <span class="kw">match</span> c {
+<a class="ln" id="L87" href="#L87">87</a>      <span class="ty">OnWorld</span>(id) =&gt; <span class="kw">match</span> <a href="#L73"><span class="fn">find_world</span></a>(&amp;r.worlds, id) {
+<a class="ln" id="L88" href="#L88">88</a>        <span class="ty">Some</span>(_) =&gt; <span class="ty">Cons</span>(id, <a href="#L83"><span class="fn">in_worlds</span></a>(r, name, t))
+<a class="ln" id="L89" href="#L89">89</a>        <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;placement of &quot;</span>, name, <span class="str">&quot; names world &quot;</span>, id, <span class="str">&quot;, which no tote registers (^world takes a struct that carries @world!, or Main)&quot;</span>]))
+<a class="ln" id="L90" href="#L90">90</a>      }
+<a class="ln" id="L91" href="#L91">91</a>      _ =&gt; <a href="#L83"><span class="fn">in_worlds</span></a>(r, name, t)
+<a class="ln" id="L92" href="#L92">92</a>    }
+<a class="ln" id="L93" href="#L93">93</a>  }
+<a class="ln" id="L94" href="#L94">94</a>}
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">fn</span> <span class="fn">named_targets</span>(<span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/readers.taut.html#L129"><span class="ty">Target</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span> × <a href="../src/registration.taut.html#L12"><span class="ty">WorldNamespace</span></a>) ! {install_error} {
+<a class="ln" id="L96" href="#L96">96</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L97" href="#L97">97</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L98" href="#L98">98</a>    <span class="ty">Cons</span>(c, t) =&gt; <span class="kw">match</span> c {
+<a class="ln" id="L99" href="#L99">99</a>      <span class="ty">OnNamed</span>(id) =&gt; <span class="kw">match</span> <a href="../src/content.taut.html#L33"><span class="fn">find_pool</span></a>(&amp;r.worlds, id) {
+<a class="ln" id="L100" href="#L100">100</a>        <span class="ty">Some</span>(found) =&gt; <span class="ty">Cons</span>(found, <a href="#L95"><span class="fn">named_targets</span></a>(r, t))
+<a class="ln" id="L101" href="#L101">101</a>        <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;unknown namespace &quot;</span>, id))
+<a class="ln" id="L102" href="#L102">102</a>      }
+<a class="ln" id="L103" href="#L103">103</a>      _ =&gt; <a href="#L95"><span class="fn">named_targets</span></a>(r, t)
+<a class="ln" id="L104" href="#L104">104</a>    }
+<a class="ln" id="L105" href="#L105">105</a>  }
+<a class="ln" id="L106" href="#L106">106</a>}
+<a class="ln" id="L107" href="#L107">107</a>
+<a class="ln" id="L108" href="#L108">108</a><span class="com">// A placement names namespaces of one world at most. `OnWorld(id)` names</span>
+<a class="ln" id="L109" href="#L109">109</a><span class="com">// that world (`^world(W)`): alone it means every namespace of it, with</span>
+<a class="ln" id="L110" href="#L110">110</a><span class="com">// `OnPrimary` its primary, with `OnNamed` those of its namespaces.</span>
+<a class="ln" id="L111" href="#L111">111</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">placement_of</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/readers.taut.html#L129"><span class="ty">Target</span></a>)): <a href="../src/content.taut.html#L23"><span class="ty">Availability</span></a> ! {install_error} {
+<a class="ln" id="L112" href="#L112">112</a>  <span class="kw">let</span> primary := <span class="fn">List::any</span>((<span class="var">c</span>: &amp;<span class="ty">Target</span>) =&gt; <a href="#L82"><span class="fn">is_primary</span></a>(c), &amp;xs)
+<a class="ln" id="L113" href="#L113">113</a>  <span class="kw">let</span> worlds := <a href="#L83"><span class="fn">in_worlds</span></a>(r, name, &amp;xs)
+<a class="ln" id="L114" href="#L114">114</a>  <span class="kw">let</span> named := <a href="#L95"><span class="fn">named_targets</span></a>(r, xs)
+<a class="ln" id="L115" href="#L115">115</a>  <span class="kw">let</span> found := <span class="fn">List::append</span>(<span class="fn">List::map</span>((<span class="var">w</span>: <span class="ty">Text</span>) =&gt; #(w, <span class="ty">WorldNamespace</span> { slot: <span class="ty">Zero</span> }), worlds), named)
+<a class="ln" id="L116" href="#L116">116</a>  <span class="kw">match</span> found {
+<a class="ln" id="L117" href="#L117">117</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Availability</span> { name: name, world: <span class="str">&quot;&quot;</span>, primary: primary, targets: <span class="ty">Nil</span> }
+<a class="ln" id="L118" href="#L118">118</a>    <span class="ty">Cons</span>(first, _) =&gt; {
+<a class="ln" id="L119" href="#L119">119</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">t</span>: &amp;(<span class="ty">Text</span> × <span class="ty">WorldNamespace</span>)) =&gt; t.fst != first.fst, &amp;found) {
+<a class="ln" id="L120" href="#L120">120</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;placement of &quot;</span>, name, <span class="str">&quot; names namespaces of two worlds; content runs in one world&quot;</span>]))
+<a class="ln" id="L121" href="#L121">121</a>      }
+<a class="ln" id="L122" href="#L122">122</a>      <span class="kw">let</span> targets := <span class="kw">match</span> #(named, primary) {
+<a class="ln" id="L123" href="#L123">123</a>        #(<span class="ty">Nil</span>, <span class="kw">false</span>) =&gt; <a href="#L79"><span class="fn">every_namespace</span></a>(r, first.fst)
+<a class="ln" id="L124" href="#L124">124</a>        _ =&gt; <span class="fn">List::map</span>((<span class="var">t</span>: <span class="ty">Text</span> × <span class="ty">WorldNamespace</span>) =&gt; t.snd, named)
+<a class="ln" id="L125" href="#L125">125</a>      }
+<a class="ln" id="L126" href="#L126">126</a>      <span class="ty">Availability</span> { name: name, world: first.fst, primary: primary, targets: targets }
+<a class="ln" id="L127" href="#L127">127</a>    }
+<a class="ln" id="L128" href="#L128">128</a>  }
+<a class="ln" id="L129" href="#L129">129</a>}
+<a class="ln" id="L130" href="#L130">130</a>
+<a class="ln" id="L131" href="#L131">131</a><span class="com">// ---- checks of the collected content ----------------------------------------</span>
+<a class="ln" id="L132" href="#L132">132</a>
+<a class="ln" id="L133" href="#L133">133</a><span class="com">// An operation the engine answers itself: of the store (`query`, `insert`,</span>
+<a class="ln" id="L134" href="#L134">134</a><span class="com">// `spawn`, the rows of a query, …) or of State and WorldState. The name is as</span>
+<a class="ln" id="L135" href="#L135">135</a><span class="com">// the compiler writes it: `insert@Position` is `insert` at the type `Position`.</span>
+<a class="ln" id="L136" href="#L136">136</a><span class="kw">fn</span> <span class="fn">op_at</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">op</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} { name == op || <span class="fn">Text::starts_with</span>(name, <span class="fn">concat</span>(op, <span class="str">&quot;@&quot;</span>)) }
+<a class="ln" id="L137" href="#L137">137</a><span class="kw">fn</span> <span class="fn">is_store_operation</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L138" href="#L138">138</a>  name == <span class="str">&quot;place_here&quot;</span> || name == <span class="str">&quot;api::src::world::place_here&quot;</span> || name == <span class="str">&quot;spawn&quot;</span> || name == <span class="str">&quot;api::src::world::spawn&quot;</span> ||
+<a class="ln" id="L139" href="#L139">139</a>    name == <span class="str">&quot;despawn&quot;</span> || name == <span class="str">&quot;api::src::world::despawn&quot;</span> ||
+<a class="ln" id="L140" href="#L140">140</a>    <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;query_in_world&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;query&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;query_across&quot;</span>) ||
+<a class="ln" id="L141" href="#L141">141</a>    <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;insert&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;update&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;remove&quot;</span>) ||
+<a class="ln" id="L142" href="#L142">142</a>    <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;get&quot;</span>) || name == <span class="str">&quot;thirsty::rows_iter&quot;</span> || name == <span class="str">&quot;thirsty::world_rows_iter&quot;</span>
+<a class="ln" id="L143" href="#L143">143</a>}
+<a class="ln" id="L144" href="#L144">144</a><span class="kw">fn</span> <span class="fn">is_state_operation</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L145" href="#L145">145</a>  <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;state_get&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;state_set&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;world_state_get&quot;</span>) || <a href="#L136"><span class="fn">op_at</span></a>(name, <span class="str">&quot;world_state_set&quot;</span>)
+<a class="ln" id="L146" href="#L146">146</a>}
+<a class="ln" id="L147" href="#L147">147</a>
+<a class="ln" id="L148" href="#L148">148</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">validate_action_names</span>(<span class="var">actions</span>: <span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), <span class="var">systems</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>)): <span class="ty">Unit</span> ! {install_error, div} {
+<a class="ln" id="L149" href="#L149">149</a>  <span class="kw">match</span> actions {
+<a class="ln" id="L150" href="#L150">150</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L151" href="#L151">151</a>    <span class="ty">Cons</span>(action, rest) =&gt; {
+<a class="ln" id="L152" href="#L152">152</a>      <span class="kw">let</span> name := action.operation
+<a class="ln" id="L153" href="#L153">153</a>      <span class="kw">if</span> <a href="#L137"><span class="fn">is_store_operation</span></a>(name) || <a href="#L144"><span class="fn">is_state_operation</span></a>(name) || name == <span class="str">&quot;wait&quot;</span> || name == <span class="str">&quot;commit&quot;</span> ||
+<a class="ln" id="L154" href="#L154">154</a>          name == <span class="str">&quot;sync_world&quot;</span> || name == <span class="str">&quot;send_to_world&quot;</span> || name == <span class="str">&quot;world_inbox&quot;</span> || name == <span class="str">&quot;present_frame&quot;</span> || name == <span class="str">&quot;pause_world&quot;</span> || name == <span class="str">&quot;pause_world_of&quot;</span> || name == <span class="str">&quot;resume_world&quot;</span> || name == <span class="str">&quot;run_context&quot;</span> || name == <span class="str">&quot;namespace_count&quot;</span> ||
+<a class="ln" id="L155" href="#L155">155</a>          name == <span class="str">&quot;branch_namespace&quot;</span> || name == <span class="str">&quot;set_namespace_active&quot;</span> || name == <span class="str">&quot;set_primary_namespace&quot;</span> ||
+<a class="ln" id="L156" href="#L156">156</a>          name == <span class="str">&quot;entity_not_found&quot;</span> || name == <span class="str">&quot;component_not_found&quot;</span> ||
+<a class="ln" id="L157" href="#L157">157</a>          name == <span class="str">&quot;component_already_exists&quot;</span> {
+<a class="ln" id="L158" href="#L158">158</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;action uses a reserved engine operation: &quot;</span>, name))
+<a class="ln" id="L159" href="#L159">159</a>      }
+<a class="ln" id="L160" href="#L160">160</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">entry</span>: &amp;<span class="ty">Entry</span>) =&gt; entry.registration == action.registration, systems) {
+<a class="ln" id="L161" href="#L161">161</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;registration names both a system and an action: &quot;</span>, action.registration))
+<a class="ln" id="L162" href="#L162">162</a>      }
+<a class="ln" id="L163" href="#L163">163</a>      <a href="#L148"><span class="fn">validate_action_names</span></a>(rest, systems)
+<a class="ln" id="L164" href="#L164">164</a>    }
+<a class="ln" id="L165" href="#L165">165</a>  }
+<a class="ln" id="L166" href="#L166">166</a>}
+<a class="ln" id="L167" href="#L167">167</a>
+<a class="ln" id="L168" href="#L168">168</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">validate_availability</span>(
+<a class="ln" id="L169" href="#L169">169</a>  <span class="var">systems</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">triggers</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">actions</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), <span class="var">placements</span>: <span class="ty">List</span>(<a href="../src/content.taut.html#L23"><span class="ty">Availability</span></a>)
+<a class="ln" id="L170" href="#L170">170</a>): <span class="ty">Unit</span> ! {install_error} {
+<a class="ln" id="L171" href="#L171">171</a>  <span class="kw">match</span> placements {
+<a class="ln" id="L172" href="#L172">172</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L173" href="#L173">173</a>    <span class="ty">Cons</span>(p, rest) =&gt; {
+<a class="ln" id="L174" href="#L174">174</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">other</span>: &amp;<span class="ty">Availability</span>) =&gt; other.name == p.name, &amp;rest) {
+<a class="ln" id="L175" href="#L175">175</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;duplicate placement: &quot;</span>, p.name))
+<a class="ln" id="L176" href="#L176">176</a>      }
+<a class="ln" id="L177" href="#L177">177</a>      <span class="kw">let</span> system := <span class="fn">List::any</span>((<span class="var">entry</span>: &amp;<span class="ty">Entry</span>) =&gt; entry.registration == p.name, systems)
+<a class="ln" id="L178" href="#L178">178</a>      <span class="kw">let</span> action := <span class="fn">List::any</span>((<span class="var">entry</span>: &amp;<span class="ty">CompiledAction</span>) =&gt; entry.registration == p.name, actions)
+<a class="ln" id="L179" href="#L179">179</a>      <span class="kw">let</span> trigger := <span class="fn">List::any</span>((<span class="var">entry</span>: &amp;<span class="ty">Entry</span>) =&gt; entry.registration == p.name, triggers)
+<a class="ln" id="L180" href="#L180">180</a>      <span class="kw">let</span> one := (system &amp;&amp; <span class="fn">not</span>(action || trigger)) || (action &amp;&amp; <span class="fn">not</span>(system || trigger)) || (trigger &amp;&amp; <span class="fn">not</span>(system || action))
+<a class="ln" id="L181" href="#L181">181</a>      <span class="kw">if</span> <span class="fn">not</span>(one) {
+<a class="ln" id="L182" href="#L182">182</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;placement must name one system, action or trigger: &quot;</span>, p.name))
+<a class="ln" id="L183" href="#L183">183</a>      }
+<a class="ln" id="L184" href="#L184">184</a>      <a href="#L168"><span class="fn">validate_availability</span></a>(systems, triggers, actions, rest)
+<a class="ln" id="L185" href="#L185">185</a>    }
+<a class="ln" id="L186" href="#L186">186</a>  }
+<a class="ln" id="L187" href="#L187">187</a>}
+<a class="ln" id="L188" href="#L188">188</a>
+<a class="ln" id="L189" href="#L189">189</a><span class="kw">fn</span> <span class="fn">subscription_of</span>(<span class="var">subs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">PhaseSubscription</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">PhaseSubscription</span>) {
+<a class="ln" id="L190" href="#L190">190</a>  <span class="kw">match</span> subs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(s, t) =&gt; <span class="kw">if</span> s.fst == name { <span class="ty">Some</span>(s.snd) } <span class="kw">else</span> { <a href="#L189"><span class="fn">subscription_of</span></a>(t, name) } }
+<a class="ln" id="L191" href="#L191">191</a>}
+<a class="ln" id="L192" href="#L192">192</a>
+<a class="ln" id="L193" href="#L193">193</a><span class="kw">fn</span> <span class="fn">check_subscribers</span>(<span class="var">subs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">PhaseSubscription</span>), <span class="var">entries</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>)): <span class="ty">Unit</span> ! {install_error} {
+<a class="ln" id="L194" href="#L194">194</a>  <span class="kw">match</span> subs {
+<a class="ln" id="L195" href="#L195">195</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L196" href="#L196">196</a>    <span class="ty">Cons</span>(s, rest) =&gt; {
+<a class="ln" id="L197" href="#L197">197</a>      <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">List::any</span>((<span class="var">t</span>: &amp;<span class="ty">Entry</span>) =&gt; t.registration == s.fst, entries)) {
+<a class="ln" id="L198" href="#L198">198</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;subscription without its trigger: &quot;</span>, s.fst))
+<a class="ln" id="L199" href="#L199">199</a>      }
+<a class="ln" id="L200" href="#L200">200</a>      <a href="#L193"><span class="fn">check_subscribers</span></a>(rest, entries)
+<a class="ln" id="L201" href="#L201">201</a>    }
+<a class="ln" id="L202" href="#L202">202</a>  }
+<a class="ln" id="L203" href="#L203">203</a>}
+<a class="ln" id="L204" href="#L204">204</a>
+<a class="ln" id="L205" href="#L205">205</a><span class="com">// Whether the first parameter of trigger `name` is a `PhaseDone` (or missing):</span>
+<a class="ln" id="L206" href="#L206">206</a><span class="com">// such a trigger needs its subscription.</span>
+<a class="ln" id="L207" href="#L207">207</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">is_phase_done_event</span>(<span class="var">events</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L208" href="#L208">208</a>  <span class="kw">match</span> events {
+<a class="ln" id="L209" href="#L209">209</a>    <span class="ty">Nil</span> =&gt; <span class="kw">true</span>
+<a class="ln" id="L210" href="#L210">210</a>    <span class="ty">Cons</span>(e, t) =&gt; <span class="kw">if</span> e.fst == name {
+<a class="ln" id="L211" href="#L211">211</a>      <span class="kw">match</span> &amp;e.snd { <span class="ty">NData</span>(owner, _) =&gt; owner == <span class="str">&quot;PhaseDone&quot;</span> || <span class="fn">Text::ends_with</span>(owner, <span class="str">&quot;::PhaseDone&quot;</span>), _ =&gt; <span class="kw">true</span> }
+<a class="ln" id="L212" href="#L212">212</a>    } <span class="kw">else</span> { <a href="#L207"><span class="fn">is_phase_done_event</span></a>(t, name) }
+<a class="ln" id="L213" href="#L213">213</a>  }
+<a class="ln" id="L214" href="#L214">214</a>}
+<a class="ln" id="L215" href="#L215">215</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">event_of</span>(<span class="var">events</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">NTy</span>) {
+<a class="ln" id="L216" href="#L216">216</a>  <span class="kw">match</span> events { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(e, t) =&gt; <span class="kw">if</span> e.fst == name { <span class="ty">Some</span>(e.snd) } <span class="kw">else</span> { <a href="#L215"><span class="fn">event_of</span></a>(t, name) } }
+<a class="ln" id="L217" href="#L217">217</a>}
+<a class="ln" id="L218" href="#L218">218</a>
+<a class="ln" id="L219" href="#L219">219</a><span class="kw">fn</span> <span class="fn">defs_of</span>(
+<a class="ln" id="L220" href="#L220">220</a>  <span class="var">entries</span>: <span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">subs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">PhaseSubscription</span>), <span class="var">systems</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">events</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>)
+<a class="ln" id="L221" href="#L221">221</a>): <span class="ty">List</span>(<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>) ! {install_error, div} {
+<a class="ln" id="L222" href="#L222">222</a>  <span class="kw">match</span> entries {
+<a class="ln" id="L223" href="#L223">223</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L224" href="#L224">224</a>    <span class="ty">Cons</span>(t, rest) =&gt; {
+<a class="ln" id="L225" href="#L225">225</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">s</span>: &amp;<span class="ty">Entry</span>) =&gt; s.registration == t.registration, systems) {
+<a class="ln" id="L226" href="#L226">226</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;registration names both a system and a trigger: &quot;</span>, t.registration))
+<a class="ln" id="L227" href="#L227">227</a>      }
+<a class="ln" id="L228" href="#L228">228</a>      <span class="kw">match</span> <a href="#L189"><span class="fn">subscription_of</span></a>(subs, t.registration) {
+<a class="ln" id="L229" href="#L229">229</a>        <span class="ty">None</span> =&gt; <span class="kw">if</span> <a href="#L207"><span class="fn">is_phase_done_event</span></a>(events, t.registration) {
+<a class="ln" id="L230" href="#L230">230</a>          <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;trigger has no event the engine runs; write PhaseDone(World, Phase) as its first parameter type: &quot;</span>, t.registration))
+<a class="ln" id="L231" href="#L231">231</a>        } <span class="kw">else</span> { <a href="#L219"><span class="fn">defs_of</span></a>(rest, subs, systems, r, events) }
+<a class="ln" id="L232" href="#L232">232</a>        <span class="ty">Some</span>(sub) =&gt; {
+<a class="ln" id="L233" href="#L233">233</a>          <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">List::any</span>((<span class="var">w</span>: &amp;<span class="ty">WorldPool</span>) =&gt; w.id == sub.world, &amp;r.worlds)) {
+<a class="ln" id="L234" href="#L234">234</a>            <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;trigger &quot;</span>, t.registration, <span class="str">&quot; subscribes to unknown world &quot;</span>, sub.world]))
+<a class="ln" id="L235" href="#L235">235</a>          }
+<a class="ln" id="L236" href="#L236">236</a>          <span class="ty">Cons</span>(<span class="ty">TriggerDef</span> { name: t.registration, subscription: sub }, <a href="#L219"><span class="fn">defs_of</span></a>(rest, subs, systems, r, events))
+<a class="ln" id="L237" href="#L237">237</a>        }
+<a class="ln" id="L238" href="#L238">238</a>      }
+<a class="ln" id="L239" href="#L239">239</a>    }
+<a class="ln" id="L240" href="#L240">240</a>  }
+<a class="ln" id="L241" href="#L241">241</a>}
+<a class="ln" id="L242" href="#L242">242</a>
+<a class="ln" id="L243" href="#L243">243</a><span class="com">// Every trigger needs its event: a `PhaseDone(World, Phase)` subscription of</span>
+<a class="ln" id="L244" href="#L244">244</a><span class="com">// a registered world, or a data event (read by the listeners). Every</span>
+<a class="ln" id="L245" href="#L245">245</a><span class="com">// subscription names a trigger.</span>
+<a class="ln" id="L246" href="#L246">246</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">trigger_defs</span>(
+<a class="ln" id="L247" href="#L247">247</a>  <span class="var">entries</span>: <span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">subs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">PhaseSubscription</span>), <span class="var">systems</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">events</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>)
+<a class="ln" id="L248" href="#L248">248</a>): <span class="ty">List</span>(<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>) ! {install_error, div} {
+<a class="ln" id="L249" href="#L249">249</a>  <a href="#L193"><span class="fn">check_subscribers</span></a>(subs, &amp;entries)
+<a class="ln" id="L250" href="#L250">250</a>  <a href="#L219"><span class="fn">defs_of</span></a>(entries, subs, systems, r, events)
+<a class="ln" id="L251" href="#L251">251</a>}
+<a class="ln" id="L252" href="#L252">252</a>
+<a class="ln" id="L253" href="#L253">253</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">check_reads</span>(<span class="var">ds</span>: &amp;<span class="ty">List</span>(<a href="../src/content.taut.html#L17"><span class="ty">ReadDef</span></a>), <span class="var">content</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>): <span class="ty">Unit</span> ! {install_error} {
+<a class="ln" id="L254" href="#L254">254</a>  <span class="kw">match</span> ds {
+<a class="ln" id="L255" href="#L255">255</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L256" href="#L256">256</a>    <span class="ty">Cons</span>(d, rest) =&gt; {
+<a class="ln" id="L257" href="#L257">257</a>      <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">List::any</span>((<span class="var">x</span>: &amp;<span class="ty">Entry</span>) =&gt; x.registration == d.name, content)) {
+<a class="ln" id="L258" href="#L258">258</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">concat</span>(<span class="str">&quot;world reads without their system or trigger: &quot;</span>, d.name))
+<a class="ln" id="L259" href="#L259">259</a>      }
+<a class="ln" id="L260" href="#L260">260</a>      <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">List::any</span>((<span class="var">w</span>: &amp;<span class="ty">WorldPool</span>) =&gt; w.id == d.read.world, &amp;r.worlds)) {
+<a class="ln" id="L261" href="#L261">261</a>        <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [d.name, <span class="str">&quot; reads world &quot;</span>, d.read.world, <span class="str">&quot;, which is not registered&quot;</span>]))
+<a class="ln" id="L262" href="#L262">262</a>      }
+<a class="ln" id="L263" href="#L263">263</a>      <a href="#L253"><span class="fn">check_reads</span></a>(rest, content, r)
+<a class="ln" id="L264" href="#L264">264</a>    }
+<a class="ln" id="L265" href="#L265">265</a>  }
+<a class="ln" id="L266" href="#L266">266</a>}
+<a class="ln" id="L267" href="#L267">267</a>
+<a class="ln" id="L268" href="#L268">268</a><span class="com">// The cross-world rules (worlds.md 「登録」; src/content.taut).</span>
+<a class="ln" id="L269" href="#L269">269</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">check_worlds</span>(
+<a class="ln" id="L270" href="#L270">270</a>  <span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>, <span class="var">triggers</span>: &amp;<span class="ty">List</span>(<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>), <span class="var">reads</span>: &amp;<span class="ty">List</span>(<a href="../src/content.taut.html#L17"><span class="ty">ReadDef</span></a>), <span class="var">placements</span>: &amp;<span class="ty">List</span>(<a href="../src/content.taut.html#L23"><span class="ty">Availability</span></a>)
+<a class="ln" id="L271" href="#L271">271</a>): <span class="ty">Unit</span> ! {install_error, div} {
+<a class="ln" id="L272" href="#L272">272</a>  <span class="kw">handle</span> {
+<a class="ln" id="L273" href="#L273">273</a>    <a href="../src/content.taut.html#L50"><span class="fn">check_cross_world</span></a>(triggers, reads, placements)
+<a class="ln" id="L274" href="#L274">274</a>    <a href="../src/content.taut.html#L63"><span class="fn">check_cross_reads</span></a>(reads, placements)
+<a class="ln" id="L275" href="#L275">275</a>    <a href="../src/content.taut.html#L166"><span class="fn">check_world_graph</span></a>(r, triggers, reads, placements)
+<a class="ln" id="L276" href="#L276">276</a>  } <span class="kw">with</span> { <span class="fn">build_error</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(m) }
+<a class="ln" id="L277" href="#L277">277</a>}
+<a class="ln" id="L278" href="#L278">278</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">check_phases</span>(<span class="var">ts</span>: &amp;<span class="ty">List</span>(<a href="../src/content.taut.html#L15"><span class="ty">TriggerDef</span></a>), <span class="var">phases</span>: &amp;<span class="ty">List</span>(<span class="ty">Phase</span>)): <span class="ty">Unit</span> ! {install_error} {
+<a class="ln" id="L279" href="#L279">279</a>  <span class="kw">handle</span> { <a href="../src/content.taut.html#L182"><span class="fn">check_trigger_phases</span></a>(ts, phases) } <span class="kw">with</span> { <span class="fn">build_error</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(m) }
+<a class="ln" id="L280" href="#L280">280</a>}
+<a class="ln" id="L281" href="#L281">281</a>
+<a class="ln" id="L282" href="#L282">282</a><span class="com">// The project with the main world's namespace pool from the registrations.</span>
+<a class="ln" id="L283" href="#L283">283</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">registered_project</span>(<span class="var">p</span>: <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a>, <span class="var">r</span>: &amp;<a href="../src/registration.taut.html#L36"><span class="ty">Registered</span></a>): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> ! {install_error} {
+<a class="ln" id="L284" href="#L284">284</a>  <span class="kw">let</span> main := <a href="../src/registration.taut.html#L198"><span class="fn">main_of</span></a>(r)
+<a class="ln" id="L285" href="#L285">285</a>  <span class="kw">match</span> <a href="../src/project.taut.html#L118"><span class="fn">with_namespaces</span></a>(p, main.names, main.primary) { <span class="ty">Ok</span>(q) =&gt; q, <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(m) }
+<a class="ln" id="L286" href="#L286">286</a>}
+<a class="ln" id="L287" href="#L287">287</a>
+<a class="ln" id="L288" href="#L288">288</a><span class="com">// ---- triggers ---------------------------------------------------------------</span>
+<a class="ln" id="L289" href="#L289">289</a>
+<a class="ln" id="L290" href="#L290">290</a><span class="kw">fn</span> <span class="fn">has_name</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, t) =&gt; x == name || <a href="#L290"><span class="fn">has_name</span></a>(t, name) } }
+<a class="ln" id="L291" href="#L291">291</a>
+<a class="ln" id="L292" href="#L292">292</a><span class="com">// The triggers registered as independent: those whose registration says `after_commit`.</span>
+<a class="ln" id="L293" href="#L293">293</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">start_names</span>(<span class="var">entries</span>: <span class="ty">List</span>(<a href="../src/compiler.taut.html#L51"><span class="ty">CompiledEntry</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L294" href="#L294">294</a>  <span class="kw">match</span> entries { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(e, rest) =&gt; <span class="kw">match</span> e.kind { <span class="ty">StartEntry</span> =&gt; <span class="ty">Cons</span>(e.name, <a href="#L293"><span class="fn">start_names</span></a>(rest)), _ =&gt; <a href="#L293"><span class="fn">start_names</span></a>(rest) } }
+<a class="ln" id="L295" href="#L295">295</a>}
+<a class="ln" id="L296" href="#L296">296</a>
+<a class="ln" id="L297" href="#L297">297</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">is_tote_loaded</span>(<span class="var">t</span>: &amp;<span class="ty">NTy</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L298" href="#L298">298</a>  <span class="kw">match</span> t { <span class="ty">NData</span>(owner, _) =&gt; owner == <span class="str">&quot;ToteLoaded&quot;</span> || <span class="fn">Text::ends_with</span>(owner, <span class="str">&quot;::ToteLoaded&quot;</span>), _ =&gt; <span class="kw">false</span> }
+<a class="ln" id="L299" href="#L299">299</a>}
+<a class="ln" id="L300" href="#L300">300</a>
+<a class="ln" id="L301" href="#L301">301</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">tote_loaded_names</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">events</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">NTy</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L302" href="#L302">302</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L303" href="#L303">303</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L304" href="#L304">304</a>    <span class="ty">Cons</span>(t, rest) =&gt; <span class="kw">match</span> <a href="#L215"><span class="fn">event_of</span></a>(events, t.registration) {
+<a class="ln" id="L305" href="#L305">305</a>      <span class="ty">Some</span>(ty) =&gt; <span class="kw">if</span> <a href="#L297"><span class="fn">is_tote_loaded</span></a>(&amp;ty) { <span class="ty">Cons</span>(t.registration, <a href="#L301"><span class="fn">tote_loaded_names</span></a>(rest, events)) } <span class="kw">else</span> { <a href="#L301"><span class="fn">tote_loaded_names</span></a>(rest, events) }
+<a class="ln" id="L306" href="#L306">306</a>      <span class="ty">None</span> =&gt; <a href="#L301"><span class="fn">tote_loaded_names</span></a>(rest, events)
+<a class="ln" id="L307" href="#L307">307</a>    }
+<a class="ln" id="L308" href="#L308">308</a>  }
+<a class="ln" id="L309" href="#L309">309</a>}
+<a class="ln" id="L310" href="#L310">310</a>
+<a class="ln" id="L311" href="#L311">311</a><span class="com">// A tote is named as its systems are (`spawning.systems` for the package path</span>
+<a class="ln" id="L312" href="#L312">312</a><span class="com">// `spawning/systems`).</span>
+<a class="ln" id="L313" href="#L313">313</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">tote_names</span>(<span class="var">packages</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L314" href="#L314">314</a>  <span class="kw">match</span> packages { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(p, t) =&gt; <span class="ty">Cons</span>(<span class="fn">Text::join</span>(<span class="str">&quot;.&quot;</span>, <span class="fn">split_text</span>(p, <span class="str">&quot;/&quot;</span>)), <a href="#L313"><span class="fn">tote_names</span></a>(t)) }
+<a class="ln" id="L315" href="#L315">315</a>}
+<a class="ln" id="L316" href="#L316">316</a>
+<a class="ln" id="L317" href="#L317">317</a><span class="com">// ---- run rules ----------------------------------------------------------------</span>
+<a class="ln" id="L318" href="#L318">318</a>
+<a class="ln" id="L319" href="#L319">319</a><span class="com">// The systems whose facts say `while_paused` (`@system!(&quot;name, while_paused&quot;)`).</span>
+<a class="ln" id="L320" href="#L320">320</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">paused_systems</span>(<span class="var">facts</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">List</span>(<span class="ty">Text</span>))): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L321" href="#L321">321</a>  <span class="kw">match</span> facts {
+<a class="ln" id="L322" href="#L322">322</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L323" href="#L323">323</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">x</span>: &amp;<span class="ty">Text</span>) =&gt; x == <span class="str">&quot;while_paused&quot;</span>, &amp;f.snd) { <span class="ty">Cons</span>(f.fst, <a href="#L320"><span class="fn">paused_systems</span></a>(rest)) } <span class="kw">else</span> { <a href="#L320"><span class="fn">paused_systems</span></a>(rest) }
+<a class="ln" id="L324" href="#L324">324</a>  }
+<a class="ln" id="L325" href="#L325">325</a>}
+<a class="ln" id="L326" href="#L326">326</a>
+<a class="ln" id="L327" href="#L327">327</a><span class="kw">fn</span> <span class="fn">facts_of</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">List</span>(<span class="ty">Text</span>)), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(<span class="ty">List</span>(<span class="ty">Text</span>)) {
+<a class="ln" id="L328" href="#L328">328</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(x, t) =&gt; <span class="kw">if</span> x.fst == name { <span class="ty">Some</span>(x.snd) } <span class="kw">else</span> { <a href="#L327"><span class="fn">facts_of</span></a>(t, name) } }
+<a class="ln" id="L329" href="#L329">329</a>}
+<a class="ln" id="L330" href="#L330">330</a>
+<a class="ln" id="L331" href="#L331">331</a><span class="kw">fn</span> <span class="fn">fact_names</span>(<span class="var">facts</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">prefix</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L332" href="#L332">332</a>  <span class="kw">match</span> facts {
+<a class="ln" id="L333" href="#L333">333</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L334" href="#L334">334</a>    <span class="ty">Cons</span>(f, rest) =&gt; {
+<a class="ln" id="L335" href="#L335">335</a>      <span class="kw">let</span> tail := <a href="#L331"><span class="fn">fact_names</span></a>(rest, prefix)
+<a class="ln" id="L336" href="#L336">336</a>      <span class="kw">if</span> <span class="fn">Text::starts_with</span>(f, prefix) { <span class="ty">Cons</span>(<span class="fn">Text::slice_or_empty</span>(f, <span class="fn">Text::len</span>(prefix), <span class="fn">Text::len</span>(f)), tail) } <span class="kw">else</span> { tail }
+<a class="ln" id="L337" href="#L337">337</a>    }
+<a class="ln" id="L338" href="#L338">338</a>  }
+<a class="ln" id="L339" href="#L339">339</a>}
+<a class="ln" id="L340" href="#L340">340</a>
+<a class="ln" id="L341" href="#L341">341</a><span class="com">// The world type number of component type `t`, if it is one.</span>
+<a class="ln" id="L342" href="#L342">342</a><span class="kw">fn</span> <span class="fn">stored</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Option</span>(u64) ! {div} {
+<a class="ln" id="L343" href="#L343">343</a>  <span class="kw">match</span> types { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> <span class="fn">n_ty_eq</span>(x.ty, t) { <span class="ty">Some</span>(x.world) } <span class="kw">else</span> { <a href="#L342"><span class="fn">stored</span></a>(rest, t) } }
+<a class="ln" id="L344" href="#L344">344</a>}
+<a class="ln" id="L345" href="#L345">345</a>
+<a class="ln" id="L346" href="#L346">346</a><span class="com">// The clauses a field of a query row adds, by its type; nothing when the</span>
+<a class="ln" id="L347" href="#L347">347</a><span class="com">// field makes the struct no query row. This is the rule of the</span>
+<a class="ln" id="L348" href="#L348">348</a><span class="com">// query plan (src/stores/rows.taut `plan_query`), read from the compiled type alone: the</span>
+<a class="ln" id="L349" href="#L349">349</a><span class="com">// sharing of executions (src/sharing.taut) decides by it once per package.</span>
+<a class="ln" id="L350" href="#L350">350</a><span class="kw">mutual</span> {
+<a class="ln" id="L351" href="#L351">351</a>  <span class="kw">fn</span> <span class="fn">field_clauses</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Option</span>(<span class="ty">List</span>(<a href="../src/stores/worlds.taut.html#L149"><span class="ty">FilterTerm</span></a>)) ! {div} {
+<a class="ln" id="L352" href="#L352">352</a>    <span class="kw">match</span> t {
+<a class="ln" id="L353" href="#L353">353</a>      <span class="ty">NRef</span>(inner) =&gt; <a href="#L351"><span class="fn">field_clauses</span></a>(types, inner)
+<a class="ln" id="L354" href="#L354">354</a>      <span class="ty">NOption</span>(inner) =&gt; <span class="kw">match</span> <a href="#L342"><span class="fn">stored</span></a>(types, <span class="kw">match</span> inner { <span class="ty">NRef</span>(t) =&gt; t, _ =&gt; inner }) { <span class="ty">Some</span>(k) =&gt; <span class="ty">Some</span>([<a href="../src/stores/worlds.taut.html#L149"><span class="ty">MayHaveType</span></a>(k)]), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L355" href="#L355">355</a>      <span class="ty">NPair</span>(a, b) =&gt; <span class="kw">match</span> #(<a href="#L351"><span class="fn">field_clauses</span></a>(types, a), <a href="#L351"><span class="fn">field_clauses</span></a>(types, b)) { #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <span class="ty">Some</span>(<span class="fn">List::append</span>(x, y)), _ =&gt; <span class="ty">None</span> }
+<a class="ln" id="L356" href="#L356">356</a>      <span class="ty">NData</span>(name, args) =&gt; <span class="kw">match</span> args {
+<a class="ln" id="L357" href="#L357">357</a>        <span class="ty">Nil</span> =&gt; <span class="kw">if</span> name == <span class="str">&quot;Entity&quot;</span> { <span class="ty">Some</span>(<span class="ty">Nil</span>) } <span class="kw">else</span> { <a href="#L369"><span class="fn">required</span></a>(types, t) }
+<a class="ln" id="L358" href="#L358">358</a>        <span class="ty">Cons</span>(inner, <span class="ty">Nil</span>) =&gt; <span class="kw">if</span> name == <span class="str">&quot;With&quot;</span> || name == <span class="str">&quot;Without&quot;</span> || name == <span class="str">&quot;Has&quot;</span> {
+<a class="ln" id="L359" href="#L359">359</a>          <span class="kw">match</span> <a href="#L342"><span class="fn">stored</span></a>(types, inner) {
+<a class="ln" id="L360" href="#L360">360</a>            <span class="ty">Some</span>(k) =&gt; <span class="ty">Some</span>([<span class="kw">if</span> name == <span class="str">&quot;With&quot;</span> { <a href="../src/stores/worlds.taut.html#L149"><span class="ty">WithType</span></a>(k) } <span class="kw">else</span> <span class="kw">if</span> name == <span class="str">&quot;Without&quot;</span> { <a href="../src/stores/worlds.taut.html#L149"><span class="ty">WithoutType</span></a>(k) } <span class="kw">else</span> { <a href="../src/stores/worlds.taut.html#L149"><span class="ty">HasType</span></a>(k) }])
+<a class="ln" id="L361" href="#L361">361</a>            <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L362" href="#L362">362</a>          }
+<a class="ln" id="L363" href="#L363">363</a>        } <span class="kw">else</span> { <a href="#L369"><span class="fn">required</span></a>(types, t) }
+<a class="ln" id="L364" href="#L364">364</a>        _ =&gt; <a href="#L369"><span class="fn">required</span></a>(types, t)
+<a class="ln" id="L365" href="#L365">365</a>      }
+<a class="ln" id="L366" href="#L366">366</a>      _ =&gt; <a href="#L369"><span class="fn">required</span></a>(types, t)
+<a class="ln" id="L367" href="#L367">367</a>    }
+<a class="ln" id="L368" href="#L368">368</a>  }
+<a class="ln" id="L369" href="#L369">369</a>  <span class="kw">fn</span> <span class="fn">required</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">t</span>: <span class="ty">NTy</span>): <span class="ty">Option</span>(<span class="ty">List</span>(<a href="../src/stores/worlds.taut.html#L149"><span class="ty">FilterTerm</span></a>)) ! {div} {
+<a class="ln" id="L370" href="#L370">370</a>    <span class="kw">match</span> <a href="#L342"><span class="fn">stored</span></a>(types, t) { <span class="ty">Some</span>(k) =&gt; <span class="ty">Some</span>([<a href="../src/stores/worlds.taut.html#L149"><span class="ty">NeedsType</span></a>(k)]), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L371" href="#L371">371</a>  }
+<a class="ln" id="L372" href="#L372">372</a>}
+<a class="ln" id="L373" href="#L373">373</a><span class="kw">fn</span> <span class="fn">fields_clauses</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">NField</span>)): <span class="ty">Option</span>(<span class="ty">List</span>(<a href="../src/stores/worlds.taut.html#L149"><span class="ty">FilterTerm</span></a>)) ! {div} {
+<a class="ln" id="L374" href="#L374">374</a>  <span class="kw">match</span> fs {
+<a class="ln" id="L375" href="#L375">375</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L376" href="#L376">376</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">match</span> #(<a href="#L351"><span class="fn">field_clauses</span></a>(types, f.ty), <a href="#L373"><span class="fn">fields_clauses</span></a>(types, rest)) { #(<span class="ty">Some</span>(x), <span class="ty">Some</span>(y)) =&gt; <span class="ty">Some</span>(<span class="fn">List::append</span>(x, y)), _ =&gt; <span class="ty">None</span> }
+<a class="ln" id="L377" href="#L377">377</a>  }
+<a class="ln" id="L378" href="#L378">378</a>}
+<a class="ln" id="L379" href="#L379">379</a><span class="com">// The filter of a query row with the fields `fs` (the concrete fields of its</span>
+<a class="ln" id="L380" href="#L380">380</a><span class="com">// type: src/starts.taut `concrete_fields`), or nothing when it is no query</span>
+<a class="ln" id="L381" href="#L381">381</a><span class="com">// row.</span>
+<a class="ln" id="L382" href="#L382">382</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">fields_filter</span>(<span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">fs</span>: <span class="ty">List</span>(<span class="ty">NField</span>)): <span class="ty">Option</span>(<a href="../src/stores/worlds.taut.html#L150"><span class="ty">RowFilter</span></a>) ! {div} {
+<a class="ln" id="L383" href="#L383">383</a>  <span class="kw">match</span> <a href="#L373"><span class="fn">fields_clauses</span></a>(types, fs) { <span class="ty">Some</span>(cs) =&gt; <span class="ty">Some</span>(<a href="../src/stores/worlds.taut.html#L161"><span class="fn">filter_of_terms</span></a>(cs)), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L384" href="#L384">384</a>}
+<a class="ln" id="L385" href="#L385">385</a>
+<a class="ln" id="L386" href="#L386">386</a><span class="kw">fn</span> <span class="fn">name_leaf</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L387" href="#L387">387</a>  <span class="kw">match</span> <span class="fn">List::last</span>(<span class="fn">Text::split_on</span>(name, <span class="num">58</span>)) { <span class="ty">Some</span>(s) =&gt; s, <span class="ty">None</span> =&gt; name }
+<a class="ln" id="L388" href="#L388">388</a>}
+<a class="ln" id="L389" href="#L389">389</a>
+<a class="ln" id="L390" href="#L390">390</a><span class="com">// The filters of the queries that are (`across`) or are not `query_across`,</span>
+<a class="ln" id="L391" href="#L391">391</a><span class="com">// or nothing when the generation has no plan for one of them.</span>
+<a class="ln" id="L392" href="#L392">392</a><span class="kw">fn</span> <span class="fn">filters_of</span>(<span class="var">qs</span>: &amp;<span class="ty">List</span>(<a href="../src/starts.taut.html#L22"><span class="ty">StartQuery</span></a>), <span class="var">across</span>: <span class="ty">Bool</span>): <span class="ty">Option</span>(<span class="ty">List</span>(<a href="../src/stores/worlds.taut.html#L150"><span class="ty">RowFilter</span></a>)) ! {div} {
+<a class="ln" id="L393" href="#L393">393</a>  <span class="kw">match</span> qs {
+<a class="ln" id="L394" href="#L394">394</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Some</span>(<span class="ty">Nil</span>)
+<a class="ln" id="L395" href="#L395">395</a>    <span class="ty">Cons</span>(q, rest) =&gt; <span class="kw">match</span> <a href="#L392"><span class="fn">filters_of</span></a>(rest, across) {
+<a class="ln" id="L396" href="#L396">396</a>      <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L397" href="#L397">397</a>      <span class="ty">Some</span>(more) =&gt; <span class="kw">if</span> q.across == across { <span class="kw">match</span> q.filter { <span class="ty">Ok</span>(f) =&gt; <span class="ty">Some</span>(<span class="ty">Cons</span>(f, more)), <span class="ty">Err</span>(_) =&gt; <span class="ty">None</span> } } <span class="kw">else</span> { <span class="ty">Some</span>(more) }
+<a class="ln" id="L398" href="#L398">398</a>    }
+<a class="ln" id="L399" href="#L399">399</a>  }
+<a class="ln" id="L400" href="#L400">400</a>}
+<a class="ln" id="L401" href="#L401">401</a>
+<a class="ln" id="L402" href="#L402">402</a><span class="com">// The rule of system `name` from the facts its registration's `runs` lists</span>
+<a class="ln" id="L403" href="#L403">403</a><span class="com">// and the queries of its row (src/starts.taut): each query's filter is the</span>
+<a class="ln" id="L404" href="#L404">404</a><span class="com">// one of the plan its execution uses.</span>
+<a class="ln" id="L405" href="#L405">405</a><span class="kw">fn</span> <span class="fn">run_rule</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">facts</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">queries</span>: <span class="ty">List</span>(<a href="../src/starts.taut.html#L22"><span class="ty">StartQuery</span></a>)): <a href="#L46"><span class="ty">RunRule</span></a> ! {install_error, div, overflow} {
+<a class="ln" id="L406" href="#L406">406</a>  <span class="kw">let</span> cells := <a href="#L331"><span class="fn">fact_names</span></a>(&amp;facts, <span class="str">&quot;s:&quot;</span>)
+<a class="ln" id="L407" href="#L407">407</a>  <span class="kw">let</span> everywhere := <span class="ty">RunRule</span> { name: name, gate: <a href="#L42"><span class="ty">Everywhere</span></a>, local: <a href="../src/stores/worlds.taut.html#L167"><span class="fn">no_filters</span></a>(), across: <a href="../src/stores/worlds.taut.html#L167"><span class="fn">no_filters</span></a>(), cells: <span class="ty">Nil</span>, components: <span class="ty">Nil</span> }
+<a class="ln" id="L408" href="#L408">408</a>  <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">f</span>: &amp;<span class="ty">Text</span>) =&gt; f == <span class="str">&quot;always&quot;</span>, &amp;facts) { everywhere } <span class="kw">else</span> {
+<a class="ln" id="L409" href="#L409">409</a>    <span class="kw">match</span> queries {
+<a class="ln" id="L410" href="#L410">410</a>      <span class="ty">Nil</span> =&gt; <span class="kw">match</span> cells {
+<a class="ln" id="L411" href="#L411">411</a>        <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;system &quot;</span>, name, <span class="str">&quot; has no query and no world_state_get in its effect row, so the engine cannot tell where it starts; &quot;</span>,
+<a class="ln" id="L412" href="#L412">412</a>          <span class="str">&quot;add the query it works on to the row (^query(Q) if the body does not perform it), or write @system!(\&quot;&quot;</span>, <a href="#L386"><span class="fn">name_leaf</span></a>(name), <span class="str">&quot;, always\&quot;)&quot;</span>]))
+<a class="ln" id="L413" href="#L413">413</a>        _ =&gt; <span class="ty">RunRule</span> { name: name, gate: <a href="#L42"><span class="ty">ByCells</span></a>, local: <a href="../src/stores/worlds.taut.html#L167"><span class="fn">no_filters</span></a>(), across: <a href="../src/stores/worlds.taut.html#L167"><span class="fn">no_filters</span></a>(), cells: cells, components: <span class="ty">Nil</span> }
+<a class="ln" id="L414" href="#L414">414</a>      }
+<a class="ln" id="L415" href="#L415">415</a>      _ =&gt; <span class="kw">match</span> #(<a href="#L392"><span class="fn">filters_of</span></a>(&amp;queries, <span class="kw">false</span>), <a href="#L392"><span class="fn">filters_of</span></a>(&amp;queries, <span class="kw">true</span>)) {
+<a class="ln" id="L416" href="#L416">416</a>        #(<span class="ty">Some</span>(near), <span class="ty">Some</span>(far)) =&gt; {
+<a class="ln" id="L417" href="#L417">417</a>          <span class="kw">let</span> local := <a href="../src/stores/worlds.taut.html#L166"><span class="fn">filters_of_list</span></a>(near)
+<a class="ln" id="L418" href="#L418">418</a>          <span class="kw">let</span> across := <a href="../src/stores/worlds.taut.html#L166"><span class="fn">filters_of_list</span></a>(far)
+<a class="ln" id="L419" href="#L419">419</a>          <span class="kw">let</span> components := <span class="fn">List::append</span>(<a href="../src/stores/worlds.taut.html#L174"><span class="fn">filters_types</span></a>(&amp;local), <a href="../src/stores/worlds.taut.html#L174"><span class="fn">filters_types</span></a>(&amp;across))
+<a class="ln" id="L420" href="#L420">420</a>          <span class="ty">RunRule</span> { name: name, gate: <a href="#L42"><span class="ty">QueryBound</span></a>, local: local, across: across, cells: <span class="ty">Nil</span>, components: components }
+<a class="ln" id="L421" href="#L421">421</a>        }
+<a class="ln" id="L422" href="#L422">422</a>        _ =&gt; everywhere
+<a class="ln" id="L423" href="#L423">423</a>      }
+<a class="ln" id="L424" href="#L424">424</a>    }
+<a class="ln" id="L425" href="#L425">425</a>  }
+<a class="ln" id="L426" href="#L426">426</a>}
+<a class="ln" id="L427" href="#L427">427</a>
+<a class="ln" id="L428" href="#L428">428</a><span class="kw">fn</span> <span class="fn">queries_of</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="../src/starts.taut.html#L24"><span class="ty">StartRows</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<a href="../src/starts.taut.html#L22"><span class="ty">StartQuery</span></a>) {
+<a class="ln" id="L429" href="#L429">429</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> x.name == name { x.queries } <span class="kw">else</span> { <a href="#L428"><span class="fn">queries_of</span></a>(rest, name) } }
+<a class="ln" id="L430" href="#L430">430</a>}
+<a class="ln" id="L431" href="#L431">431</a>
+<a class="ln" id="L432" href="#L432">432</a><span class="com">// The run rule of every standing system. Each needs its `runs` (`@system!`</span>
+<a class="ln" id="L433" href="#L433">433</a><span class="com">// writes it). A cross-world system (one with a world read) keeps its</span>
+<a class="ln" id="L434" href="#L434">434</a><span class="com">// placement: it starts only where that names.</span>
+<a class="ln" id="L435" href="#L435">435</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">run_rules</span>(
+<a class="ln" id="L436" href="#L436">436</a>  <span class="var">starts</span>: &amp;<span class="ty">List</span>(<a href="../src/starts.taut.html#L24"><span class="ty">StartRows</span></a>), <span class="var">systems</span>: <span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">facts</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">List</span>(<span class="ty">Text</span>)), <span class="var">reads</span>: &amp;<span class="ty">List</span>(<a href="../src/content.taut.html#L17"><span class="ty">ReadDef</span></a>)
+<a class="ln" id="L437" href="#L437">437</a>): <span class="ty">List</span>(<a href="#L46"><span class="ty">RunRule</span></a>) ! {install_error, div, overflow} {
+<a class="ln" id="L438" href="#L438">438</a>  <span class="kw">match</span> systems {
+<a class="ln" id="L439" href="#L439">439</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L440" href="#L440">440</a>    <span class="ty">Cons</span>(s, rest) =&gt; {
+<a class="ln" id="L441" href="#L441">441</a>      <span class="kw">let</span> name := s.registration
+<a class="ln" id="L442" href="#L442">442</a>      <span class="kw">let</span> tail := <a href="#L435"><span class="fn">run_rules</span></a>(starts, rest, facts, reads)
+<a class="ln" id="L443" href="#L443">443</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">d</span>: &amp;<span class="ty">ReadDef</span>) =&gt; d.name == name, reads) { tail } <span class="kw">else</span> {
+<a class="ln" id="L444" href="#L444">444</a>        <span class="kw">match</span> <a href="#L327"><span class="fn">facts_of</span></a>(facts, name) {
+<a class="ln" id="L445" href="#L445">445</a>          <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">install_error</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;system &quot;</span>, name, <span class="str">&quot; has no run condition entry; register it with @system!&quot;</span>]))
+<a class="ln" id="L446" href="#L446">446</a>          <span class="ty">Some</span>(fs) =&gt; <span class="ty">Cons</span>(<a href="#L405"><span class="fn">run_rule</span></a>(name, fs, <a href="#L428"><span class="fn">queries_of</span></a>(starts, name)), tail)
+<a class="ln" id="L447" href="#L447">447</a>        }
+<a class="ln" id="L448" href="#L448">448</a>      }
+<a class="ln" id="L449" href="#L449">449</a>    }
+<a class="ln" id="L450" href="#L450">450</a>  }
+<a class="ln" id="L451" href="#L451">451</a>}
+<a class="ln" id="L452" href="#L452">452</a><span class="kw">fn</span> <span class="fn">index_add</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × <span class="ty">List</span>(<span class="ty">Text</span>)), <span class="var">c</span>: u64, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(u64 × <span class="ty">List</span>(<span class="ty">Text</span>)) {
+<a class="ln" id="L453" href="#L453">453</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L454" href="#L454">454</a>    <span class="ty">Nil</span> =&gt; [#(c, [name])]
+<a class="ln" id="L455" href="#L455">455</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> x.fst == c {
+<a class="ln" id="L456" href="#L456">456</a>      <span class="kw">if</span> <a href="#L290"><span class="fn">has_name</span></a>(&amp;x.snd, name) { <span class="ty">Cons</span>(x, rest) } <span class="kw">else</span> { <span class="ty">Cons</span>(#(c, <span class="ty">Cons</span>(name, x.snd)), rest) }
+<a class="ln" id="L457" href="#L457">457</a>    } <span class="kw">else</span> { <span class="ty">Cons</span>(x, <a href="#L452"><span class="fn">index_add</span></a>(rest, c, name)) }
+<a class="ln" id="L458" href="#L458">458</a>  }
+<a class="ln" id="L459" href="#L459">459</a>}
+<a class="ln" id="L460" href="#L460">460</a><span class="kw">fn</span> <span class="fn">index_all</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × <span class="ty">List</span>(<span class="ty">Text</span>)), <span class="var">cs</span>: <span class="ty">List</span>(u64), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">List</span>(u64 × <span class="ty">List</span>(<span class="ty">Text</span>)) {
+<a class="ln" id="L461" href="#L461">461</a>  <span class="kw">match</span> cs { <span class="ty">Nil</span> =&gt; xs, <span class="ty">Cons</span>(c, t) =&gt; <a href="#L460"><span class="fn">index_all</span></a>(<a href="#L452"><span class="fn">index_add</span></a>(xs, c, name), t, name) }
+<a class="ln" id="L462" href="#L462">462</a>}
+<a class="ln" id="L463" href="#L463">463</a><span class="com">// Component (world type number) → systems whose queries mention it.</span>
+<a class="ln" id="L464" href="#L464">464</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">run_index</span>(<span class="var">rules</span>: <span class="ty">List</span>(<a href="#L46"><span class="ty">RunRule</span></a>)): <span class="ty">List</span>(u64 × <span class="ty">List</span>(<span class="ty">Text</span>)) {
+<a class="ln" id="L465" href="#L465">465</a>  <span class="kw">match</span> rules { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(r, rest) =&gt; <a href="#L460"><span class="fn">index_all</span></a>(<a href="#L464"><span class="fn">run_index</span></a>(rest), r.components, r.name) }
+<a class="ln" id="L466" href="#L466">466</a>}
+<a class="ln" id="L467" href="#L467">467</a>
+<a class="ln" id="L468" href="#L468">468</a><span class="com">// The rule of system `name` from its facts and queries, or why it has none</span>
+<a class="ln" id="L469" href="#L469">469</a><span class="com">// (tests and tools).</span>
+<a class="ln" id="L470" href="#L470">470</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rule_of</span>(<span class="var">name</span>: <span class="ty">Text</span>, <span class="var">facts</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">queries</span>: <span class="ty">List</span>(<a href="../src/starts.taut.html#L22"><span class="ty">StartQuery</span></a>)): <span class="ty">Result</span>(<a href="#L46"><span class="ty">RunRule</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L471" href="#L471">471</a>  <span class="kw">handle</span> { <span class="ty">Ok</span>(<a href="#L405"><span class="fn">run_rule</span></a>(name, facts, queries)) } <span class="kw">with</span> { <span class="fn">install_error</span>(m) =&gt; <span class="ty">Err</span>(m) }
+<a class="ln" id="L472" href="#L472">472</a>}
+</code></pre>
+</html>

@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/sharing.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/sharing.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> std::map
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> nir::model {
+<a class="ln" id="L6" href="#L6">6</a>  <span class="ty">NArg</span>, <span class="ty">NArm</span>, <span class="ty">NBlock</span>, <span class="ty">NCall</span>, <span class="ty">NCallee</span>, <span class="ty">NCtor</span>, <span class="ty">NCtorRef</span>, <span class="ty">NData</span>, <span class="ty">NDataRef</span>, <span class="ty">NExpr</span>, <span class="ty">NField</span>, <span class="ty">NFieldRef</span>, <span class="ty">NFn</span>, <span class="ty">NFnBlocks</span>, <span class="ty">NHandle</span>, <span class="ty">NKind</span>, <span class="ty">NOp</span>, <span class="ty">NOpArm</span>,
+<a class="ln" id="L7" href="#L7">7</a>  <span class="ty">NPackage</span>, <span class="ty">NPat</span>, <span class="ty">NPlaceOf</span>, <span class="ty">NStmt</span>, <span class="ty">NTy</span>, <span class="ty">NUnionDef</span>,
+<a class="ln" id="L8" href="#L8">8</a>}
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> repr::host { <span class="ty">Entry</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">Filters</span>, <span class="ty">RowFilter</span>, filters_of_list }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;compiler.taut&quot;</span> { <span class="ty">CompiledAction</span>, <span class="ty">CompiledEntry</span>, <span class="ty">EntryKind</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;placement.taut&quot;</span> { <span class="ty">BoundType</span> }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;program.taut&quot;</span> { fields_filter }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;starts.taut&quot;</span> { concrete_fields }
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// Which systems one execution may serve several namespaces</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// (docs/design/namespaces.md 「namespace 間での実行の共有」), decided once per</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// installed generation from the compiled package. An execution in namespace</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// P serves namespace Q when it cannot tell P from Q: the engine hands it its</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// namespace only inside `WorldNamespace` values (the `entity` of a query</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// row, `spawn`, `place_here`, `run_context`), and a system whose code only</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// copies those values whole and gives them back to the engine computes the</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// same in Q with Q's namespace in them. So a system shares when nothing its</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// entry reaches (the functions it calls, the function values and closures it</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="com">// makes, the handlers it installs) does any of the following:</span>
+<a class="ln" id="L26" href="#L26">26</a><span class="com">// - reads the `slot` of a `WorldNamespace`, builds one, or matches on one;</span>
+<a class="ln" id="L27" href="#L27">27</a><span class="com">// - compares (`==`, `&lt;`), shows, or passes to a builtin or an extern a value</span>
+<a class="ln" id="L28" href="#L28">28</a><span class="com">//   whose type has a `WorldNamespace` in it (or a type parameter);</span>
+<a class="ln" id="L29" href="#L29">29</a><span class="com">// - reads a stored value with an `Entity` in it (a query row field other</span>
+<a class="ln" id="L30" href="#L30">30</a><span class="com">//   than its `entity`), or writes one (`insert`, `update`, a State);</span>
+<a class="ln" id="L31" href="#L31">31</a><span class="com">// - asks for what differs between namespaces or worlds or outlives the</span>
+<a class="ln" id="L32" href="#L32">32</a><span class="com">//   execution: `query_across`, `query_in_world`, `sync_world`,</span>
+<a class="ln" id="L33" href="#L33">33</a><span class="com">//   `send_to_world`, `world_inbox`, the operations on worlds and namespaces,</span>
+<a class="ln" id="L34" href="#L34">34</a><span class="com">//   `wait`, `commit`, `save`, `load`, `present_frame`, a registered action</span>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">//   (its placement is per namespace).</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// What an execution observes beyond that is decided per run (src/play.taut).</span>
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="com">// A system that may share: its queries' filters, whether it reaches entities</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// by ID, and its State types (the type, and whether it is a WorldState).</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">ShareRule</span> { name: <span class="ty">Text</span>, filters: <a href="../src/stores/worlds.taut.html#L151"><span class="ty">Filters</span></a>, lookups: <span class="ty">Bool</span>, states: <span class="ty">List</span>(<span class="ty">NTy</span> × <span class="ty">Bool</span>) }
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// A system that does not, and why (tools and the docs' table).</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Unshared</span> { name: <span class="ty">Text</span>, why: <span class="ty">Text</span> }
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Sharing</span> { rules: <span class="ty">List</span>(<a href="#L40"><span class="ty">ShareRule</span></a>), refused: <span class="ty">List</span>(<a href="#L42"><span class="ty">Unshared</span></a>) }
+<a class="ln" id="L44" href="#L44">44</a>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">no_sharing</span>(): <a href="#L43"><span class="ty">Sharing</span></a> { <span class="ty">Sharing</span> { rules: <span class="ty">Nil</span>, refused: <span class="ty">Nil</span> } }
+<a class="ln" id="L46" href="#L46">46</a>
+<a class="ln" id="L47" href="#L47">47</a><span class="kw">fn</span> <span class="fn">cmp</span>(<span class="var">a</span>: u64, <span class="var">b</span>: u64): <span class="ty">Ordering</span> { <span class="kw">if</span> a &lt; b { <span class="ty">Less</span> } <span class="kw">else</span> <span class="kw">if</span> a == b { <span class="ty">Equal</span> } <span class="kw">else</span> { <span class="ty">Greater</span> } }
+<a class="ln" id="L48" href="#L48">48</a>
+<a class="ln" id="L49" href="#L49">49</a><span class="com">// ---- types -------------------------------------------------------------------------------</span>
+<a class="ln" id="L50" href="#L50">50</a>
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">fn</span> <span class="fn">ns_name</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> ! {div} { name == <span class="str">&quot;WorldNamespace&quot;</span> || <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;::WorldNamespace&quot;</span>) }
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">fn</span> <span class="fn">unref</span>(<span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">NTy</span> { <span class="kw">match</span> ty { <span class="ty">NRef</span>(t) =&gt; <a href="#L52"><span class="fn">unref</span></a>(t), <span class="ty">NRefMut</span>(t) =&gt; <a href="#L52"><span class="fn">unref</span></a>(t), _ =&gt; ty } }
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">fn</span> <span class="fn">is_ns</span>(<span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> ! {div} { <span class="kw">match</span> <a href="#L52"><span class="fn">unref</span></a>(ty) { <span class="ty">NData</span>(name, _) =&gt; <a href="#L51"><span class="fn">ns_name</span></a>(name), _ =&gt; <span class="kw">false</span> } }
+<a class="ln" id="L54" href="#L54">54</a><span class="kw">fn</span> <span class="fn">data_named</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NData</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(&amp;<span class="ty">NData</span>) {
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(d, rest) =&gt; <span class="kw">if</span> d.name == name { <span class="ty">Some</span>(d) } <span class="kw">else</span> { <a href="#L54"><span class="fn">data_named</span></a>(rest, name) } }
+<a class="ln" id="L56" href="#L56">56</a>}
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">fn</span> <span class="fn">union_of</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NUnionDef</span>), <span class="var">id</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(&amp;<span class="ty">NUnionDef</span>) {
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(u, rest) =&gt; <span class="kw">if</span> u.id == id { <span class="ty">Some</span>(u) } <span class="kw">else</span> { <a href="#L57"><span class="fn">union_of</span></a>(rest, id) } }
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a><span class="kw">fn</span> <span class="fn">seen</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, rest) =&gt; x == name || <a href="#L60"><span class="fn">seen</span></a>(rest, name) } }
+<a class="ln" id="L61" href="#L61">61</a>
+<a class="ln" id="L62" href="#L62">62</a><span class="kw">mutual</span> {
+<a class="ln" id="L63" href="#L63">63</a>  <span class="com">// Whether a value of `ty` can hold a `WorldNamespace` (a type parameter can).</span>
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">fn</span> <span class="fn">holds_ns</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">ty</span>: <span class="ty">NTy</span>, <span class="var">visiting</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L65" href="#L65">65</a>    <span class="kw">match</span> ty {
+<a class="ln" id="L66" href="#L66">66</a>      <span class="ty">NData</span>(name, args) =&gt; <a href="#L51"><span class="fn">ns_name</span></a>(name) || <a href="#L77"><span class="fn">any_holds</span></a>(pkg, args, visiting) || <span class="kw">if</span> <a href="#L60"><span class="fn">seen</span></a>(&amp;visiting, name) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L67" href="#L67">67</a>        <span class="kw">match</span> <a href="#L54"><span class="fn">data_named</span></a>(&amp;pkg.datas, name) { <span class="ty">None</span> =&gt; <span class="kw">false</span>, <span class="ty">Some</span>(d) =&gt; <a href="#L80"><span class="fn">ctors_hold</span></a>(pkg, &amp;d.ctors, <span class="ty">Cons</span>(name, visiting)) }
+<a class="ln" id="L68" href="#L68">68</a>      }
+<a class="ln" id="L69" href="#L69">69</a>      <span class="ty">NParam</span>(_) =&gt; <span class="kw">true</span>
+<a class="ln" id="L70" href="#L70">70</a>      <span class="ty">NVec</span>(t) | <span class="ty">NArray</span>(t) | <span class="ty">NSlice</span>(t) | <span class="ty">NOption</span>(t) | <span class="ty">NInfo</span>(t) | <span class="ty">NBudgetAnswer</span>(t) | <span class="ty">NRef</span>(t) | <span class="ty">NRefMut</span>(t) | <span class="ty">NSharedVar</span>(_, t) =&gt; <a href="#L64"><span class="fn">holds_ns</span></a>(pkg, t, visiting)
+<a class="ln" id="L71" href="#L71">71</a>      <span class="ty">NResult</span>(a, b) | <span class="ty">NPair</span>(a, b) =&gt; <a href="#L64"><span class="fn">holds_ns</span></a>(pkg, a, visiting) || <a href="#L64"><span class="fn">holds_ns</span></a>(pkg, b, visiting)
+<a class="ln" id="L72" href="#L72">72</a>      <span class="ty">NStd</span>(_, args) =&gt; <a href="#L77"><span class="fn">any_holds</span></a>(pkg, args, visiting)
+<a class="ln" id="L73" href="#L73">73</a>      <span class="ty">NUnion</span>(id) =&gt; <span class="kw">match</span> <a href="#L57"><span class="fn">union_of</span></a>(&amp;pkg.unions, id) { <span class="ty">None</span> =&gt; <span class="kw">true</span>, <span class="ty">Some</span>(u) =&gt; <a href="#L77"><span class="fn">any_holds</span></a>(pkg, u.members, visiting) }
+<a class="ln" id="L74" href="#L74">74</a>      _ =&gt; <span class="kw">false</span>
+<a class="ln" id="L75" href="#L75">75</a>    }
+<a class="ln" id="L76" href="#L76">76</a>  }
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">fn</span> <span class="fn">any_holds</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">NTy</span>), <span class="var">visiting</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L78" href="#L78">78</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(t, rest) =&gt; <a href="#L64"><span class="fn">holds_ns</span></a>(pkg, t, visiting) || <a href="#L77"><span class="fn">any_holds</span></a>(pkg, rest, visiting) }
+<a class="ln" id="L79" href="#L79">79</a>  }
+<a class="ln" id="L80" href="#L80">80</a>  <span class="kw">fn</span> <span class="fn">ctors_hold</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">cs</span>: &amp;<span class="ty">List</span>(<span class="ty">NCtor</span>), <span class="var">visiting</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L81" href="#L81">81</a>    <span class="kw">match</span> cs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(c, rest) =&gt; <a href="#L83"><span class="fn">fields_hold</span></a>(pkg, &amp;c.fields, visiting) || <a href="#L80"><span class="fn">ctors_hold</span></a>(pkg, rest, visiting) }
+<a class="ln" id="L82" href="#L82">82</a>  }
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">fn</span> <span class="fn">fields_hold</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">fs</span>: &amp;<span class="ty">List</span>(<span class="ty">NField</span>), <span class="var">visiting</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L84" href="#L84">84</a>    <span class="kw">match</span> fs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(f, rest) =&gt; <a href="#L64"><span class="fn">holds_ns</span></a>(pkg, f.ty, visiting) || <a href="#L83"><span class="fn">fields_hold</span></a>(pkg, rest, visiting) }
+<a class="ln" id="L85" href="#L85">85</a>  }
+<a class="ln" id="L86" href="#L86">86</a>}
+<a class="ln" id="L87" href="#L87">87</a><span class="kw">fn</span> <span class="fn">holds</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> ! {div} { <a href="#L64"><span class="fn">holds_ns</span></a>(pkg, ty, <span class="ty">Nil</span>) }
+<a class="ln" id="L88" href="#L88">88</a>
+<a class="ln" id="L89" href="#L89">89</a><span class="com">// ---- what one function does ---------------------------------------------------------------</span>
+<a class="ln" id="L90" href="#L90">90</a>
+<a class="ln" id="L91" href="#L91">91</a><span class="com">// `calls`: the functions it calls or makes values of; `ops`: the operations</span>
+<a class="ln" id="L92" href="#L92">92</a><span class="com">// it performs; `why`: the first thing it does that a shared execution must</span>
+<a class="ln" id="L93" href="#L93">93</a><span class="com">// not; `gets`: it calls `get` of a `Rows`.</span>
+<a class="ln" id="L94" href="#L94">94</a><span class="kw">struct</span> <span class="ty">Local</span> { calls: <span class="ty">List</span>(<span class="ty">Nat</span>), ops: <span class="ty">List</span>(<span class="ty">Nat</span>), why: <span class="ty">Option</span>(<span class="ty">Text</span>), gets: <span class="ty">Bool</span> }
+<a class="ln" id="L95" href="#L95">95</a>
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">fn</span> <span class="fn">note</span>(<span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>, <span class="var">why</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> { <span class="kw">if</span> l.why == <span class="ty">None</span> { l.why := <span class="ty">Some</span>(why) } }
+<a class="ln" id="L97" href="#L97">97</a><span class="kw">fn</span> <span class="fn">is_rows</span>(<span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> ! {div} { <span class="kw">match</span> <a href="#L52"><span class="fn">unref</span></a>(ty) { <span class="ty">NData</span>(name, _) =&gt; name == <span class="str">&quot;Rows&quot;</span> || <span class="fn">Text::ends_with</span>(name, <span class="str">&quot;::Rows&quot;</span>), _ =&gt; <span class="kw">false</span> } }
+<a class="ln" id="L98" href="#L98">98</a><span class="kw">fn</span> <span class="fn">ctor_ns</span>(<span class="var">c</span>: &amp;<span class="ty">NCtorRef</span>): <span class="ty">Bool</span> ! {div} { <span class="kw">match</span> c.data { <span class="ty">NDataGen</span>(name) =&gt; <a href="#L51"><span class="fn">ns_name</span></a>(name), _ =&gt; <span class="kw">false</span> } }
+<a class="ln" id="L99" href="#L99">99</a>
+<a class="ln" id="L100" href="#L100">100</a><span class="kw">mutual</span> {
+<a class="ln" id="L101" href="#L101">101</a>  <span class="kw">fn</span> <span class="fn">walk</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">e</span>: &amp;<span class="ty">NExpr</span>, <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L102" href="#L102">102</a>    <span class="kw">match</span> e.kind {
+<a class="ln" id="L103" href="#L103">103</a>      <span class="ty">NDeclaration</span>(_) =&gt; <span class="kw">if</span> <a href="#L87"><span class="fn">holds</span></a>(pkg, e.ty) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;reads a declaration that holds a namespace&quot;</span>) }
+<a class="ln" id="L104" href="#L104">104</a>      <span class="ty">NFnValue</span>(id, _) =&gt; { l.calls := <span class="ty">Cons</span>(id, l.calls) }
+<a class="ln" id="L105" href="#L105">105</a>      <span class="ty">NClosureOf</span>(c) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;c.body, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L106" href="#L106">106</a>      <span class="ty">NHandleOf</span>(hd) =&gt; {
+<a class="ln" id="L107" href="#L107">107</a>        <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;hd.body, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L108" href="#L108">108</a>        <span class="kw">match</span> hd.ret { <span class="ty">Some</span>(r) =&gt; { <a href="#L191"><span class="fn">pat</span></a>(pkg, &amp;r.pat, &amp;<span class="kw">mut</span> l); <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;r.body, &amp;<span class="kw">mut</span> l) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L109" href="#L109">109</a>        <a href="#L180"><span class="fn">op_arms</span></a>(pkg, &amp;hd.arms, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L110" href="#L110">110</a>      }
+<a class="ln" id="L111" href="#L111">111</a>      <span class="ty">NBudgetOf</span>(b) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;b.steps, &amp;<span class="kw">mut</span> l); <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;b.body, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L112" href="#L112">112</a>      <span class="ty">NInject</span>(_, _, x) | <span class="ty">NRemap</span>(_, _, x) | <span class="ty">NFnCast</span>(x) | <span class="ty">NTempRef</span>(x) | <span class="ty">NDeref</span>(x, _) | <span class="ty">NNot</span>(x) | <span class="ty">NUnreachable</span>(x) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;x, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L113" href="#L113">113</a>      <span class="ty">NBorrow</span>(p) | <span class="ty">NBorrowMut</span>(p) =&gt; <a href="#L207"><span class="fn">place</span></a>(&amp;p, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L114" href="#L114">114</a>      <span class="ty">NFieldOf</span>(base, f, _, _) =&gt; {
+<a class="ln" id="L115" href="#L115">115</a>        <span class="kw">if</span> <a href="#L53"><span class="fn">is_ns</span></a>(base.ty) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;reads the slot of a namespace&quot;</span>) }
+<a class="ln" id="L116" href="#L116">116</a>        <span class="kw">if</span> f.name == <span class="str">&quot;get&quot;</span> &amp;&amp; <a href="#L97"><span class="fn">is_rows</span></a>(base.ty) { l.gets := <span class="kw">true</span> }
+<a class="ln" id="L117" href="#L117">117</a>        <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;base, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L118" href="#L118">118</a>      }
+<a class="ln" id="L119" href="#L119">119</a>      <span class="ty">NArithOf</span>(_, _, xs) =&gt; <a href="#L133"><span class="fn">exprs</span></a>(pkg, &amp;xs, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L120" href="#L120">120</a>      <span class="ty">NCmpOf</span>(_, xs) =&gt; { <span class="kw">if</span> <a href="#L202"><span class="fn">any_typed</span></a>(pkg, &amp;xs) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;compares values that hold a namespace&quot;</span>) }; <a href="#L133"><span class="fn">exprs</span></a>(pkg, &amp;xs, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L121" href="#L121">121</a>      <span class="ty">NEqOf</span>(_, xs) =&gt; { <span class="kw">if</span> <a href="#L202"><span class="fn">any_typed</span></a>(pkg, &amp;xs) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;compares values that hold a namespace&quot;</span>) }; <a href="#L133"><span class="fn">exprs</span></a>(pkg, &amp;xs, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L122" href="#L122">122</a>      <span class="ty">NAnd</span>(a, b) | <span class="ty">NOr</span>(a, b) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;a, &amp;<span class="kw">mut</span> l); <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;b, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L123" href="#L123">123</a>      <span class="ty">NIf</span>(c, t, f) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;c, &amp;<span class="kw">mut</span> l); <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;t, &amp;<span class="kw">mut</span> l); <span class="kw">match</span> f { <span class="ty">Some</span>(x) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;x, &amp;<span class="kw">mut</span> l), <span class="ty">None</span> =&gt; {} } }
+<a class="ln" id="L124" href="#L124">124</a>      <span class="ty">NBlockOf</span>(b) =&gt; <a href="#L151"><span class="fn">block</span></a>(pkg, &amp;b, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L125" href="#L125">125</a>      <span class="ty">NCtorOf</span>(c, args) =&gt; { <span class="kw">if</span> <a href="#L98"><span class="fn">ctor_ns</span></a>(&amp;c) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;builds a namespace&quot;</span>) }; <a href="#L136"><span class="fn">arg_list</span></a>(pkg, &amp;args, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L126" href="#L126">126</a>      <span class="ty">NMatchOf</span>(m) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;m.scrut, &amp;<span class="kw">mut</span> l); <a href="#L169"><span class="fn">arms</span></a>(pkg, &amp;m.arms, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L127" href="#L127">127</a>      <span class="ty">NCallOf</span>(c) =&gt; <a href="#L139"><span class="fn">call</span></a>(pkg, &amp;c, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L128" href="#L128">128</a>      <span class="ty">NShownOf</span>(x) =&gt; { <span class="kw">if</span> <a href="#L87"><span class="fn">holds</span></a>(pkg, x.ty) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;shows a value that holds a namespace&quot;</span>) }; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;x, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L129" href="#L129">129</a>      <span class="ty">NPerformOf</span>(pf) =&gt; { l.ops := <span class="ty">Cons</span>(pf.op, l.ops); <a href="#L133"><span class="fn">exprs</span></a>(pkg, &amp;pf.args, &amp;<span class="kw">mut</span> l); <a href="#L155"><span class="fn">stmts</span></a>(pkg, &amp;pf.unwind, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L130" href="#L130">130</a>      _ =&gt; {}
+<a class="ln" id="L131" href="#L131">131</a>    }
+<a class="ln" id="L132" href="#L132">132</a>  }
+<a class="ln" id="L133" href="#L133">133</a>  <span class="kw">fn</span> <span class="fn">exprs</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NExpr</span>), <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L134" href="#L134">134</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(x, rest) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, x, &amp;<span class="kw">mut</span> l); <a href="#L133"><span class="fn">exprs</span></a>(pkg, rest, &amp;<span class="kw">mut</span> l) } }
+<a class="ln" id="L135" href="#L135">135</a>  }
+<a class="ln" id="L136" href="#L136">136</a>  <span class="kw">fn</span> <span class="fn">arg_list</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NArg</span>), <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L137" href="#L137">137</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(a, rest) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;a.value, &amp;<span class="kw">mut</span> l); <a href="#L136"><span class="fn">arg_list</span></a>(pkg, rest, &amp;<span class="kw">mut</span> l) } }
+<a class="ln" id="L138" href="#L138">138</a>  }
+<a class="ln" id="L139" href="#L139">139</a>  <span class="kw">fn</span> <span class="fn">call</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">c</span>: &amp;<span class="ty">NCall</span>, <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L140" href="#L140">140</a>    <span class="kw">match</span> c.callee {
+<a class="ln" id="L141" href="#L141">141</a>      <span class="ty">NCallInst</span>(id) =&gt; { l.calls := <span class="ty">Cons</span>(id, l.calls) }
+<a class="ln" id="L142" href="#L142">142</a>      <span class="com">// `drop` gives a value up without reading it.</span>
+<a class="ln" id="L143" href="#L143">143</a>      <span class="ty">NCallBuiltin</span>(name) =&gt; <span class="kw">if</span> name != <span class="str">&quot;drop&quot;</span> &amp;&amp; <a href="#L202"><span class="fn">any_typed</span></a>(pkg, &amp;c.args) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="fn">concat</span>(<span class="str">&quot;passes a value that holds a namespace to the builtin &quot;</span>, name)) }
+<a class="ln" id="L144" href="#L144">144</a>      <span class="ty">NCallExtern</span>(name) =&gt; <span class="kw">if</span> <a href="#L202"><span class="fn">any_typed</span></a>(pkg, &amp;c.args) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="fn">concat</span>(<span class="str">&quot;passes a value that holds a namespace to the extern &quot;</span>, name)) }
+<a class="ln" id="L145" href="#L145">145</a>      <span class="ty">NCallValue</span>(f) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;f, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L146" href="#L146">146</a>      _ =&gt; {}
+<a class="ln" id="L147" href="#L147">147</a>    }
+<a class="ln" id="L148" href="#L148">148</a>    <a href="#L133"><span class="fn">exprs</span></a>(pkg, &amp;c.args, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L149" href="#L149">149</a>    <a href="#L155"><span class="fn">stmts</span></a>(pkg, &amp;c.unwind, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L150" href="#L150">150</a>  }
+<a class="ln" id="L151" href="#L151">151</a>  <span class="kw">fn</span> <span class="fn">block</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">b</span>: &amp;<span class="ty">NBlock</span>, <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L152" href="#L152">152</a>    <a href="#L155"><span class="fn">stmts</span></a>(pkg, &amp;b.stmts, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L153" href="#L153">153</a>    <span class="kw">match</span> b.tail { <span class="ty">Some</span>(x) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;x, &amp;<span class="kw">mut</span> l), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L154" href="#L154">154</a>  }
+<a class="ln" id="L155" href="#L155">155</a>  <span class="kw">fn</span> <span class="fn">stmts</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NStmt</span>), <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L156" href="#L156">156</a>    <span class="kw">match</span> xs {
+<a class="ln" id="L157" href="#L157">157</a>      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L158" href="#L158">158</a>      <span class="ty">Cons</span>(s, rest) =&gt; {
+<a class="ln" id="L159" href="#L159">159</a>        <span class="kw">match</span> s {
+<a class="ln" id="L160" href="#L160">160</a>          <span class="ty">NLet</span>(_, _, x, _) | <span class="ty">NVar</span>(_, _, x) | <span class="ty">NExprStmt</span>(x) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;x, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L161" href="#L161">161</a>          <span class="ty">NAssign</span>(p, x) =&gt; { <a href="#L207"><span class="fn">place</span></a>(&amp;p, &amp;<span class="kw">mut</span> l); <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;x, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L162" href="#L162">162</a>          <span class="ty">NWhile</span>(c, b, _) =&gt; { <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;c, &amp;<span class="kw">mut</span> l); <a href="#L151"><span class="fn">block</span></a>(pkg, &amp;b, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L163" href="#L163">163</a>          <span class="ty">NReturn</span>(x) =&gt; <span class="kw">match</span> x { <span class="ty">Some</span>(v) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;v, &amp;<span class="kw">mut</span> l), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L164" href="#L164">164</a>        }
+<a class="ln" id="L165" href="#L165">165</a>        <a href="#L155"><span class="fn">stmts</span></a>(pkg, rest, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L166" href="#L166">166</a>      }
+<a class="ln" id="L167" href="#L167">167</a>    }
+<a class="ln" id="L168" href="#L168">168</a>  }
+<a class="ln" id="L169" href="#L169">169</a>  <span class="kw">fn</span> <span class="fn">arms</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NArm</span>), <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L170" href="#L170">170</a>    <span class="kw">match</span> xs {
+<a class="ln" id="L171" href="#L171">171</a>      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L172" href="#L172">172</a>      <span class="ty">Cons</span>(a, rest) =&gt; {
+<a class="ln" id="L173" href="#L173">173</a>        <a href="#L191"><span class="fn">pat</span></a>(pkg, &amp;a.pat, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L174" href="#L174">174</a>        <span class="kw">match</span> a.guard { <span class="ty">Some</span>(g) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;g, &amp;<span class="kw">mut</span> l), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L175" href="#L175">175</a>        <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;a.body, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L176" href="#L176">176</a>        <a href="#L169"><span class="fn">arms</span></a>(pkg, rest, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L177" href="#L177">177</a>      }
+<a class="ln" id="L178" href="#L178">178</a>    }
+<a class="ln" id="L179" href="#L179">179</a>  }
+<a class="ln" id="L180" href="#L180">180</a>  <span class="kw">fn</span> <span class="fn">op_arms</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NOpArm</span>), <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L181" href="#L181">181</a>    <span class="kw">match</span> xs {
+<a class="ln" id="L182" href="#L182">182</a>      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L183" href="#L183">183</a>      <span class="ty">Cons</span>(a, rest) =&gt; {
+<a class="ln" id="L184" href="#L184">184</a>        <a href="#L198"><span class="fn">pats</span></a>(pkg, &amp;a.pats, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L185" href="#L185">185</a>        <span class="kw">match</span> a.guard { <span class="ty">Some</span>(g) =&gt; <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;g, &amp;<span class="kw">mut</span> l), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L186" href="#L186">186</a>        <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;a.body, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L187" href="#L187">187</a>        <a href="#L180"><span class="fn">op_arms</span></a>(pkg, rest, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L188" href="#L188">188</a>      }
+<a class="ln" id="L189" href="#L189">189</a>    }
+<a class="ln" id="L190" href="#L190">190</a>  }
+<a class="ln" id="L191" href="#L191">191</a>  <span class="kw">fn</span> <span class="fn">pat</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">p</span>: &amp;<span class="ty">NPat</span>, <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L192" href="#L192">192</a>    <span class="kw">match</span> p {
+<a class="ln" id="L193" href="#L193">193</a>      <span class="ty">NCtorPat</span>(c, ps) =&gt; { <span class="kw">if</span> <a href="#L98"><span class="fn">ctor_ns</span></a>(&amp;c) { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;matches on a namespace&quot;</span>) }; <a href="#L198"><span class="fn">pats</span></a>(pkg, &amp;ps, &amp;<span class="kw">mut</span> l) }
+<a class="ln" id="L194" href="#L194">194</a>      <span class="ty">NInjectPat</span>(_, _, q) =&gt; <a href="#L191"><span class="fn">pat</span></a>(pkg, &amp;q, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L195" href="#L195">195</a>      _ =&gt; {}
+<a class="ln" id="L196" href="#L196">196</a>    }
+<a class="ln" id="L197" href="#L197">197</a>  }
+<a class="ln" id="L198" href="#L198">198</a>  <span class="kw">fn</span> <span class="fn">pats</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NPat</span>), <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> ! {div} {
+<a class="ln" id="L199" href="#L199">199</a>    <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(p, rest) =&gt; { <a href="#L191"><span class="fn">pat</span></a>(pkg, p, &amp;<span class="kw">mut</span> l); <a href="#L198"><span class="fn">pats</span></a>(pkg, rest, &amp;<span class="kw">mut</span> l) } }
+<a class="ln" id="L200" href="#L200">200</a>  }
+<a class="ln" id="L201" href="#L201">201</a>}
+<a class="ln" id="L202" href="#L202">202</a><span class="kw">fn</span> <span class="fn">any_typed</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NExpr</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L203" href="#L203">203</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, rest) =&gt; <a href="#L87"><span class="fn">holds</span></a>(pkg, x.ty) || <a href="#L202"><span class="fn">any_typed</span></a>(pkg, rest) }
+<a class="ln" id="L204" href="#L204">204</a>}
+<a class="ln" id="L205" href="#L205">205</a><span class="com">// A place whose path ends at a field named `slot` may be the slot of a</span>
+<a class="ln" id="L206" href="#L206">206</a><span class="com">// namespace: the place does not say the types along its path.</span>
+<a class="ln" id="L207" href="#L207">207</a><span class="kw">fn</span> <span class="fn">place</span>(<span class="var">p</span>: &amp;<span class="ty">NPlaceOf</span>, <span class="var">l</span>: &amp;<span class="kw">mut</span> <a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Unit</span> {
+<a class="ln" id="L208" href="#L208">208</a>  <span class="kw">match</span> <span class="fn">List::last</span>(<span class="fn">List::map</span>((<span class="var">f</span>: <span class="ty">NFieldRef</span>) =&gt; f.name, p.path)) { <span class="ty">Some</span>(name) =&gt; <span class="kw">if</span> name == <span class="str">&quot;slot&quot;</span> { <a href="#L96"><span class="fn">note</span></a>(&amp;<span class="kw">mut</span> l, <span class="str">&quot;borrows or assigns a field named slot&quot;</span>) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L209" href="#L209">209</a>}
+<a class="ln" id="L210" href="#L210">210</a>
+<a class="ln" id="L211" href="#L211">211</a><span class="kw">fn</span> <span class="fn">local_of</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">f</span>: &amp;<span class="ty">NFn</span>): <a href="#L94"><span class="ty">Local</span></a> ! {div} {
+<a class="ln" id="L212" href="#L212">212</a>  <span class="kw">var</span> l := <span class="ty">Local</span> { calls: <span class="ty">Nil</span>, ops: <span class="ty">Nil</span>, why: <span class="ty">None</span>, gets: <span class="kw">false</span> }
+<a class="ln" id="L213" href="#L213">213</a>  <a href="#L101"><span class="fn">walk</span></a>(pkg, &amp;f.body, &amp;<span class="kw">mut</span> l)
+<a class="ln" id="L214" href="#L214">214</a>  l
+<a class="ln" id="L215" href="#L215">215</a>}
+<a class="ln" id="L216" href="#L216">216</a>
+<a class="ln" id="L217" href="#L217">217</a><span class="com">// The operations `f` performs, in the order they are written (the closures it</span>
+<a class="ln" id="L218" href="#L218">218</a><span class="com">// makes included).</span>
+<a class="ln" id="L219" href="#L219">219</a><span class="kw">fn</span> <span class="fn">performed</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">f</span>: &amp;<span class="ty">NFn</span>): <span class="ty">List</span>(<span class="ty">Nat</span>) ! {div} { <span class="fn">List::reverse</span>(<a href="#L211"><span class="fn">local_of</span></a>(pkg, f).ops) }
+<a class="ln" id="L220" href="#L220">220</a><span class="kw">fn</span> <span class="fn">fn_by</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">id</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(&amp;<span class="ty">NFn</span>) { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> f.id == id { <span class="ty">Some</span>(f) } <span class="kw">else</span> { <a href="#L220"><span class="fn">fn_by</span></a>(rest, id) } } }
+<a class="ln" id="L221" href="#L221">221</a>
+<a class="ln" id="L222" href="#L222">222</a><span class="com">// For each system of `entries`, by its registered name, the operations its</span>
+<a class="ln" id="L223" href="#L223">223</a><span class="com">// registration performs: the queries of its row (src/starts.taut).</span>
+<a class="ln" id="L224" href="#L224">224</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">registration_ops</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">entries</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L51"><span class="ty">CompiledEntry</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span> × <span class="ty">List</span>(<span class="ty">Nat</span>)) ! {div} {
+<a class="ln" id="L225" href="#L225">225</a>  <span class="kw">match</span> entries {
+<a class="ln" id="L226" href="#L226">226</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L227" href="#L227">227</a>    <span class="ty">Cons</span>(e, rest) =&gt; {
+<a class="ln" id="L228" href="#L228">228</a>      <span class="kw">let</span> tail := <a href="#L224"><span class="fn">registration_ops</span></a>(pkg, rest)
+<a class="ln" id="L229" href="#L229">229</a>      <span class="kw">match</span> e.kind {
+<a class="ln" id="L230" href="#L230">230</a>        <span class="ty">RunsEntry</span> =&gt; <span class="ty">Cons</span>(#(e.name, <span class="kw">match</span> <a href="#L220"><span class="fn">fn_by</span></a>(&amp;pkg.fns, e.id) { <span class="ty">Some</span>(f) =&gt; <a href="#L219"><span class="fn">performed</span></a>(pkg, f), <span class="ty">None</span> =&gt; <span class="ty">Nil</span> }), tail)
+<a class="ln" id="L231" href="#L231">231</a>        _ =&gt; tail
+<a class="ln" id="L232" href="#L232">232</a>      }
+<a class="ln" id="L233" href="#L233">233</a>    }
+<a class="ln" id="L234" href="#L234">234</a>  }
+<a class="ln" id="L235" href="#L235">235</a>}
+<a class="ln" id="L236" href="#L236">236</a>
+<a class="ln" id="L237" href="#L237">237</a><span class="com">// ---- the operations ---------------------------------------------------------------------------</span>
+<a class="ln" id="L238" href="#L238">238</a>
+<a class="ln" id="L239" href="#L239">239</a><span class="kw">fn</span> <span class="fn">leaf</span>(<span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L240" href="#L240">240</a>  <span class="kw">let</span> base := <span class="kw">match</span> <span class="fn">Text::split_on</span>(name, <span class="num">64</span>) { <span class="ty">Cons</span>(x, _) =&gt; x, <span class="ty">Nil</span> =&gt; name }
+<a class="ln" id="L241" href="#L241">241</a>  <span class="kw">match</span> <span class="fn">List::last</span>(<span class="fn">Text::split_on</span>(base, <span class="num">58</span>)) { <span class="ty">Some</span>(s) =&gt; s, <span class="ty">None</span> =&gt; base }
+<a class="ln" id="L242" href="#L242">242</a>}
+<a class="ln" id="L243" href="#L243">243</a><span class="kw">fn</span> <span class="fn">forbidden</span>(<span class="var">op</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L244" href="#L244">244</a>  op == <span class="str">&quot;query_across&quot;</span> || op == <span class="str">&quot;query_in_world&quot;</span> || op == <span class="str">&quot;sync_world&quot;</span> || op == <span class="str">&quot;send_to_world&quot;</span> || op == <span class="str">&quot;world_inbox&quot;</span> ||
+<a class="ln" id="L245" href="#L245">245</a>  op == <span class="str">&quot;pause_world&quot;</span> || op == <span class="str">&quot;pause_world_of&quot;</span> || op == <span class="str">&quot;resume_world&quot;</span> || op == <span class="str">&quot;branch_namespace&quot;</span> || op == <span class="str">&quot;set_namespace_active&quot;</span> ||
+<a class="ln" id="L246" href="#L246">246</a>  op == <span class="str">&quot;set_primary_namespace&quot;</span> || op == <span class="str">&quot;wait&quot;</span> || op == <span class="str">&quot;commit&quot;</span> || op == <span class="str">&quot;save&quot;</span> || op == <span class="str">&quot;load&quot;</span> || op == <span class="str">&quot;present_frame&quot;</span>
+<a class="ln" id="L247" href="#L247">247</a>}
+<a class="ln" id="L248" href="#L248">248</a><span class="com">// An operation by its place in the package (`NPerform.op`).</span>
+<a class="ln" id="L249" href="#L249">249</a><span class="kw">fn</span> <span class="fn">op_by</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NOp</span>), <span class="var">at</span>: <span class="ty">Nat</span>): <span class="ty">Option</span>(&amp;<span class="ty">NOp</span>) { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(o, rest) =&gt; <span class="kw">match</span> at { <span class="ty">Zero</span> =&gt; <span class="ty">Some</span>(o), <span class="ty">Succ</span>(n) =&gt; <a href="#L249"><span class="fn">op_by</span></a>(rest, n) } } }
+<a class="ln" id="L250" href="#L250">250</a><span class="kw">fn</span> <span class="fn">is_action</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(a, rest) =&gt; a.operation == name || <a href="#L250"><span class="fn">is_action</span></a>(rest, name) } }
+<a class="ln" id="L251" href="#L251">251</a><span class="kw">fn</span> <span class="fn">first_param</span>(<span class="var">o</span>: &amp;<span class="ty">NOp</span>): <span class="ty">Option</span>(<span class="ty">NTy</span>) { <span class="kw">match</span> o.params { <span class="ty">Cons</span>(t, _) =&gt; <span class="ty">Some</span>(t), <span class="ty">Nil</span> =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L252" href="#L252">252</a><span class="kw">fn</span> <span class="fn">second_param</span>(<span class="var">o</span>: &amp;<span class="ty">NOp</span>): <span class="ty">Option</span>(<span class="ty">NTy</span>) { <span class="kw">match</span> o.params { <span class="ty">Cons</span>(_, <span class="ty">Cons</span>(t, _)) =&gt; <span class="ty">Some</span>(t), _ =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L253" href="#L253">253</a><span class="kw">fn</span> <span class="fn">is_entity</span>(<span class="var">ty</span>: <span class="ty">NTy</span>): <span class="ty">Bool</span> { <span class="kw">match</span> ty { <span class="ty">NData</span>(name, <span class="ty">Nil</span>) =&gt; name == <span class="str">&quot;Entity&quot;</span>, _ =&gt; <span class="kw">false</span> } }
+<a class="ln" id="L254" href="#L254">254</a><span class="com">// Whether a query row reads a stored value that holds a namespace: any field</span>
+<a class="ln" id="L255" href="#L255">255</a><span class="com">// but its plain `entity`.</span>
+<a class="ln" id="L256" href="#L256">256</a><span class="kw">fn</span> <span class="fn">row_holds</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">fs</span>: &amp;<span class="ty">List</span>(<span class="ty">NField</span>)): <span class="ty">Bool</span> ! {div} {
+<a class="ln" id="L257" href="#L257">257</a>  <span class="kw">match</span> fs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(f, rest) =&gt; (<span class="fn">not</span>(<a href="#L253"><span class="fn">is_entity</span></a>(f.ty)) &amp;&amp; <a href="#L87"><span class="fn">holds</span></a>(pkg, f.ty)) || <a href="#L256"><span class="fn">row_holds</span></a>(pkg, rest) }
+<a class="ln" id="L258" href="#L258">258</a>}
+<a class="ln" id="L259" href="#L259">259</a>
+<a class="ln" id="L260" href="#L260">260</a><span class="kw">struct</span> <span class="ty">Ops</span> { filters: <span class="ty">List</span>(<a href="../src/stores/worlds.taut.html#L150"><span class="ty">RowFilter</span></a>), lookups: <span class="ty">Bool</span>, states: <span class="ty">List</span>(<span class="ty">NTy</span> × <span class="ty">Bool</span>), why: <span class="ty">Option</span>(<span class="ty">Text</span>) }
+<a class="ln" id="L261" href="#L261">261</a>
+<a class="ln" id="L262" href="#L262">262</a><span class="kw">fn</span> <span class="fn">add_op</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">actions</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), <span class="var">o</span>: &amp;<span class="ty">NOp</span>, <span class="var">acc</span>: &amp;<span class="kw">mut</span> <a href="#L260"><span class="ty">Ops</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L263" href="#L263">263</a>  <span class="kw">let</span> op := <a href="#L239"><span class="fn">leaf</span></a>(o.name)
+<a class="ln" id="L264" href="#L264">264</a>  <span class="kw">if</span> <a href="#L250"><span class="fn">is_action</span></a>(actions, o.name) { <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;performs the action &quot;</span>, o.name)) } } <span class="kw">else</span> <span class="kw">if</span> <a href="#L243"><span class="fn">forbidden</span></a>(op) {
+<a class="ln" id="L265" href="#L265">265</a>    <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;performs &quot;</span>, op)) }
+<a class="ln" id="L266" href="#L266">266</a>  } <span class="kw">else</span> <span class="kw">if</span> op == <span class="str">&quot;query&quot;</span> || op == <span class="str">&quot;get&quot;</span> {
+<a class="ln" id="L267" href="#L267">267</a>    <span class="com">// `query(T)` returns `Rows(T)`, `get(T)` the row `T` of an entity it</span>
+<a class="ln" id="L268" href="#L268">268</a>    <span class="com">// reaches by its ID: it also reads whether that entity is there.</span>
+<a class="ln" id="L269" href="#L269">269</a>    <span class="kw">let</span> getting := op == <span class="str">&quot;get&quot;</span>
+<a class="ln" id="L270" href="#L270">270</a>    <span class="kw">if</span> getting { acc.lookups := <span class="kw">true</span> }
+<a class="ln" id="L271" href="#L271">271</a>    <span class="com">// The row type, with its type arguments: a record's fields take their</span>
+<a class="ln" id="L272" href="#L272">272</a>    <span class="com">// types from them.</span>
+<a class="ln" id="L273" href="#L273">273</a>    <span class="kw">let</span> row_ty: <span class="ty">Option</span>(<span class="ty">Text</span> × <span class="ty">List</span>(<span class="ty">NTy</span>)) := <span class="kw">match</span> <a href="#L52"><span class="fn">unref</span></a>(o.result) {
+<a class="ln" id="L274" href="#L274">274</a>      <span class="ty">NData</span>(name, args) =&gt; <span class="kw">if</span> getting { <span class="ty">Some</span>(#(name, args)) } <span class="kw">else</span> { <span class="kw">match</span> args { <span class="ty">Cons</span>(<span class="ty">NData</span>(row, xs), <span class="ty">Nil</span>) =&gt; <span class="ty">Some</span>(#(row, xs)), _ =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L275" href="#L275">275</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L276" href="#L276">276</a>    }
+<a class="ln" id="L277" href="#L277">277</a>    <span class="kw">let</span> found: <span class="ty">Option</span>(<a href="../src/stores/worlds.taut.html#L150"><span class="ty">RowFilter</span></a>) := <span class="kw">match</span> row_ty {
+<a class="ln" id="L278" href="#L278">278</a>      <span class="ty">Some</span>(row) =&gt; <span class="kw">match</span> <a href="#L54"><span class="fn">data_named</span></a>(&amp;pkg.datas, row.fst) {
+<a class="ln" id="L279" href="#L279">279</a>        <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L280" href="#L280">280</a>        <span class="ty">Some</span>(d) =&gt; <span class="kw">match</span> <a href="../src/starts.taut.html#L93"><span class="fn">concrete_fields</span></a>(d, row.snd) {
+<a class="ln" id="L281" href="#L281">281</a>          <span class="ty">Some</span>(fs) =&gt; <span class="kw">if</span> <a href="#L256"><span class="fn">row_holds</span></a>(pkg, &amp;fs) {
+<a class="ln" id="L282" href="#L282">282</a>            <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;reads stored entities in the rows of &quot;</span>, row.fst)) }
+<a class="ln" id="L283" href="#L283">283</a>            <span class="ty">None</span>
+<a class="ln" id="L284" href="#L284">284</a>          } <span class="kw">else</span> { <a href="../src/program.taut.html#L382"><span class="fn">fields_filter</span></a>(types, fs) }
+<a class="ln" id="L285" href="#L285">285</a>          <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L286" href="#L286">286</a>        }
+<a class="ln" id="L287" href="#L287">287</a>      }
+<a class="ln" id="L288" href="#L288">288</a>      _ =&gt; <span class="ty">None</span>
+<a class="ln" id="L289" href="#L289">289</a>    }
+<a class="ln" id="L290" href="#L290">290</a>    <span class="kw">match</span> found { <span class="ty">Some</span>(f) =&gt; { acc.filters := <span class="ty">Cons</span>(f, acc.filters) }, <span class="ty">None</span> =&gt; { <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;has a query the engine cannot read: &quot;</span>, o.name)) } } }
+<a class="ln" id="L291" href="#L291">291</a>  } <span class="kw">else</span> <span class="kw">if</span> op == <span class="str">&quot;insert&quot;</span> || op == <span class="str">&quot;update&quot;</span> {
+<a class="ln" id="L292" href="#L292">292</a>    acc.lookups := <span class="kw">true</span>
+<a class="ln" id="L293" href="#L293">293</a>    <span class="kw">match</span> <a href="#L252"><span class="fn">second_param</span></a>(o) { <span class="ty">Some</span>(t) =&gt; <span class="kw">if</span> <a href="#L87"><span class="fn">holds</span></a>(pkg, t) { <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;writes a value that holds a namespace with &quot;</span>, o.name)) } }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L294" href="#L294">294</a>  } <span class="kw">else</span> <span class="kw">if</span> op == <span class="str">&quot;remove&quot;</span> || op == <span class="str">&quot;despawn&quot;</span> { acc.lookups := <span class="kw">true</span> } <span class="kw">else</span> <span class="kw">if</span> op == <span class="str">&quot;state_get&quot;</span> || op == <span class="str">&quot;state_set&quot;</span> || op == <span class="str">&quot;world_state_get&quot;</span> || op == <span class="str">&quot;world_state_set&quot;</span> {
+<a class="ln" id="L295" href="#L295">295</a>    <span class="kw">match</span> <a href="#L251"><span class="fn">first_param</span></a>(o) {
+<a class="ln" id="L296" href="#L296">296</a>      <span class="ty">None</span> =&gt; { <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;has a State operation without its type: &quot;</span>, o.name)) } }
+<a class="ln" id="L297" href="#L297">297</a>      <span class="ty">Some</span>(t) =&gt; {
+<a class="ln" id="L298" href="#L298">298</a>        <span class="kw">if</span> <a href="#L87"><span class="fn">holds</span></a>(pkg, t) { <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="fn">concat</span>(<span class="str">&quot;keeps a value that holds a namespace with &quot;</span>, o.name)) } }
+<a class="ln" id="L299" href="#L299">299</a>        acc.states := <span class="ty">Cons</span>(#(t, op == <span class="str">&quot;world_state_get&quot;</span> || op == <span class="str">&quot;world_state_set&quot;</span>), acc.states)
+<a class="ln" id="L300" href="#L300">300</a>      }
+<a class="ln" id="L301" href="#L301">301</a>    }
+<a class="ln" id="L302" href="#L302">302</a>  }
+<a class="ln" id="L303" href="#L303">303</a>}
+<a class="ln" id="L304" href="#L304">304</a>
+<a class="ln" id="L305" href="#L305">305</a><span class="com">// ---- the closure of a system ---------------------------------------------------------------------</span>
+<a class="ln" id="L306" href="#L306">306</a>
+<a class="ln" id="L307" href="#L307">307</a><span class="kw">fn</span> <span class="fn">index_fns</span>(<span class="var">fns</span>: &amp;<span class="ty">List</span>(<span class="ty">NFn</span>), <span class="var">i</span>: u64, <span class="var">m</span>: <span class="ty">Ordmap</span>(u64, u64)): <span class="ty">Ordmap</span>(u64, u64) ! {overflow} {
+<a class="ln" id="L308" href="#L308">308</a>  <span class="kw">match</span> fns { <span class="ty">Nil</span> =&gt; m, <span class="ty">Cons</span>(f, rest) =&gt; <a href="#L307"><span class="fn">index_fns</span></a>(rest, i + <span class="num">1</span>, <span class="fn">Ordmap::insert</span>(m, <span class="fn">U64::of_nat</span>(f.id), i, <a href="#L47">cmp</a>)) }
+<a class="ln" id="L309" href="#L309">309</a>}
+<a class="ln" id="L310" href="#L310">310</a><span class="kw">fn</span> <span class="fn">blocks_have</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">NFnBlocks</span>), <span class="var">id</span>: <span class="ty">Nat</span>): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(b, rest) =&gt; b.head.id == id || <a href="#L310"><span class="fn">blocks_have</span></a>(rest, id) } }
+<a class="ln" id="L311" href="#L311">311</a>
+<a class="ln" id="L312" href="#L312">312</a><span class="kw">fn</span> <span class="fn">has_nat</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<span class="ty">Nat</span>), <span class="var">n</span>: <span class="ty">Nat</span>): <span class="ty">Bool</span> { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, <span class="ty">Cons</span>(x, rest) =&gt; x == n || <a href="#L312"><span class="fn">has_nat</span></a>(rest, n) } }
+<a class="ln" id="L313" href="#L313">313</a>
+<a class="ln" id="L314" href="#L314">314</a><span class="com">// What every function reached from `entry` does, together.</span>
+<a class="ln" id="L315" href="#L315">315</a><span class="kw">fn</span> <span class="fn">reached</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">locals</span>: &amp;<span class="ty">Vec</span>(<a href="#L94"><span class="ty">Local</span></a>), <span class="var">index</span>: &amp;<span class="ty">Ordmap</span>(u64, u64), <span class="var">entry</span>: <span class="ty">Nat</span>): <a href="#L94"><span class="ty">Local</span></a> ! {div, overflow} {
+<a class="ln" id="L316" href="#L316">316</a>  <span class="kw">var</span> todo: <span class="ty">List</span>(<span class="ty">Nat</span>) := [entry]
+<a class="ln" id="L317" href="#L317">317</a>  <span class="kw">var</span> visited: <span class="ty">List</span>(<span class="ty">Nat</span>) := <span class="ty">Nil</span>
+<a class="ln" id="L318" href="#L318">318</a>  <span class="kw">var</span> all := <span class="ty">Local</span> { calls: <span class="ty">Nil</span>, ops: <span class="ty">Nil</span>, why: <span class="ty">None</span>, gets: <span class="kw">false</span> }
+<a class="ln" id="L319" href="#L319">319</a>  <span class="kw">while</span> <span class="kw">match</span> todo { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, _ =&gt; <span class="kw">true</span> } {
+<a class="ln" id="L320" href="#L320">320</a>    <span class="kw">match</span> todo {
+<a class="ln" id="L321" href="#L321">321</a>      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L322" href="#L322">322</a>      <span class="ty">Cons</span>(id, rest) =&gt; {
+<a class="ln" id="L323" href="#L323">323</a>        todo := rest
+<a class="ln" id="L324" href="#L324">324</a>        <span class="kw">if</span> <span class="fn">not</span>(<a href="#L312"><span class="fn">has_nat</span></a>(&amp;visited, id)) {
+<a class="ln" id="L325" href="#L325">325</a>          visited := <span class="ty">Cons</span>(id, visited)
+<a class="ln" id="L326" href="#L326">326</a>          <span class="kw">match</span> <span class="fn">Ordmap::get</span>(index, <span class="fn">U64::of_nat</span>(id), <a href="#L47">cmp</a>) {
+<a class="ln" id="L327" href="#L327">327</a>            <span class="ty">None</span> =&gt; <span class="kw">if</span> all.why == <span class="ty">None</span> {
+<a class="ln" id="L328" href="#L328">328</a>              all.why := <span class="ty">Some</span>(<span class="kw">if</span> <a href="#L310"><span class="fn">blocks_have</span></a>(&amp;pkg.block_fns, id) { <span class="str">&quot;calls a function written in blocks, which is not analysed&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;calls a function the package does not have&quot;</span> })
+<a class="ln" id="L329" href="#L329">329</a>            }
+<a class="ln" id="L330" href="#L330">330</a>            <span class="ty">Some</span>(i) =&gt; <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;locals, i) {
+<a class="ln" id="L331" href="#L331">331</a>              <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L332" href="#L332">332</a>              <span class="ty">Some</span>(l) =&gt; {
+<a class="ln" id="L333" href="#L333">333</a>                <span class="kw">if</span> all.why == <span class="ty">None</span> { all.why := l.why }
+<a class="ln" id="L334" href="#L334">334</a>                <span class="kw">if</span> l.gets { all.gets := <span class="kw">true</span> }
+<a class="ln" id="L335" href="#L335">335</a>                all.ops := <span class="fn">List::append</span>(l.ops, all.ops)
+<a class="ln" id="L336" href="#L336">336</a>                todo := <span class="fn">List::append</span>(l.calls, todo)
+<a class="ln" id="L337" href="#L337">337</a>              }
+<a class="ln" id="L338" href="#L338">338</a>            }
+<a class="ln" id="L339" href="#L339">339</a>          }
+<a class="ln" id="L340" href="#L340">340</a>        }
+<a class="ln" id="L341" href="#L341">341</a>      }
+<a class="ln" id="L342" href="#L342">342</a>    }
+<a class="ln" id="L343" href="#L343">343</a>  }
+<a class="ln" id="L344" href="#L344">344</a>  all
+<a class="ln" id="L345" href="#L345">345</a>}
+<a class="ln" id="L346" href="#L346">346</a>
+<a class="ln" id="L347" href="#L347">347</a><span class="kw">fn</span> <span class="fn">decide</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">actions</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">all</span>: &amp;<a href="#L94"><span class="ty">Local</span></a>): <span class="ty">Result</span>(<a href="#L40"><span class="ty">ShareRule</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L348" href="#L348">348</a>  <span class="kw">var</span> acc := <span class="ty">Ops</span> { filters: <span class="ty">Nil</span>, lookups: all.gets, states: <span class="ty">Nil</span>, why: all.why }
+<a class="ln" id="L349" href="#L349">349</a>  <span class="kw">var</span> done: <span class="ty">List</span>(<span class="ty">Nat</span>) := <span class="ty">Nil</span>
+<a class="ln" id="L350" href="#L350">350</a>  <span class="kw">var</span> ops := all.ops
+<a class="ln" id="L351" href="#L351">351</a>  <span class="kw">while</span> <span class="kw">match</span> ops { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, _ =&gt; <span class="kw">true</span> } {
+<a class="ln" id="L352" href="#L352">352</a>    <span class="kw">match</span> ops {
+<a class="ln" id="L353" href="#L353">353</a>      <span class="ty">Nil</span> =&gt; {}
+<a class="ln" id="L354" href="#L354">354</a>      <span class="ty">Cons</span>(id, rest) =&gt; {
+<a class="ln" id="L355" href="#L355">355</a>        ops := rest
+<a class="ln" id="L356" href="#L356">356</a>        <span class="kw">if</span> <span class="fn">not</span>(<a href="#L312"><span class="fn">has_nat</span></a>(&amp;done, id)) {
+<a class="ln" id="L357" href="#L357">357</a>          done := <span class="ty">Cons</span>(id, done)
+<a class="ln" id="L358" href="#L358">358</a>          <span class="kw">match</span> <a href="#L249"><span class="fn">op_by</span></a>(&amp;pkg.ops, id) { <span class="ty">Some</span>(o) =&gt; <a href="#L262"><span class="fn">add_op</span></a>(pkg, types, actions, o, &amp;<span class="kw">mut</span> acc), <span class="ty">None</span> =&gt; { <span class="kw">if</span> acc.why == <span class="ty">None</span> { acc.why := <span class="ty">Some</span>(<span class="str">&quot;performs an unknown operation&quot;</span>) } } }
+<a class="ln" id="L359" href="#L359">359</a>        }
+<a class="ln" id="L360" href="#L360">360</a>      }
+<a class="ln" id="L361" href="#L361">361</a>    }
+<a class="ln" id="L362" href="#L362">362</a>  }
+<a class="ln" id="L363" href="#L363">363</a>  <span class="kw">match</span> acc.why {
+<a class="ln" id="L364" href="#L364">364</a>    <span class="ty">Some</span>(m) =&gt; <span class="ty">Err</span>(m)
+<a class="ln" id="L365" href="#L365">365</a>    <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="ty">ShareRule</span> { name: name, filters: <a href="../src/stores/worlds.taut.html#L166"><span class="fn">filters_of_list</span></a>(acc.filters), lookups: acc.lookups, states: acc.states })
+<a class="ln" id="L366" href="#L366">366</a>  }
+<a class="ln" id="L367" href="#L367">367</a>}
+<a class="ln" id="L368" href="#L368">368</a>
+<a class="ln" id="L369" href="#L369">369</a><span class="com">// Which of `systems` may share their executions, and why the others do not.</span>
+<a class="ln" id="L370" href="#L370">370</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">sharing_of</span>(<span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">systems</span>: &amp;<span class="ty">List</span>(<span class="ty">Entry</span>), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">actions</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>)): <a href="#L43"><span class="ty">Sharing</span></a> ! {div, overflow} {
+<a class="ln" id="L371" href="#L371">371</a>  <span class="kw">let</span> index := <a href="#L307"><span class="fn">index_fns</span></a>(&amp;pkg.fns, <span class="num">0</span>, <span class="fn">Ordmap::empty</span>())
+<a class="ln" id="L372" href="#L372">372</a>  <span class="kw">var</span> locals: <span class="ty">Vec</span>(<a href="#L94"><span class="ty">Local</span></a>) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L373" href="#L373">373</a>  <span class="kw">var</span> fs := pkg.fns
+<a class="ln" id="L374" href="#L374">374</a>  <span class="kw">while</span> <span class="kw">match</span> fs { <span class="ty">Nil</span> =&gt; <span class="kw">false</span>, _ =&gt; <span class="kw">true</span> } {
+<a class="ln" id="L375" href="#L375">375</a>    <span class="kw">match</span> fs { <span class="ty">Nil</span> =&gt; {}, <span class="ty">Cons</span>(f, rest) =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> locals, <a href="#L211"><span class="fn">local_of</span></a>(pkg, &amp;f)); fs := rest } }
+<a class="ln" id="L376" href="#L376">376</a>  }
+<a class="ln" id="L377" href="#L377">377</a>  <a href="#L379"><span class="fn">each_system</span></a>(pkg, &amp;locals, &amp;index, types, actions, systems)
+<a class="ln" id="L378" href="#L378">378</a>}
+<a class="ln" id="L379" href="#L379">379</a><span class="kw">fn</span> <span class="fn">each_system</span>(
+<a class="ln" id="L380" href="#L380">380</a>  <span class="var">pkg</span>: &amp;<span class="ty">NPackage</span>, <span class="var">locals</span>: &amp;<span class="ty">Vec</span>(<a href="#L94"><span class="ty">Local</span></a>), <span class="var">index</span>: &amp;<span class="ty">Ordmap</span>(u64, u64), <span class="var">types</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L31"><span class="ty">BoundType</span></a>), <span class="var">actions</span>: &amp;<span class="ty">List</span>(<a href="../src/compiler.taut.html#L52"><span class="ty">CompiledAction</span></a>), <span class="var">xs</span>: <span class="ty">List</span>(<span class="ty">Entry</span>)
+<a class="ln" id="L381" href="#L381">381</a>): <a href="#L43"><span class="ty">Sharing</span></a> ! {div, overflow} {
+<a class="ln" id="L382" href="#L382">382</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L383" href="#L383">383</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Sharing</span> { rules: <span class="ty">Nil</span>, refused: <span class="ty">Nil</span> }
+<a class="ln" id="L384" href="#L384">384</a>    <span class="ty">Cons</span>(s, rest) =&gt; {
+<a class="ln" id="L385" href="#L385">385</a>      <span class="kw">let</span> more := <a href="#L379"><span class="fn">each_system</span></a>(pkg, locals, index, types, actions, rest)
+<a class="ln" id="L386" href="#L386">386</a>      <span class="kw">let</span> all := <a href="#L315"><span class="fn">reached</span></a>(pkg, locals, index, s.function)
+<a class="ln" id="L387" href="#L387">387</a>      <span class="kw">match</span> <a href="#L347"><span class="fn">decide</span></a>(pkg, types, actions, s.registration, &amp;all) {
+<a class="ln" id="L388" href="#L388">388</a>        <span class="ty">Ok</span>(r) =&gt; <span class="ty">Sharing</span> { rules: <span class="ty">Cons</span>(r, more.rules), refused: more.refused }
+<a class="ln" id="L389" href="#L389">389</a>        <span class="ty">Err</span>(why) =&gt; <span class="ty">Sharing</span> { rules: more.rules, refused: <span class="ty">Cons</span>(<span class="ty">Unshared</span> { name: s.registration, why: why }, more.refused) }
+<a class="ln" id="L390" href="#L390">390</a>      }
+<a class="ln" id="L391" href="#L391">391</a>    }
+<a class="ln" id="L392" href="#L392">392</a>  }
+<a class="ln" id="L393" href="#L393">393</a>}
+<a class="ln" id="L394" href="#L394">394</a>
+<a class="ln" id="L395" href="#L395">395</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">share_rule</span>(<span class="var">s</span>: &amp;<a href="#L43"><span class="ty">Sharing</span></a>, <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(&amp;<a href="#L40"><span class="ty">ShareRule</span></a>) {
+<a class="ln" id="L396" href="#L396">396</a>  <a href="#L398"><span class="fn">find_rule</span></a>(&amp;s.rules, name)
+<a class="ln" id="L397" href="#L397">397</a>}
+<a class="ln" id="L398" href="#L398">398</a><span class="kw">fn</span> <span class="fn">find_rule</span>(<span class="var">xs</span>: &amp;<span class="ty">List</span>(<a href="#L40"><span class="ty">ShareRule</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <span class="ty">Option</span>(&amp;<a href="#L40"><span class="ty">ShareRule</span></a>) {
+<a class="ln" id="L399" href="#L399">399</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="ty">None</span>, <span class="ty">Cons</span>(r, rest) =&gt; <span class="kw">if</span> r.name == name { <span class="ty">Some</span>(r) } <span class="kw">else</span> { <a href="#L398"><span class="fn">find_rule</span></a>(rest, name) } }
+<a class="ln" id="L400" href="#L400">400</a>}
+</code></pre>
+</html>

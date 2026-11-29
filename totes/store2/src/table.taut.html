@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/table.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/table.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// A mutable map from u64 keys to u64 values for the working state of one</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// commit (open pages, moved entities): open addressing with linear probing</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// in two vectors, a slot's key stored + 1 (0: empty). Unlike `Ordmap`, an</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// insert allocates nothing but the occasional doubling, and nothing is</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// freed key by key. Never shared: a commit makes one and drops it.</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Table</span> { keys: <span class="ty">Vec</span>(u64), vals: <span class="ty">Vec</span>(u64), count: u64, bits: u64 }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">fn</span> <span class="fn">zeros</span>(<span class="var">n</span>: u64): <span class="ty">Vec</span>(u64) ! {div, overflow} {
+<a class="ln" id="L11" href="#L11">11</a>  <span class="kw">var</span> v: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L12" href="#L12">12</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L13" href="#L13">13</a>  <span class="kw">while</span> i &lt; n { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> v, <span class="num">0</span>); i := i + <span class="num">1</span> }
+<a class="ln" id="L14" href="#L14">14</a>  v
+<a class="ln" id="L15" href="#L15">15</a>}
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">fn</span> <span class="fn">word</span>(<span class="var">v</span>: &amp;<span class="ty">Vec</span>(u64), <span class="var">i</span>: u64): u64 { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;v, i) { <span class="ty">Some</span>(w) =&gt; <span class="fn">U64::or</span>(w, <span class="num">0</span>), <span class="ty">None</span> =&gt; <span class="num">0</span> } }
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">fn</span> <span class="fn">put</span>(<span class="var">v</span>: &amp;<span class="kw">mut</span> <span class="ty">Vec</span>(u64), <span class="var">i</span>: u64, <span class="var">x</span>: u64): <span class="ty">Unit</span> { <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> v, i) { <span class="ty">Some</span>(w) =&gt; { *w := x }, <span class="ty">None</span> =&gt; {} } }
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// An empty table (no slots until the first insert).</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">table</span>(): <a href="#L8"><span class="ty">Table</span></a> { <span class="ty">Table</span> { keys: <span class="fn">Vec::new</span>(), vals: <span class="fn">Vec::new</span>(), count: <span class="num">0</span>, bits: <span class="num">0</span> } }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">table_count</span>(<span class="var">t</span>: &amp;<a href="#L8"><span class="ty">Table</span></a>): u64 { t.count }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">home</span>(<span class="var">k</span>: u64, <span class="var">bits</span>: u64): u64 ! {overflow} { <span class="fn">U64::shr</span>(<span class="fn">U64::wrapping_mul</span>(k + <span class="num">1</span>, <span class="num">11400714819323198485</span>), <span class="num">64</span> - bits) }
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// The slot of `k`, or of the empty slot where it would go.</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">slot_of</span>(<span class="var">t</span>: &amp;<a href="#L8"><span class="ty">Table</span></a>, <span class="var">k</span>: u64): u64 ! {div, overflow} {
+<a class="ln" id="L24" href="#L24">24</a>  <span class="kw">let</span> mask := <span class="fn">U64::shl</span>(<span class="num">1</span>, t.bits) - <span class="num">1</span>
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">var</span> i := <a href="#L21"><span class="fn">home</span></a>(k, t.bits)
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">while</span> <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i) != <span class="num">0</span> &amp;&amp; <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i) != k + <span class="num">1</span> { i := <span class="fn">U64::and</span>(i + <span class="num">1</span>, mask) }
+<a class="ln" id="L27" href="#L27">27</a>  i
+<a class="ln" id="L28" href="#L28">28</a>}
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">table_get</span>(<span class="var">t</span>: &amp;<a href="#L8"><span class="ty">Table</span></a>, <span class="var">k</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L30" href="#L30">30</a>  <span class="kw">if</span> t.count == <span class="num">0</span> { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L31" href="#L31">31</a>    <span class="kw">let</span> i := <a href="#L23"><span class="fn">slot_of</span></a>(&amp;t, k)
+<a class="ln" id="L32" href="#L32">32</a>    <span class="kw">if</span> <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i) == k + <span class="num">1</span> { <span class="ty">Some</span>(<a href="#L16"><span class="fn">word</span></a>(&amp;t.vals, i)) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L33" href="#L33">33</a>  }
+<a class="ln" id="L34" href="#L34">34</a>}
+<a class="ln" id="L35" href="#L35">35</a><span class="kw">fn</span> <span class="fn">grown</span>(<span class="var">t</span>: &amp;<a href="#L8"><span class="ty">Table</span></a>): <a href="#L8"><span class="ty">Table</span></a> ! {div, overflow} {
+<a class="ln" id="L36" href="#L36">36</a>  <span class="kw">let</span> bits := <span class="kw">if</span> t.bits == <span class="num">0</span> { <span class="num">4</span> } <span class="kw">else</span> { t.bits + <span class="num">1</span> }
+<a class="ln" id="L37" href="#L37">37</a>  <span class="kw">var</span> u := <span class="ty">Table</span> { keys: <a href="#L10"><span class="fn">zeros</span></a>(<span class="fn">U64::shl</span>(<span class="num">1</span>, bits)), vals: <a href="#L10"><span class="fn">zeros</span></a>(<span class="fn">U64::shl</span>(<span class="num">1</span>, bits)), count: t.count, bits: bits }
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">let</span> n := <span class="fn">Vec::len</span>(&amp;t.keys)
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">while</span> i &lt; n {
+<a class="ln" id="L41" href="#L41">41</a>    <span class="kw">let</span> k := <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i)
+<a class="ln" id="L42" href="#L42">42</a>    <span class="kw">if</span> k != <span class="num">0</span> { <span class="kw">let</span> j := <a href="#L23"><span class="fn">slot_of</span></a>(&amp;u, k - <span class="num">1</span>); <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> u.keys, j, k); <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> u.vals, j, <a href="#L16"><span class="fn">word</span></a>(&amp;t.vals, i)) }
+<a class="ln" id="L43" href="#L43">43</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L44" href="#L44">44</a>  }
+<a class="ln" id="L45" href="#L45">45</a>  u
+<a class="ln" id="L46" href="#L46">46</a>}
+<a class="ln" id="L47" href="#L47">47</a><span class="kw">fn</span> <span class="fn">grow</span>(<span class="var">t</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Table</span></a>): <span class="ty">Unit</span> ! {div, overflow} { <span class="kw">let</span> u := <a href="#L35"><span class="fn">grown</span></a>(&amp;t); *t := u }
+<a class="ln" id="L48" href="#L48">48</a><span class="com">// `k` maps to `v` (in place of any value it had).</span>
+<a class="ln" id="L49" href="#L49">49</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">table_put</span>(<span class="var">t</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Table</span></a>, <span class="var">k</span>: u64, <span class="var">v</span>: u64): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L50" href="#L50">50</a>  <span class="kw">if</span> (t.count + <span class="num">1</span>) * <span class="num">2</span> &gt; <span class="fn">U64::shl</span>(<span class="num">1</span>, t.bits) || t.bits == <span class="num">0</span> { <a href="#L47"><span class="fn">grow</span></a>(&amp;<span class="kw">mut</span> t) }
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">let</span> i := <a href="#L23"><span class="fn">slot_of</span></a>(&amp;t, k)
+<a class="ln" id="L52" href="#L52">52</a>  <span class="kw">if</span> <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i) == <span class="num">0</span> { t.count := t.count + <span class="num">1</span>; <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> t.keys, i, k + <span class="num">1</span>) }
+<a class="ln" id="L53" href="#L53">53</a>  <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> t.vals, i, v)
+<a class="ln" id="L54" href="#L54">54</a>}
+<a class="ln" id="L55" href="#L55">55</a><span class="com">// `k` taken out (backward-shift deletion: the probe runs stay whole).</span>
+<a class="ln" id="L56" href="#L56">56</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">table_remove</span>(<span class="var">t</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Table</span></a>, <span class="var">k</span>: u64): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L57" href="#L57">57</a>  <span class="kw">if</span> t.count &gt; <span class="num">0</span> {
+<a class="ln" id="L58" href="#L58">58</a>    <span class="kw">let</span> mask := <span class="fn">U64::shl</span>(<span class="num">1</span>, t.bits) - <span class="num">1</span>
+<a class="ln" id="L59" href="#L59">59</a>    <span class="kw">var</span> i := <a href="#L23"><span class="fn">slot_of</span></a>(&amp;t, k)
+<a class="ln" id="L60" href="#L60">60</a>    <span class="kw">if</span> <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i) == k + <span class="num">1</span> {
+<a class="ln" id="L61" href="#L61">61</a>      <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> t.keys, i, <span class="num">0</span>)
+<a class="ln" id="L62" href="#L62">62</a>      t.count := t.count - <span class="num">1</span>
+<a class="ln" id="L63" href="#L63">63</a>      <span class="kw">var</span> j := <span class="fn">U64::and</span>(i + <span class="num">1</span>, mask)
+<a class="ln" id="L64" href="#L64">64</a>      <span class="kw">while</span> <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, j) != <span class="num">0</span> {
+<a class="ln" id="L65" href="#L65">65</a>        <span class="kw">let</span> kj := <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, j)
+<a class="ln" id="L66" href="#L66">66</a>        <span class="kw">let</span> h := <a href="#L21"><span class="fn">home</span></a>(kj - <span class="num">1</span>, t.bits)
+<a class="ln" id="L67" href="#L67">67</a>        <span class="com">// Move kj back to the hole when its home is not in (i, j].</span>
+<a class="ln" id="L68" href="#L68">68</a>        <span class="kw">let</span> between := <span class="kw">if</span> i &lt;= j { h &gt; i &amp;&amp; h &lt;= j } <span class="kw">else</span> { h &gt; i || h &lt;= j }
+<a class="ln" id="L69" href="#L69">69</a>        <span class="kw">if</span> <span class="fn">not</span>(between) { <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> t.keys, i, kj); <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> t.vals, i, <a href="#L16"><span class="fn">word</span></a>(&amp;t.vals, j)); <a href="#L17"><span class="fn">put</span></a>(&amp;<span class="kw">mut</span> t.keys, j, <span class="num">0</span>); i := j }
+<a class="ln" id="L70" href="#L70">70</a>        j := <span class="fn">U64::and</span>(j + <span class="num">1</span>, mask)
+<a class="ln" id="L71" href="#L71">71</a>      }
+<a class="ln" id="L72" href="#L72">72</a>    }
+<a class="ln" id="L73" href="#L73">73</a>  }
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a><span class="com">// Every (key, value), in no particular order.</span>
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">table_entries</span>(<span class="var">t</span>: &amp;<a href="#L8"><span class="ty">Table</span></a>): <span class="ty">List</span>(u64 × u64) ! {div, overflow} {
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">var</span> out: <span class="ty">List</span>(u64 × u64) := <span class="ty">Nil</span>
+<a class="ln" id="L78" href="#L78">78</a>  <span class="kw">var</span> i := <span class="fn">Vec::len</span>(&amp;t.keys)
+<a class="ln" id="L79" href="#L79">79</a>  <span class="kw">while</span> i &gt; <span class="num">0</span> { i := i - <span class="num">1</span>; <span class="kw">let</span> k := <a href="#L16"><span class="fn">word</span></a>(&amp;t.keys, i); <span class="kw">if</span> k != <span class="num">0</span> { out := <span class="ty">Cons</span>(#(k - <span class="num">1</span>, <a href="#L16"><span class="fn">word</span></a>(&amp;t.vals, i)), out) } }
+<a class="ln" id="L80" href="#L80">80</a>  out
+<a class="ln" id="L81" href="#L81">81</a>}
+<a class="ln" id="L82" href="#L82">82</a><span class="com">// Ascending sort of `keys` with `vals` carried along (bottom-up merge).</span>
+<a class="ln" id="L83" href="#L83">83</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">sort_pairs</span>(<span class="var">keys</span>: <span class="ty">Vec</span>(u64), <span class="var">vals</span>: <span class="ty">Vec</span>(u64)): <span class="ty">Vec</span>(u64) × <span class="ty">Vec</span>(u64) ! {div, overflow} {
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">let</span> n := <span class="fn">Vec::len</span>(&amp;keys)
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">var</span> ka := keys
+<a class="ln" id="L86" href="#L86">86</a>  <span class="kw">var</span> va := vals
+<a class="ln" id="L87" href="#L87">87</a>  <span class="kw">var</span> width: u64 := <span class="num">1</span>
+<a class="ln" id="L88" href="#L88">88</a>  <span class="kw">while</span> width &lt; n {
+<a class="ln" id="L89" href="#L89">89</a>    <span class="kw">var</span> kb: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L90" href="#L90">90</a>    <span class="kw">var</span> vb: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L91" href="#L91">91</a>    <span class="kw">var</span> lo: u64 := <span class="num">0</span>
+<a class="ln" id="L92" href="#L92">92</a>    <span class="kw">while</span> lo &lt; n {
+<a class="ln" id="L93" href="#L93">93</a>      <span class="kw">let</span> mid := <span class="kw">if</span> lo + width &lt; n { lo + width } <span class="kw">else</span> { n }
+<a class="ln" id="L94" href="#L94">94</a>      <span class="kw">let</span> hi := <span class="kw">if</span> lo + <span class="num">2</span> * width &lt; n { lo + <span class="num">2</span> * width } <span class="kw">else</span> { n }
+<a class="ln" id="L95" href="#L95">95</a>      <span class="kw">var</span> i := lo
+<a class="ln" id="L96" href="#L96">96</a>      <span class="kw">var</span> j := mid
+<a class="ln" id="L97" href="#L97">97</a>      <span class="kw">while</span> i &lt; mid || j &lt; hi {
+<a class="ln" id="L98" href="#L98">98</a>        <span class="kw">let</span> take_left := j &gt;= hi || (i &lt; mid &amp;&amp; <a href="#L16"><span class="fn">word</span></a>(&amp;ka, i) &lt;= <a href="#L16"><span class="fn">word</span></a>(&amp;ka, j))
+<a class="ln" id="L99" href="#L99">99</a>        <span class="kw">if</span> take_left { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> kb, <a href="#L16"><span class="fn">word</span></a>(&amp;ka, i)); <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> vb, <a href="#L16"><span class="fn">word</span></a>(&amp;va, i)); i := i + <span class="num">1</span> } <span class="kw">else</span> { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> kb, <a href="#L16"><span class="fn">word</span></a>(&amp;ka, j)); <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> vb, <a href="#L16"><span class="fn">word</span></a>(&amp;va, j)); j := j + <span class="num">1</span> }
+<a class="ln" id="L100" href="#L100">100</a>      }
+<a class="ln" id="L101" href="#L101">101</a>      lo := hi
+<a class="ln" id="L102" href="#L102">102</a>    }
+<a class="ln" id="L103" href="#L103">103</a>    ka := kb
+<a class="ln" id="L104" href="#L104">104</a>    va := vb
+<a class="ln" id="L105" href="#L105">105</a>    width := width * <span class="num">2</span>
+<a class="ln" id="L106" href="#L106">106</a>  }
+<a class="ln" id="L107" href="#L107">107</a>  #(ka, va)
+<a class="ln" id="L108" href="#L108">108</a>}
+</code></pre>
+</html>

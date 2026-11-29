@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/roundtrip.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/roundtrip.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Save and load (src/persist.taut): a save loads back</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// as the world it was taken from, in the engine that made it and in a fresh</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// one, and the loaded world goes on as the one that was never saved, tick by</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// tick: the same dump text and the same diagnostics, with the heap check</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// (the store's audit with the parked fibers' references, and the run area</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// given back whole) after the save, after each load and after every tick. A</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// save that cannot be read, or does not fit the running program, is refused</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// and the running world stays.</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">//</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// The games: boids and cells; `follow` and `trio`, with several worlds;</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// `reloading`, saved while a call is parked in `wait` inside an action;</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// `trio` and `follow` also have continuations parked in `wait`; `values`,</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// with Float, Text, Option, List, Entity and Ordmap values (it also saves and</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// loads from content while it goes on). Two saves are taken after a reload:</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// with a call parked in the code of the generation before, and with</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// components of types the new content no longer registers.</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">//</span>
+<a class="ln" id="L20" href="#L20">20</a><span class="com">// Run from thirsty/, with read access to the games and permission to invoke</span>
+<a class="ln" id="L21" href="#L21">21</a><span class="com">// the compiler.</span>
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { <span class="ty">Compiled</span>, compile_content_cached }
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { <span class="ty">Project</span>, parse_project, with_packages }
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { dump_of, heap_check, io, load_into, parked_everywhere, reload, save_of, started, step, worlds_text }
+<a class="ln" id="L27" href="#L27">27</a><span class="kw">import</span> <span class="str">&quot;reload_games.taut&quot;</span> { <span class="ty">Edit</span>, candidate }
+<a class="ln" id="L28" href="#L28">28</a>
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L30" href="#L30">30</a>
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed} {
+<a class="ln" id="L32" href="#L32">32</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L33" href="#L33">33</a>}
+<a class="ln" id="L34" href="#L34">34</a>
+<a class="ln" id="L35" href="#L35">35</a><span class="com">// `before`: the ticks before the save. `after`: the ticks the loaded worlds</span>
+<a class="ln" id="L36" href="#L36">36</a><span class="com">// are compared over. `parked`: whether a continuation must be parked when</span>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// the save is taken. `inputs`: values sent to a world are in flight when the</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="com">// save is taken; a load drops them (persistence.md 「save と load」: they</span>
+<a class="ln" id="L39" href="#L39">39</a><span class="com">// belong to the time the load replaces), so the two worlds that loaded the</span>
+<a class="ln" id="L40" href="#L40">40</a><span class="com">// save are compared with each other, not with the world never saved.</span>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// `mods`: the MODs the game starts with, in place of its own when given.</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="com">// `reload`: the content is replaced by this candidate before the save is</span>
+<a class="ln" id="L43" href="#L43">43</a><span class="com">// taken (cases/reload_games.taut). `fresh`: a new engine of the content</span>
+<a class="ln" id="L44" href="#L44">44</a><span class="com">// that runs loads the save too; without it, it refuses the save.</span>
+<a class="ln" id="L45" href="#L45">45</a><span class="kw">struct</span> <span class="ty">Trip</span> { name: <span class="ty">Text</span>, root: <span class="ty">Text</span>, mods: <span class="ty">List</span>(<span class="ty">Text</span>), before: i64, reload: <span class="ty">Option</span>(<a href="../cases/reload_games.taut.html#L28"><span class="ty">Edit</span></a>), after: i64, parked: <span class="ty">Bool</span>, inputs: <span class="ty">Bool</span>, fresh: <span class="ty">Bool</span> }
+<a class="ln" id="L46" href="#L46">46</a>
+<a class="ln" id="L47" href="#L47">47</a><span class="kw">fn</span> <span class="fn">trips</span>(): <span class="ty">List</span>(<a href="#L45"><span class="ty">Trip</span></a>) {
+<a class="ln" id="L48" href="#L48">48</a>  [
+<a class="ln" id="L49" href="#L49">49</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;boids&quot;</span>, root: <span class="str">&quot;boids&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">3</span>, reload: <span class="ty">None</span>, after: <span class="num">5</span>, parked: <span class="kw">false</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L50" href="#L50">50</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;cells&quot;</span>, root: <span class="str">&quot;cells&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">3</span>, reload: <span class="ty">None</span>, after: <span class="num">5</span>, parked: <span class="kw">false</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L51" href="#L51">51</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;follow&quot;</span>, root: <span class="str">&quot;fixtures/follow&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">5</span>, reload: <span class="ty">None</span>, after: <span class="num">8</span>, parked: <span class="kw">true</span>, inputs: <span class="kw">true</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L52" href="#L52">52</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;trio&quot;</span>, root: <span class="str">&quot;fixtures/trio&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">6</span>, reload: <span class="ty">None</span>, after: <span class="num">8</span>, parked: <span class="kw">true</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L53" href="#L53">53</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;reloading&quot;</span>, root: <span class="str">&quot;fixtures/reloading&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">1</span>, reload: <span class="ty">None</span>, after: <span class="num">8</span>, parked: <span class="kw">true</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L54" href="#L54">54</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;values&quot;</span>, root: <span class="str">&quot;fixtures/values&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">3</span>, reload: <span class="ty">None</span>, after: <span class="num">6</span>, parked: <span class="kw">true</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L55" href="#L55">55</a>    <span class="com">// The save is taken after a reload, while a call is parked in the code</span>
+<a class="ln" id="L56" href="#L56">56</a>    <span class="com">// of the generation before: it resumes in that code after the load.</span>
+<a class="ln" id="L57" href="#L57">57</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;reloading, reloaded&quot;</span>, root: <span class="str">&quot;fixtures/reloading&quot;</span>, mods: <span class="ty">Nil</span>, before: <span class="num">1</span>, reload: <span class="ty">Some</span>(<a href="../cases/reload_games.taut.html#L28"><span class="ty">Body</span></a>(<span class="str">&quot;rest_body&quot;</span>)), after: <span class="num">8</span>, parked: <span class="kw">true</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">true</span> },
+<a class="ln" id="L58" href="#L58">58</a>    <span class="com">// The save is taken after a reload that took away the MODs of wood,</span>
+<a class="ln" id="L59" href="#L59">59</a>    <span class="com">// health and fire, while the world still holds components of their</span>
+<a class="ln" id="L60" href="#L60">60</a>    <span class="com">// types: they are saved and loaded with the rest. An engine that never</span>
+<a class="ln" id="L61" href="#L61">61</a>    <span class="com">// had those types refuses the save.</span>
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">Trip</span> { name: <span class="str">&quot;cells, MODs taken away&quot;</span>, root: <span class="str">&quot;cells&quot;</span>, mods: [<span class="str">&quot;world&quot;</span>, <span class="str">&quot;stone&quot;</span>, <span class="str">&quot;water&quot;</span>, <span class="str">&quot;wood&quot;</span>, <span class="str">&quot;health&quot;</span>, <span class="str">&quot;fire&quot;</span>, <span class="str">&quot;scene&quot;</span>], before: <span class="num">3</span>,
+<a class="ln" id="L63" href="#L63">63</a>      reload: <span class="ty">Some</span>(<a href="../cases/reload_games.taut.html#L28"><span class="ty">Mods</span></a>([<span class="str">&quot;world&quot;</span>, <span class="str">&quot;stone&quot;</span>, <span class="str">&quot;water&quot;</span>])), after: <span class="num">4</span>, parked: <span class="kw">false</span>, inputs: <span class="kw">false</span>, fresh: <span class="kw">false</span> },
+<a class="ln" id="L64" href="#L64">64</a>  ]
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="kw">fn</span> <span class="fn">lines_from</span>(<span class="var">a</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">b</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">n</span>: i64): <span class="ty">Option</span>(<span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">match</span> #(a, b) {
+<a class="ln" id="L69" href="#L69">69</a>    #(<span class="ty">Nil</span>, <span class="ty">Nil</span>) =&gt; <span class="ty">None</span>
+<a class="ln" id="L70" href="#L70">70</a>    #(<span class="ty">Cons</span>(x, xs), <span class="ty">Cons</span>(y, ys)) =&gt; <span class="kw">if</span> x == y { <a href="#L67"><span class="fn">lines_from</span></a>(xs, ys, n + <span class="num">1</span>) } <span class="kw">else</span> { <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;line &quot;</span>, <span class="fn">Text::of_i64</span>(n), <span class="str">&quot;: expected `&quot;</span>, x, <span class="str">&quot;` got `&quot;</span>, y, <span class="str">&quot;`&quot;</span>])) }
+<a class="ln" id="L71" href="#L71">71</a>    #(<span class="ty">Cons</span>(x, _), <span class="ty">Nil</span>) =&gt; <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;line &quot;</span>, <span class="fn">Text::of_i64</span>(n), <span class="str">&quot;: expected `&quot;</span>, x, <span class="str">&quot;` and there is no such line&quot;</span>]))
+<a class="ln" id="L72" href="#L72">72</a>    #(<span class="ty">Nil</span>, <span class="ty">Cons</span>(y, _)) =&gt; <span class="ty">Some</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;line &quot;</span>, <span class="fn">Text::of_i64</span>(n), <span class="str">&quot;: no such line expected, got `&quot;</span>, y, <span class="str">&quot;`&quot;</span>]))
+<a class="ln" id="L73" href="#L73">73</a>  }
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">fn</span> <span class="fn">same</span>(<span class="var">what</span>: <span class="ty">Text</span>, <span class="var">expected</span>: <span class="ty">Text</span>, <span class="var">got</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L76" href="#L76">76</a>  <span class="kw">if</span> expected == got { #() } <span class="kw">else</span> {
+<a class="ln" id="L77" href="#L77">77</a>    <span class="kw">match</span> <a href="#L67"><span class="fn">lines_from</span></a>(<span class="fn">Text::split_on</span>(expected, <span class="num">10</span>), <span class="fn">Text::split_on</span>(got, <span class="num">10</span>), <span class="num">1</span>) {
+<a class="ln" id="L78" href="#L78">78</a>      <span class="ty">Some</span>(d) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [what, <span class="str">&quot; differs at &quot;</span>, d]))
+<a class="ln" id="L79" href="#L79">79</a>      <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(what, <span class="str">&quot; differs only in its line breaks&quot;</span>))
+<a class="ln" id="L80" href="#L80">80</a>    }
+<a class="ln" id="L81" href="#L81">81</a>  }
+<a class="ln" id="L82" href="#L82">82</a>}
+<a class="ln" id="L83" href="#L83">83</a>
+<a class="ln" id="L84" href="#L84">84</a><span class="com">// The project of `root` as its `Thirsty.eure` writes it, then with `mods` in</span>
+<a class="ln" id="L85" href="#L85">85</a><span class="com">// place of its own when given, and its compiled content.</span>
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">compiled_with</span>(<span class="var">root</span>: <span class="ty">Text</span>, <span class="var">mods</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
+<a class="ln" id="L87" href="#L87">87</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L88" href="#L88">88</a>} {
+<a class="ln" id="L89" href="#L89">89</a>  <span class="kw">handle</span> {
+<a class="ln" id="L90" href="#L90">90</a>    <span class="kw">let</span> authored := <a href="#L31"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="fn">concat</span>(root, <span class="str">&quot;/Thirsty.eure&quot;</span>))))
+<a class="ln" id="L91" href="#L91">91</a>    <span class="kw">let</span> project := <span class="kw">match</span> mods { <span class="ty">Nil</span> =&gt; authored, _ =&gt; <a href="../src/project.taut.html#L113"><span class="fn">with_packages</span></a>(authored, mods) }
+<a class="ln" id="L92" href="#L92">92</a>    #(authored, #(project, <a href="#L31"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(root, project.packages))))
+<a class="ln" id="L93" href="#L93">93</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L94" href="#L94">94</a>}
+<a class="ln" id="L95" href="#L95">95</a><span class="kw">fn</span> <span class="fn">compiled</span>(<span class="var">root</span>: <span class="ty">Text</span>): <a href="../src/project.taut.html#L12"><span class="ty">Project</span></a> × <a href="../src/compiler.taut.html#L61"><span class="ty">Compiled</span></a> ! {
+<a class="ln" id="L96" href="#L96">96</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L97" href="#L97">97</a>} {
+<a class="ln" id="L98" href="#L98">98</a>  <a href="#L86"><span class="fn">compiled_with</span></a>(root, <span class="ty">Nil</span>).snd
+<a class="ln" id="L99" href="#L99">99</a>}
+<a class="ln" id="L100" href="#L100">100</a>
+<a class="ln" id="L101" href="#L101">101</a><span class="kw">fn</span> <span class="fn">checked</span>(<span class="var">what</span>: <span class="ty">Text</span>, <span class="var">r</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Unit</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L102" href="#L102">102</a>  <span class="kw">match</span> <a href="../cases/harness.taut.html#L82"><span class="fn">heap_check</span></a>(&amp;r) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [what, <span class="str">&quot;: &quot;</span>, m])) }
+<a class="ln" id="L103" href="#L103">103</a>}
+<a class="ln" id="L104" href="#L104">104</a>
+<a class="ln" id="L105" href="#L105">105</a><span class="com">// One tick, and what the engine process does after it.</span>
+<a class="ln" id="L106" href="#L106">106</a><span class="kw">fn</span> <span class="fn">go</span>(<span class="var">what</span>: <span class="ty">Text</span>, <span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Unit</span> ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+<a class="ln" id="L107" href="#L107">107</a>  <span class="kw">match</span> <a href="../cases/harness.taut.html#L43"><span class="fn">step</span></a>(&amp;<span class="kw">mut</span> r) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(m) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [what, <span class="str">&quot;: the engine stops: &quot;</span>, m])) }
+<a class="ln" id="L108" href="#L108">108</a>  <a href="../cases/harness.taut.html#L48"><span class="fn">io</span></a>(&amp;<span class="kw">mut</span> r)
+<a class="ln" id="L109" href="#L109">109</a>  <a href="#L101"><span class="fn">checked</span></a>(what, &amp;r)
+<a class="ln" id="L110" href="#L110">110</a>}
+<a class="ln" id="L111" href="#L111">111</a><span class="kw">fn</span> <span class="fn">steps</span>(<span class="var">what</span>: <span class="ty">Text</span>, <span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): <span class="ty">Unit</span> ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+<a class="ln" id="L112" href="#L112">112</a>  <span class="kw">if</span> n &gt; <span class="num">0</span> { <a href="#L106"><span class="fn">go</span></a>(what, &amp;<span class="kw">mut</span> r); <a href="#L111"><span class="fn">steps</span></a>(what, &amp;<span class="kw">mut</span> r, n - <span class="num">1</span>) }
+<a class="ln" id="L113" href="#L113">113</a>}
+<a class="ln" id="L114" href="#L114">114</a>
+<a class="ln" id="L115" href="#L115">115</a><span class="com">// `control` was never saved; `kept` loaded its own save; `fresh` is a new</span>
+<a class="ln" id="L116" href="#L116">116</a><span class="com">// engine that loaded it. They go on alike.</span>
+<a class="ln" id="L117" href="#L117">117</a><span class="kw">fn</span> <span class="fn">alike</span>(<span class="var">t</span>: &amp;<a href="#L45"><span class="ty">Trip</span></a>, <span class="var">control</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">kept</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">fresh</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">tick</span>: i64): <span class="ty">Unit</span> ! {fs_read, fs_write, fs_rename, scenario_failed, div, overflow, divzero} {
+<a class="ln" id="L118" href="#L118">118</a>  <span class="kw">if</span> tick &lt;= t.after {
+<a class="ln" id="L119" href="#L119">119</a>    <span class="kw">let</span> at := <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [t.name, <span class="str">&quot; tick &quot;</span>, <span class="fn">Text::of_i64</span>(tick), <span class="str">&quot; after the load&quot;</span>])
+<a class="ln" id="L120" href="#L120">120</a>    <a href="#L106"><span class="fn">go</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;, the world never saved&quot;</span>), &amp;<span class="kw">mut</span> control)
+<a class="ln" id="L121" href="#L121">121</a>    <a href="#L106"><span class="fn">go</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;, the world that loaded its own save&quot;</span>), &amp;<span class="kw">mut</span> kept)
+<a class="ln" id="L122" href="#L122">122</a>    <span class="kw">let</span> dump := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(<span class="kw">if</span> t.inputs { &amp;kept } <span class="kw">else</span> { &amp;control }))
+<a class="ln" id="L123" href="#L123">123</a>    <span class="kw">let</span> said := <span class="fn">Text::join</span>(<span class="str">&quot;\n&quot;</span>, <span class="kw">if</span> t.inputs { kept.diagnostics } <span class="kw">else</span> { control.diagnostics })
+<a class="ln" id="L124" href="#L124">124</a>    <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;: the dump of the world that loaded its own save&quot;</span>), dump, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;kept)))
+<a class="ln" id="L125" href="#L125">125</a>    <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;: the diagnostics of the world that loaded its own save&quot;</span>), said, <span class="fn">Text::join</span>(<span class="str">&quot;\n&quot;</span>, kept.diagnostics))
+<a class="ln" id="L126" href="#L126">126</a>    <span class="kw">if</span> t.fresh {
+<a class="ln" id="L127" href="#L127">127</a>      <a href="#L106"><span class="fn">go</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;, the fresh engine that loaded the save&quot;</span>), &amp;<span class="kw">mut</span> fresh)
+<a class="ln" id="L128" href="#L128">128</a>      <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;: the dump of the fresh engine that loaded the save&quot;</span>), dump, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;fresh)))
+<a class="ln" id="L129" href="#L129">129</a>      <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(at, <span class="str">&quot;: the diagnostics of the fresh engine that loaded the save&quot;</span>), said, <span class="fn">Text::join</span>(<span class="str">&quot;\n&quot;</span>, fresh.diagnostics))
+<a class="ln" id="L130" href="#L130">130</a>    }
+<a class="ln" id="L131" href="#L131">131</a>    <a href="#L117"><span class="fn">alike</span></a>(t, &amp;<span class="kw">mut</span> control, &amp;<span class="kw">mut</span> kept, &amp;<span class="kw">mut</span> fresh, tick + <span class="num">1</span>)
+<a class="ln" id="L132" href="#L132">132</a>  }
+<a class="ln" id="L133" href="#L133">133</a>}
+<a class="ln" id="L134" href="#L134">134</a>
+<a class="ln" id="L135" href="#L135">135</a><span class="kw">fn</span> <span class="fn">round_trip</span>(<span class="var">t</span>: <a href="#L45"><span class="ty">Trip</span></a>): <span class="ty">Text</span> ! {
+<a class="ln" id="L136" href="#L136">136</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+<a class="ln" id="L137" href="#L137">137</a>} {
+<a class="ln" id="L138" href="#L138">138</a>  <span class="kw">let</span> given := <a href="#L86"><span class="fn">compiled_with</span></a>(t.root, t.mods)
+<a class="ln" id="L139" href="#L139">139</a>  <span class="kw">let</span> begun := given.snd
+<a class="ln" id="L140" href="#L140">140</a>  <span class="kw">var</span> control := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(begun.fst, begun.snd))
+<a class="ln" id="L141" href="#L141">141</a>  <span class="kw">var</span> kept := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(begun.fst, begun.snd))
+<a class="ln" id="L142" href="#L142">142</a>  <a href="#L111"><span class="fn">steps</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; before the save, the world never saved&quot;</span>), &amp;<span class="kw">mut</span> control, t.before)
+<a class="ln" id="L143" href="#L143">143</a>  <a href="#L111"><span class="fn">steps</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; before the save&quot;</span>), &amp;<span class="kw">mut</span> kept, t.before)
+<a class="ln" id="L144" href="#L144">144</a>  <span class="com">// The content that runs when the save is taken.</span>
+<a class="ln" id="L145" href="#L145">145</a>  <span class="kw">let</span> input := <span class="kw">match</span> t.reload {
+<a class="ln" id="L146" href="#L146">146</a>    <span class="ty">None</span> =&gt; begun
+<a class="ln" id="L147" href="#L147">147</a>    <span class="ty">Some</span>(edit) =&gt; {
+<a class="ln" id="L148" href="#L148">148</a>      <span class="kw">let</span> c := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/reload_games.taut.html#L128"><span class="fn">candidate</span></a>(t.root, given.fst, begun.fst, &amp;begun.snd, edit))
+<a class="ln" id="L149" href="#L149">149</a>      <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L53"><span class="fn">reload</span></a>(&amp;<span class="kw">mut</span> control, c.fst, c.snd))
+<a class="ln" id="L150" href="#L150">150</a>      <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the reload, the world never saved&quot;</span>), &amp;control)
+<a class="ln" id="L151" href="#L151">151</a>      <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L53"><span class="fn">reload</span></a>(&amp;<span class="kw">mut</span> kept, c.fst, c.snd))
+<a class="ln" id="L152" href="#L152">152</a>      <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the reload&quot;</span>), &amp;kept)
+<a class="ln" id="L153" href="#L153">153</a>      <span class="com">// One tick, so that the events of placing the declarations again are</span>
+<a class="ln" id="L154" href="#L154">154</a>      <span class="com">// delivered: a load drops those not delivered yet (the saved world is</span>
+<a class="ln" id="L155" href="#L155">155</a>      <span class="com">// taken to hold what its triggers made of them).</span>
+<a class="ln" id="L156" href="#L156">156</a>      <a href="#L111"><span class="fn">steps</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the reload, the world never saved&quot;</span>), &amp;<span class="kw">mut</span> control, <span class="num">1</span>)
+<a class="ln" id="L157" href="#L157">157</a>      <a href="#L111"><span class="fn">steps</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the reload&quot;</span>), &amp;<span class="kw">mut</span> kept, <span class="num">1</span>)
+<a class="ln" id="L158" href="#L158">158</a>      c
+<a class="ln" id="L159" href="#L159">159</a>    }
+<a class="ln" id="L160" href="#L160">160</a>  }
+<a class="ln" id="L161" href="#L161">161</a>  <span class="kw">var</span> fresh := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(input.fst, input.snd))
+<a class="ln" id="L162" href="#L162">162</a>  <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: two engines of the same content before the save&quot;</span>), <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;control)), <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;kept)))
+<a class="ln" id="L163" href="#L163">163</a>  <span class="com">// The worlds alone: what tools were shown of the last step is the engine</span>
+<a class="ln" id="L164" href="#L164">164</a>  <span class="com">// process's, and a fresh engine has none.</span>
+<a class="ln" id="L165" href="#L165">165</a>  <span class="kw">let</span> dump := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;kept))
+<a class="ln" id="L166" href="#L166">166</a>  <span class="kw">let</span> waiting := <a href="../cases/harness.taut.html#L69"><span class="fn">parked_everywhere</span></a>(&amp;kept)
+<a class="ln" id="L167" href="#L167">167</a>  <span class="kw">if</span> t.parked &amp;&amp; waiting == <span class="num">0</span> { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: no continuation is parked when the save is taken&quot;</span>)) }
+<a class="ln" id="L168" href="#L168">168</a>
+<a class="ln" id="L169" href="#L169">169</a>  <span class="kw">let</span> text := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> kept))
+<a class="ln" id="L170" href="#L170">170</a>  <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the save&quot;</span>), &amp;kept)
+<a class="ln" id="L171" href="#L171">171</a>  <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the dump after the save&quot;</span>), dump, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;kept)))
+<a class="ln" id="L172" href="#L172">172</a>
+<a class="ln" id="L173" href="#L173">173</a>  <span class="com">// The save loads back in the engine that made it.</span>
+<a class="ln" id="L174" href="#L174">174</a>  <span class="kw">match</span> <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> kept, text)) { <span class="ty">Nil</span> =&gt; #(), said =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [t.name, <span class="str">&quot;: the load in place says: &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, said)])) }
+<a class="ln" id="L175" href="#L175">175</a>  <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the load in place&quot;</span>), &amp;kept)
+<a class="ln" id="L176" href="#L176">176</a>  <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the dump after the load in place&quot;</span>), dump, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;kept)))
+<a class="ln" id="L177" href="#L177">177</a>  <span class="kw">if</span> <a href="../cases/harness.taut.html#L69"><span class="fn">parked_everywhere</span></a>(&amp;kept) != waiting { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the load in place parked another number of continuations&quot;</span>)) }
+<a class="ln" id="L178" href="#L178">178</a>  <span class="com">// What was loaded saves as the same world again.</span>
+<a class="ln" id="L179" href="#L179">179</a>  <span class="kw">let</span> again := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> kept))
+<a class="ln" id="L180" href="#L180">180</a>  <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the second save&quot;</span>), &amp;kept)
+<a class="ln" id="L181" href="#L181">181</a>
+<a class="ln" id="L182" href="#L182">182</a>  <span class="com">// And in an engine that has not run.</span>
+<a class="ln" id="L183" href="#L183">183</a>  <span class="kw">if</span> t.fresh {
+<a class="ln" id="L184" href="#L184">184</a>    <span class="kw">match</span> <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> fresh, text)) { <span class="ty">Nil</span> =&gt; #(), said =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [t.name, <span class="str">&quot;: the load in a fresh engine says: &quot;</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, said)])) }
+<a class="ln" id="L185" href="#L185">185</a>    <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the load in a fresh engine&quot;</span>), &amp;fresh)
+<a class="ln" id="L186" href="#L186">186</a>    <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the dump after the load in a fresh engine&quot;</span>), dump, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;fresh)))
+<a class="ln" id="L187" href="#L187">187</a>    <span class="kw">if</span> <a href="../cases/harness.taut.html#L69"><span class="fn">parked_everywhere</span></a>(&amp;fresh) != waiting { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the load in a fresh engine parked another number of continuations&quot;</span>)) }
+<a class="ln" id="L188" href="#L188">188</a>    <span class="kw">let</span> third := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> fresh))
+<a class="ln" id="L189" href="#L189">189</a>    <span class="com">// The two saves are the same text, but for the number a process gives the</span>
+<a class="ln" id="L190" href="#L190">190</a>    <span class="com">// generation of a parked continuation, which differs after a reload.</span>
+<a class="ln" id="L191" href="#L191">191</a>    <span class="kw">match</span> t.reload {
+<a class="ln" id="L192" href="#L192">192</a>      <span class="ty">None</span> =&gt; <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the save of the fresh engine that loaded the save, against the save of the world that loaded its own&quot;</span>), again, third)
+<a class="ln" id="L193" href="#L193">193</a>      <span class="ty">Some</span>(_) =&gt; #()
+<a class="ln" id="L194" href="#L194">194</a>    }
+<a class="ln" id="L195" href="#L195">195</a>  } <span class="kw">else</span> {
+<a class="ln" id="L196" href="#L196">196</a>    <span class="kw">let</span> unfit := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;fresh))
+<a class="ln" id="L197" href="#L197">197</a>    <span class="kw">match</span> <a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> fresh, text) {
+<a class="ln" id="L198" href="#L198">198</a>      <span class="ty">Ok</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: an engine that never had the types of the save loaded it&quot;</span>))
+<a class="ln" id="L199" href="#L199">199</a>      <span class="ty">Err</span>(m) =&gt; <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">Text::contains</span>(m, <span class="str">&quot;does not register&quot;</span>)) { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [t.name, <span class="str">&quot;: the fresh engine refuses the save for another reason: &quot;</span>, m])) }
+<a class="ln" id="L200" href="#L200">200</a>    }
+<a class="ln" id="L201" href="#L201">201</a>    <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after the fresh engine refused the save&quot;</span>), &amp;fresh)
+<a class="ln" id="L202" href="#L202">202</a>    <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the dump of the fresh engine after it refused the save&quot;</span>), unfit, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;fresh)))
+<a class="ln" id="L203" href="#L203">203</a>  }
+<a class="ln" id="L204" href="#L204">204</a>
+<a class="ln" id="L205" href="#L205">205</a>  <span class="com">// A damaged save is refused, and the world stays.</span>
+<a class="ln" id="L206" href="#L206">206</a>  <span class="kw">match</span> <a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> kept, <span class="fn">Text::slice_or_empty</span>(text, <span class="num">0</span>, <span class="fn">U64::shr</span>(<span class="fn">Text::len</span>(text), <span class="num">1</span>))) {
+<a class="ln" id="L207" href="#L207">207</a>    <span class="ty">Ok</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: half of a save was loaded&quot;</span>))
+<a class="ln" id="L208" href="#L208">208</a>    <span class="ty">Err</span>(_) =&gt; #()
+<a class="ln" id="L209" href="#L209">209</a>  }
+<a class="ln" id="L210" href="#L210">210</a>  <a href="#L101"><span class="fn">checked</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot; after refusing a damaged save&quot;</span>), &amp;kept)
+<a class="ln" id="L211" href="#L211">211</a>  <a href="#L75"><span class="fn">same</span></a>(<span class="fn">concat</span>(t.name, <span class="str">&quot;: the dump after refusing a damaged save&quot;</span>), dump, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L59"><span class="fn">worlds_text</span></a>(&amp;kept)))
+<a class="ln" id="L212" href="#L212">212</a>
+<a class="ln" id="L213" href="#L213">213</a>  <a href="#L117"><span class="fn">alike</span></a>(&amp;t, &amp;<span class="kw">mut</span> control, &amp;<span class="kw">mut</span> kept, &amp;<span class="kw">mut</span> fresh, <span class="num">1</span>)
+<a class="ln" id="L214" href="#L214">214</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [t.name, <span class="str">&quot;: a save of &quot;</span>, <span class="fn">Text::of_u64</span>(<span class="fn">Text::len</span>(text)), <span class="str">&quot; bytes with &quot;</span>, <span class="fn">Text::of_u64</span>(waiting), <span class="str">&quot; parked continuations loads back, and &quot;</span>, <span class="fn">Text::of_i64</span>(t.after), <span class="str">&quot; ticks go on alike&quot;</span>])
+<a class="ln" id="L215" href="#L215">215</a>}
+<a class="ln" id="L216" href="#L216">216</a>
+<a class="ln" id="L217" href="#L217">217</a><span class="kw">fn</span> <span class="fn">trip</span>(<span class="var">t</span>: <a href="#L45"><span class="ty">Trip</span></a>): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L218" href="#L218">218</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;roundtrip.taut::&quot;</span>, t.name, <span class="str">&quot; saves, loads back as it was and goes on as the world never saved&quot;</span>]), () =&gt; {
+<a class="ln" id="L219" href="#L219">219</a>  <span class="kw">handle</span> {
+<a class="ln" id="L220" href="#L220">220</a>    <span class="kw">let</span> summary := <a href="#L135"><span class="fn">round_trip</span></a>(t)
+<a class="ln" id="L221" href="#L221">221</a>    <span class="fn">expect</span>(<span class="kw">true</span>, summary)
+<a class="ln" id="L222" href="#L222">222</a>  } <span class="kw">with</span> {
+<a class="ln" id="L223" href="#L223">223</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L224" href="#L224">224</a>    <span class="fn">divzero</span>() =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;division by zero&quot;</span>)
+<a class="ln" id="L225" href="#L225">225</a>  }
+<a class="ln" id="L226" href="#L226">226</a>})
+<a class="ln" id="L227" href="#L227">227</a>}
+<a class="ln" id="L228" href="#L228">228</a><span class="kw">fn</span> <span class="fn">each_trip</span>(<span class="var">ts</span>: <span class="ty">List</span>(<a href="#L45"><span class="ty">Trip</span></a>)): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L229" href="#L229">229</a>  <span class="kw">match</span> ts { <span class="ty">Nil</span> =&gt; #(), <span class="ty">Cons</span>(t, rest) =&gt; { <a href="#L217"><span class="fn">trip</span></a>(t); <a href="#L228"><span class="fn">each_trip</span></a>(rest) } }
+<a class="ln" id="L230" href="#L230">230</a>}
+<a class="ln" id="L231" href="#L231">231</a>
+<a class="ln" id="L232" href="#L232">232</a><span class="com">// A save of one program does not load in another: its stored types are not</span>
+<a class="ln" id="L233" href="#L233">233</a><span class="com">// the running program's. The running world stays, and its heap adds up.</span>
+<a class="ln" id="L234" href="#L234">234</a><span class="kw">fn</span> <span class="fn">foreign</span>(): <span class="ty">Text</span> ! {
+<a class="ln" id="L235" href="#L235">235</a>  fs_temp_dir, fs_remove, fs_rename, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, divzero, scenario_failed,
+<a class="ln" id="L236" href="#L236">236</a>} {
+<a class="ln" id="L237" href="#L237">237</a>  <span class="kw">let</span> boids := <a href="#L95"><span class="fn">compiled</span></a>(<span class="str">&quot;boids&quot;</span>)
+<a class="ln" id="L238" href="#L238">238</a>  <span class="kw">let</span> cells := <a href="#L95"><span class="fn">compiled</span></a>(<span class="str">&quot;cells&quot;</span>)
+<a class="ln" id="L239" href="#L239">239</a>  <span class="kw">var</span> source := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(boids.fst, boids.snd))
+<a class="ln" id="L240" href="#L240">240</a>  <span class="kw">var</span> target := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(cells.fst, cells.snd))
+<a class="ln" id="L241" href="#L241">241</a>  <a href="#L111"><span class="fn">steps</span></a>(<span class="str">&quot;boids&quot;</span>, &amp;<span class="kw">mut</span> source, <span class="num">2</span>)
+<a class="ln" id="L242" href="#L242">242</a>  <a href="#L111"><span class="fn">steps</span></a>(<span class="str">&quot;cells&quot;</span>, &amp;<span class="kw">mut</span> target, <span class="num">2</span>)
+<a class="ln" id="L243" href="#L243">243</a>  <span class="kw">let</span> text := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> source))
+<a class="ln" id="L244" href="#L244">244</a>  <span class="kw">let</span> before := <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;target))
+<a class="ln" id="L245" href="#L245">245</a>  <span class="kw">let</span> reason := <span class="kw">match</span> <a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> target, text) { <span class="ty">Ok</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;a save of boids was loaded in cells&quot;</span>), <span class="ty">Err</span>(m) =&gt; m }
+<a class="ln" id="L246" href="#L246">246</a>  <a href="#L101"><span class="fn">checked</span></a>(<span class="str">&quot;cells after refusing the save of boids&quot;</span>, &amp;target)
+<a class="ln" id="L247" href="#L247">247</a>  <a href="#L75"><span class="fn">same</span></a>(<span class="str">&quot;the dump of cells after refusing the save of boids&quot;</span>, before, <a href="#L31"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L41"><span class="fn">dump_of</span></a>(&amp;target)))
+<a class="ln" id="L248" href="#L248">248</a>  <a href="#L111"><span class="fn">steps</span></a>(<span class="str">&quot;cells after refusing the save of boids&quot;</span>, &amp;<span class="kw">mut</span> target, <span class="num">2</span>)
+<a class="ln" id="L249" href="#L249">249</a>  <span class="kw">let</span> old := <span class="kw">match</span> <a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> target, <span class="str">&quot;format = 1\nworlds = []\n&quot;</span>) { <span class="ty">Ok</span>(_) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;a text that is no save of this engine was loaded&quot;</span>), <span class="ty">Err</span>(m) =&gt; m }
+<a class="ln" id="L250" href="#L250">250</a>  <a href="#L101"><span class="fn">checked</span></a>(<span class="str">&quot;cells after refusing a text that is no save&quot;</span>, &amp;target)
+<a class="ln" id="L251" href="#L251">251</a>  <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;refused: &quot;</span>, reason, <span class="str">&quot; | &quot;</span>, old])
+<a class="ln" id="L252" href="#L252">252</a>}
+<a class="ln" id="L253" href="#L253">253</a>
+<a class="ln" id="L254" href="#L254">254</a><span class="kw">fn</span> <span class="fn">persist_refusals</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L255" href="#L255">255</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;roundtrip.taut::a save that does not fit the running program is refused and the running world stays&quot;</span>, () =&gt; {
+<a class="ln" id="L256" href="#L256">256</a>  <span class="kw">handle</span> {
+<a class="ln" id="L257" href="#L257">257</a>    <span class="kw">let</span> reasons := <a href="#L234"><span class="fn">foreign</span></a>()
+<a class="ln" id="L258" href="#L258">258</a>    <span class="fn">expect</span>(<span class="fn">Text::contains</span>(reasons, <span class="str">&quot;does not register&quot;</span>), reasons)
+<a class="ln" id="L259" href="#L259">259</a>  } <span class="kw">with</span> {
+<a class="ln" id="L260" href="#L260">260</a>    <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason)
+<a class="ln" id="L261" href="#L261">261</a>    <span class="fn">divzero</span>() =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;division by zero&quot;</span>)
+<a class="ln" id="L262" href="#L262">262</a>  }
+<a class="ln" id="L263" href="#L263">263</a>})
+<a class="ln" id="L264" href="#L264">264</a>}
+<a class="ln" id="L265" href="#L265">265</a>
+<a class="ln" id="L266" href="#L266">266</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L267" href="#L267">267</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">roundtrip_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L268" href="#L268">268</a>  <a href="#L228"><span class="fn">each_trip</span></a>(<a href="#L47"><span class="fn">trips</span></a>())
+<a class="ln" id="L269" href="#L269">269</a>  <a href="#L254"><span class="fn">persist_refusals</span></a>()
+<a class="ln" id="L270" href="#L270">270</a>}
+</code></pre>
+</html>

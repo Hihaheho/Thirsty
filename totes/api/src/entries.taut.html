@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/api/src/entries.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/api/src/entries.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="com">// What `@system!` and `@trigger!` register. The macro writes one function per</span>
+<a class="ln" id="L2" href="#L2">2</a><span class="com">// entry, `{fn}::system()` or `{fn}::trigger()`, that returns one of these; the</span>
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// engine reads it from the export by its type (src/compiler.taut). `F` is the</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// type of the registered function, so `run` keeps its row. The engine reads</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// `name`, `run` and `after_commit` from the function's code as written: the</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// macro writes them as literals.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;world.taut&quot;</span> { <span class="ty">Placement</span> }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;worlds.taut&quot;</span> { <span class="ty">PhaseSubscription</span>, <span class="ty">WorldRead</span> }
+<a class="ln" id="L9" href="#L9">9</a>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// `runs`: what decides where the system starts (`@system!` documents the</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// facts); `reads`: the worlds its row reads with `query_in_world`,</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// `sync_world` or `send_to_world`; `placement`: where it runs, when the</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// attribute or the row says (namespaces.md 「配置」).</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">SystemRegistration</span>(<span class="ty">F</span>: <span class="ty">Type</span>) {
+<a class="ln" id="L15" href="#L15">15</a>  name: <span class="ty">Text</span>,
+<a class="ln" id="L16" href="#L16">16</a>  run: <span class="ty">F</span>,
+<a class="ln" id="L17" href="#L17">17</a>  runs: <span class="ty">List</span>(<span class="ty">Text</span>),
+<a class="ln" id="L18" href="#L18">18</a>  reads: <span class="ty">List</span>(<a href="../../../totes/api/src/worlds.taut.html#L45"><span class="ty">WorldRead</span></a>),
+<a class="ln" id="L19" href="#L19">19</a>  placement: <span class="ty">Option</span>(<a href="../../../totes/api/src/world.taut.html#L71"><span class="ty">Placement</span></a>),
+<a class="ln" id="L20" href="#L20">20</a>}
+<a class="ln" id="L21" href="#L21">21</a>
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// `subscription`: the world and phase of a `PhaseDone(World, Phase)` event;</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="com">// `after_commit`: it starts on its own after the execution that fired it</span>
+<a class="ln" id="L24" href="#L24">24</a><span class="com">// commits (declarations.md 「trigger」).</span>
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">TriggerRegistration</span>(<span class="ty">F</span>: <span class="ty">Type</span>) {
+<a class="ln" id="L26" href="#L26">26</a>  name: <span class="ty">Text</span>,
+<a class="ln" id="L27" href="#L27">27</a>  run: <span class="ty">F</span>,
+<a class="ln" id="L28" href="#L28">28</a>  subscription: <span class="ty">Option</span>(<a href="../../../totes/api/src/worlds.taut.html#L41"><span class="ty">PhaseSubscription</span></a>),
+<a class="ln" id="L29" href="#L29">29</a>  after_commit: <span class="ty">Bool</span>,
+<a class="ln" id="L30" href="#L30">30</a>  reads: <span class="ty">List</span>(<a href="../../../totes/api/src/worlds.taut.html#L45"><span class="ty">WorldRead</span></a>),
+<a class="ln" id="L31" href="#L31">31</a>  placement: <span class="ty">Option</span>(<a href="../../../totes/api/src/world.taut.html#L71"><span class="ty">Placement</span></a>),
+<a class="ln" id="L32" href="#L32">32</a>}
+</code></pre>
+</html>

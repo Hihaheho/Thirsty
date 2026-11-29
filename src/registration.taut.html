@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/registration.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/registration.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> api::worlds { <span class="ty">NamespaceDeclaration</span>, <span class="ty">WorldDeclaration</span>, <span class="ty">WorldRegistration</span> }
+<a class="ln" id="L5" href="#L5">5</a>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// Worlds and namespaces from the registered declarations of the enabled</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// packages (docs/design/worlds.md). `main` exists without a declaration. If no</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// package declares a namespace of `main`, it gets the namespace `main::main`,</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// which is primary.</span>
+<a class="ln" id="L10" href="#L10">10</a>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// A namespace of a world, by its slot in the world's pool.</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">WorldNamespace</span> { slot: <span class="ty">Nat</span> }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">namespace_eq</span>(<span class="var">a</span>: <a href="#L12"><span class="ty">WorldNamespace</span></a>, <span class="var">b</span>: <a href="#L12"><span class="ty">WorldNamespace</span></a>): <span class="ty">Bool</span> { <span class="fn">Nat::eq</span>(a.slot, b.slot) }
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">LocatedRegistration</span> { package: <span class="ty">Text</span>, registration: <span class="ty">WorldRegistration</span> }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">WorldPool</span> {
+<a class="ln" id="L18" href="#L18">18</a>  id: <span class="ty">Text</span>,
+<a class="ln" id="L19" href="#L19">19</a>  package: <span class="ty">Text</span>,
+<a class="ln" id="L20" href="#L20">20</a>  <span class="com">// Namespace IDs in registration order; slot numbers follow this order.</span>
+<a class="ln" id="L21" href="#L21">21</a>  names: <span class="ty">List</span>(<span class="ty">Text</span>),
+<a class="ln" id="L22" href="#L22">22</a>  primary: <span class="ty">Nat</span>,
+<a class="ln" id="L23" href="#L23">23</a>  <span class="com">// Whether a save holds this world (`main` always).</span>
+<a class="ln" id="L24" href="#L24">24</a>  saved: <span class="ty">Bool</span>,
+<a class="ln" id="L25" href="#L25">25</a>  <span class="com">// Whether its clock is free-running (`@world!(#(&quot;id&quot;, free))`,</span>
+<a class="ln" id="L26" href="#L26">26</a>  <span class="com">// concurrency.md 「今の実装」); otherwise it follows main's ticks.</span>
+<a class="ln" id="L27" href="#L27">27</a>  free: <span class="ty">Bool</span>,
+<a class="ln" id="L28" href="#L28">28</a>  <span class="com">// Whether it starts paused (`@world!(#(&quot;id&quot;, paused))`, worlds.md</span>
+<a class="ln" id="L29" href="#L29">29</a>  <span class="com">// 「paused な world」).</span>
+<a class="ln" id="L30" href="#L30">30</a>  paused: <span class="ty">Bool</span>,
+<a class="ln" id="L31" href="#L31">31</a>  <span class="com">// The slots of the non-primary namespaces declared `active`: active from</span>
+<a class="ln" id="L32" href="#L32">32</a>  <span class="com">// the start (namespaces.md).</span>
+<a class="ln" id="L33" href="#L33">33</a>  active: <span class="ty">List</span>(<span class="ty">Nat</span>),
+<a class="ln" id="L34" href="#L34">34</a>}
+<a class="ln" id="L35" href="#L35">35</a>
+<a class="ln" id="L36" href="#L36">36</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Registered</span> { worlds: <span class="ty">List</span>(<a href="#L17"><span class="ty">WorldPool</span></a>) }
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">main_world_id</span>(): <span class="ty">Text</span> { <span class="str">&quot;main&quot;</span> }
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">default_namespace_id</span>(): <span class="ty">Text</span> { <span class="str">&quot;main::main&quot;</span> }
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">effect</span> <span class="fn">rejected</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L42" href="#L42">42</a>
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">fn</span> <span class="fn">feature_of</span>(<span class="var">package</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div} {
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">match</span> <a href="#L50"><span class="fn">first_dot</span></a>(package, <span class="num">0</span>) {
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">Some</span>(i) =&gt; <span class="kw">match</span> <span class="fn">Text::slice</span>(package, <span class="num">0</span>, i) { <span class="ty">Some</span>(f) =&gt; f, <span class="ty">None</span> =&gt; package }
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">None</span> =&gt; package
+<a class="ln" id="L47" href="#L47">47</a>  }
+<a class="ln" id="L48" href="#L48">48</a>}
+<a class="ln" id="L49" href="#L49">49</a>
+<a class="ln" id="L50" href="#L50">50</a><span class="kw">fn</span> <span class="fn">first_dot</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">i</span>: u64): <span class="ty">Option</span>(u64) ! {div} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">if</span> i &gt;= <span class="fn">Text::len</span>(t) { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L52" href="#L52">52</a>    <span class="kw">match</span> <span class="fn">Text::byte</span>(t, i) {
+<a class="ln" id="L53" href="#L53">53</a>      <span class="ty">Some</span>(<span class="num">46</span>) =&gt; <span class="ty">Some</span>(i)
+<a class="ln" id="L54" href="#L54">54</a>      <span class="ty">Some</span>(<span class="num">45</span>) =&gt; <span class="ty">Some</span>(i)
+<a class="ln" id="L55" href="#L55">55</a>      _ =&gt; <a href="#L50"><span class="fn">first_dot</span></a>(t, <span class="kw">handle</span> { i + <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; i })
+<a class="ln" id="L56" href="#L56">56</a>    }
+<a class="ln" id="L57" href="#L57">57</a>  }
+<a class="ln" id="L58" href="#L58">58</a>}
+<a class="ln" id="L59" href="#L59">59</a>
+<a class="ln" id="L60" href="#L60">60</a><span class="kw">fn</span> <span class="fn">starts_with</span>(<span class="var">t</span>: <span class="ty">Text</span>, <span class="var">p</span>: <span class="ty">Text</span>): <span class="ty">Bool</span> {
+<a class="ln" id="L61" href="#L61">61</a>  <span class="kw">match</span> <span class="fn">Text::slice</span>(t, <span class="num">0</span>, <span class="fn">Text::len</span>(p)) {
+<a class="ln" id="L62" href="#L62">62</a>    <span class="ty">Some</span>(s) =&gt; s == p &amp;&amp; <span class="fn">Text::len</span>(t) &gt; <span class="fn">Text::len</span>(p)
+<a class="ln" id="L63" href="#L63">63</a>    <span class="ty">None</span> =&gt; <span class="kw">false</span>
+<a class="ln" id="L64" href="#L64">64</a>  }
+<a class="ln" id="L65" href="#L65">65</a>}
+<a class="ln" id="L66" href="#L66">66</a>
+<a class="ln" id="L67" href="#L67">67</a><span class="com">// An ID declared by `package` is written `feature::name`, with the</span>
+<a class="ln" id="L68" href="#L68">68</a><span class="com">// package's feature (the part before the first `.` or `-`).</span>
+<a class="ln" id="L69" href="#L69">69</a><span class="kw">fn</span> <span class="fn">check_id</span>(<span class="var">what</span>: <span class="ty">Text</span>, <span class="var">id</span>: <span class="ty">Text</span>, <span class="var">package</span>: <span class="ty">Text</span>): <span class="ty">Unit</span> ! {rejected, div} {
+<a class="ln" id="L70" href="#L70">70</a>  <span class="kw">let</span> feature := <a href="#L43"><span class="fn">feature_of</span></a>(package)
+<a class="ln" id="L71" href="#L71">71</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L60"><span class="fn">starts_with</span></a>(id, <span class="fn">concat</span>(feature, <span class="str">&quot;::&quot;</span>))) {
+<a class="ln" id="L72" href="#L72">72</a>    <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [what, <span class="str">&quot; &quot;</span>, id, <span class="str">&quot; declared in &quot;</span>, package, <span class="str">&quot; must be written &quot;</span>, feature, <span class="str">&quot;::&lt;name&gt;&quot;</span>]))
+<a class="ln" id="L73" href="#L73">73</a>  }
+<a class="ln" id="L74" href="#L74">74</a>}
+<a class="ln" id="L75" href="#L75">75</a>
+<a class="ln" id="L76" href="#L76">76</a><span class="kw">fn</span> <span class="fn">worlds_of</span>(<span class="var">items</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a>)): <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">WorldDeclaration</span>) {
+<a class="ln" id="L77" href="#L77">77</a>  <span class="kw">match</span> items {
+<a class="ln" id="L78" href="#L78">78</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L79" href="#L79">79</a>    <span class="ty">Cons</span>(item, rest) =&gt; <span class="kw">match</span> item.registration {
+<a class="ln" id="L80" href="#L80">80</a>      <span class="ty">RegisteredWorld</span>(w) =&gt; <span class="ty">Cons</span>(#(item, w), <a href="#L76"><span class="fn">worlds_of</span></a>(rest))
+<a class="ln" id="L81" href="#L81">81</a>      <span class="ty">RegisteredNamespace</span>(_) =&gt; <a href="#L76"><span class="fn">worlds_of</span></a>(rest)
+<a class="ln" id="L82" href="#L82">82</a>    }
+<a class="ln" id="L83" href="#L83">83</a>  }
+<a class="ln" id="L84" href="#L84">84</a>}
+<a class="ln" id="L85" href="#L85">85</a>
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">fn</span> <span class="fn">namespaces_of</span>(<span class="var">items</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a>)): <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">NamespaceDeclaration</span>) {
+<a class="ln" id="L87" href="#L87">87</a>  <span class="kw">match</span> items {
+<a class="ln" id="L88" href="#L88">88</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L89" href="#L89">89</a>    <span class="ty">Cons</span>(item, rest) =&gt; <span class="kw">match</span> item.registration {
+<a class="ln" id="L90" href="#L90">90</a>      <span class="ty">RegisteredNamespace</span>(n) =&gt; <span class="ty">Cons</span>(#(item, n), <a href="#L86"><span class="fn">namespaces_of</span></a>(rest))
+<a class="ln" id="L91" href="#L91">91</a>      <span class="ty">RegisteredWorld</span>(_) =&gt; <a href="#L86"><span class="fn">namespaces_of</span></a>(rest)
+<a class="ln" id="L92" href="#L92">92</a>    }
+<a class="ln" id="L93" href="#L93">93</a>  }
+<a class="ln" id="L94" href="#L94">94</a>}
+<a class="ln" id="L95" href="#L95">95</a>
+<a class="ln" id="L96" href="#L96">96</a><span class="kw">fn</span> <span class="fn">check_worlds</span>(<span class="var">ws</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">WorldDeclaration</span>), <span class="var">seen</span>: <span class="ty">List</span>(<span class="ty">Text</span>)): <span class="ty">Unit</span> ! {rejected, div} {
+<a class="ln" id="L97" href="#L97">97</a>  <span class="kw">match</span> ws {
+<a class="ln" id="L98" href="#L98">98</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L99" href="#L99">99</a>    <span class="ty">Cons</span>(w, rest) =&gt; {
+<a class="ln" id="L100" href="#L100">100</a>      <span class="kw">let</span> id := w.snd.id
+<a class="ln" id="L101" href="#L101">101</a>      <span class="kw">if</span> id == <a href="#L38"><span class="fn">main_world_id</span></a>() {
+<a class="ln" id="L102" href="#L102">102</a>        <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;world main is declared by the engine; &quot;</span>, w.fst.package, <span class="str">&quot; cannot declare it again&quot;</span>]))
+<a class="ln" id="L103" href="#L103">103</a>      }
+<a class="ln" id="L104" href="#L104">104</a>      <a href="#L69"><span class="fn">check_id</span></a>(<span class="str">&quot;world&quot;</span>, id, w.fst.package)
+<a class="ln" id="L105" href="#L105">105</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">s</span>: &amp;<span class="ty">Text</span>) =&gt; s == id, &amp;seen) {
+<a class="ln" id="L106" href="#L106">106</a>        <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;duplicate world &quot;</span>, id, <span class="str">&quot; declared again in &quot;</span>, w.fst.package]))
+<a class="ln" id="L107" href="#L107">107</a>      }
+<a class="ln" id="L108" href="#L108">108</a>      <a href="#L96"><span class="fn">check_worlds</span></a>(rest, <span class="ty">Cons</span>(id, seen))
+<a class="ln" id="L109" href="#L109">109</a>    }
+<a class="ln" id="L110" href="#L110">110</a>  }
+<a class="ln" id="L111" href="#L111">111</a>}
+<a class="ln" id="L112" href="#L112">112</a>
+<a class="ln" id="L113" href="#L113">113</a><span class="kw">fn</span> <span class="fn">check_namespaces</span>(
+<a class="ln" id="L114" href="#L114">114</a>  <span class="var">ns</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">NamespaceDeclaration</span>), <span class="var">worlds</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">seen</span>: <span class="ty">List</span>(<span class="ty">Text</span>)
+<a class="ln" id="L115" href="#L115">115</a>): <span class="ty">Unit</span> ! {rejected, div} {
+<a class="ln" id="L116" href="#L116">116</a>  <span class="kw">match</span> ns {
+<a class="ln" id="L117" href="#L117">117</a>    <span class="ty">Nil</span> =&gt; #()
+<a class="ln" id="L118" href="#L118">118</a>    <span class="ty">Cons</span>(n, rest) =&gt; {
+<a class="ln" id="L119" href="#L119">119</a>      <span class="kw">let</span> id := n.snd.id
+<a class="ln" id="L120" href="#L120">120</a>      <a href="#L69"><span class="fn">check_id</span></a>(<span class="str">&quot;namespace&quot;</span>, id, n.fst.package)
+<a class="ln" id="L121" href="#L121">121</a>      <span class="kw">if</span> <span class="fn">List::any</span>((<span class="var">s</span>: &amp;<span class="ty">Text</span>) =&gt; s == id, &amp;seen) {
+<a class="ln" id="L122" href="#L122">122</a>        <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;duplicate namespace &quot;</span>, id, <span class="str">&quot; declared again in &quot;</span>, n.fst.package]))
+<a class="ln" id="L123" href="#L123">123</a>      }
+<a class="ln" id="L124" href="#L124">124</a>      <span class="kw">if</span> <span class="fn">not</span>(<span class="fn">List::any</span>((<span class="var">w</span>: &amp;<span class="ty">Text</span>) =&gt; w == n.snd.world, &amp;worlds)) {
+<a class="ln" id="L125" href="#L125">125</a>        <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;namespace &quot;</span>, id, <span class="str">&quot; in &quot;</span>, n.fst.package, <span class="str">&quot; names unknown world &quot;</span>, n.snd.world]))
+<a class="ln" id="L126" href="#L126">126</a>      }
+<a class="ln" id="L127" href="#L127">127</a>      <a href="#L113"><span class="fn">check_namespaces</span></a>(rest, worlds, <span class="ty">Cons</span>(id, seen))
+<a class="ln" id="L128" href="#L128">128</a>    }
+<a class="ln" id="L129" href="#L129">129</a>  }
+<a class="ln" id="L130" href="#L130">130</a>}
+<a class="ln" id="L131" href="#L131">131</a>
+<a class="ln" id="L132" href="#L132">132</a><span class="kw">fn</span> <span class="fn">names_in</span>(<span class="var">ns</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">NamespaceDeclaration</span>), <span class="var">world</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">NamespaceDeclaration</span> × <span class="ty">Text</span>) {
+<a class="ln" id="L133" href="#L133">133</a>  <span class="kw">match</span> ns {
+<a class="ln" id="L134" href="#L134">134</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L135" href="#L135">135</a>    <span class="ty">Cons</span>(n, rest) =&gt; <span class="kw">if</span> n.snd.world == world { <span class="ty">Cons</span>(#(n.snd, n.fst.package), <a href="#L132"><span class="fn">names_in</span></a>(rest, world)) } <span class="kw">else</span> { <a href="#L132"><span class="fn">names_in</span></a>(rest, world) }
+<a class="ln" id="L136" href="#L136">136</a>  }
+<a class="ln" id="L137" href="#L137">137</a>}
+<a class="ln" id="L138" href="#L138">138</a>
+<a class="ln" id="L139" href="#L139">139</a><span class="kw">fn</span> <span class="fn">primaries</span>(<span class="var">ns</span>: <span class="ty">List</span>(<span class="ty">NamespaceDeclaration</span> × <span class="ty">Text</span>), <span class="var">slot</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<span class="ty">Nat</span> × (<span class="ty">Text</span> × <span class="ty">Text</span>)) {
+<a class="ln" id="L140" href="#L140">140</a>  <span class="kw">match</span> ns {
+<a class="ln" id="L141" href="#L141">141</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L142" href="#L142">142</a>    <span class="ty">Cons</span>(n, rest) =&gt; {
+<a class="ln" id="L143" href="#L143">143</a>      <span class="kw">let</span> tail := <a href="#L139"><span class="fn">primaries</span></a>(rest, <span class="ty">Succ</span>(slot))
+<a class="ln" id="L144" href="#L144">144</a>      <span class="kw">if</span> n.fst.primary { <span class="ty">Cons</span>(#(slot, #(n.fst.id, n.snd)), tail) } <span class="kw">else</span> { tail }
+<a class="ln" id="L145" href="#L145">145</a>    }
+<a class="ln" id="L146" href="#L146">146</a>  }
+<a class="ln" id="L147" href="#L147">147</a>}
+<a class="ln" id="L148" href="#L148">148</a>
+<a class="ln" id="L149" href="#L149">149</a><span class="com">// The slots of the namespaces declared `active` that are not the primary.</span>
+<a class="ln" id="L150" href="#L150">150</a><span class="kw">fn</span> <span class="fn">actives</span>(<span class="var">ns</span>: <span class="ty">List</span>(<span class="ty">NamespaceDeclaration</span> × <span class="ty">Text</span>), <span class="var">slot</span>: <span class="ty">Nat</span>): <span class="ty">List</span>(<span class="ty">Nat</span>) {
+<a class="ln" id="L151" href="#L151">151</a>  <span class="kw">match</span> ns {
+<a class="ln" id="L152" href="#L152">152</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L153" href="#L153">153</a>    <span class="ty">Cons</span>(n, rest) =&gt; <span class="kw">if</span> n.fst.active &amp;&amp; <span class="fn">not</span>(n.fst.primary) { <span class="ty">Cons</span>(slot, <a href="#L150"><span class="fn">actives</span></a>(rest, <span class="ty">Succ</span>(slot))) } <span class="kw">else</span> { <a href="#L150"><span class="fn">actives</span></a>(rest, <span class="ty">Succ</span>(slot)) }
+<a class="ln" id="L154" href="#L154">154</a>  }
+<a class="ln" id="L155" href="#L155">155</a>}
+<a class="ln" id="L156" href="#L156">156</a>
+<a class="ln" id="L157" href="#L157">157</a><span class="com">// The tote that declares a world decides its primary. `main` is declared by</span>
+<a class="ln" id="L158" href="#L158">158</a><span class="com">// the engine, so a game's tote that adds namespaces to `main` decides it.</span>
+<a class="ln" id="L159" href="#L159">159</a><span class="kw">fn</span> <span class="fn">build_world</span>(<span class="var">id</span>: <span class="ty">Text</span>, <span class="var">package</span>: <span class="ty">Text</span>, <span class="var">saved</span>: <span class="ty">Bool</span>, <span class="var">free</span>: <span class="ty">Bool</span>, <span class="var">paused</span>: <span class="ty">Bool</span>, <span class="var">ns</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">NamespaceDeclaration</span>)): <a href="#L17"><span class="ty">WorldPool</span></a> ! {rejected, div} {
+<a class="ln" id="L160" href="#L160">160</a>  <span class="kw">let</span> mine := <a href="#L132"><span class="fn">names_in</span></a>(ns, id)
+<a class="ln" id="L161" href="#L161">161</a>  <span class="kw">match</span> mine {
+<a class="ln" id="L162" href="#L162">162</a>    <span class="ty">Nil</span> =&gt; <span class="kw">if</span> id == <a href="#L38"><span class="fn">main_world_id</span></a>() {
+<a class="ln" id="L163" href="#L163">163</a>      <span class="ty">WorldPool</span> { id: id, package: package, names: [<a href="#L39"><span class="fn">default_namespace_id</span></a>()], primary: <span class="ty">Zero</span>, saved: <span class="kw">true</span>, free: <span class="kw">false</span>, paused: <span class="kw">false</span>, active: <span class="ty">Nil</span> }
+<a class="ln" id="L164" href="#L164">164</a>    } <span class="kw">else</span> { <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;world &quot;</span>, id, <span class="str">&quot; in &quot;</span>, package, <span class="str">&quot; has no namespace&quot;</span>])) }
+<a class="ln" id="L165" href="#L165">165</a>    <span class="ty">Cons</span>(_, _) =&gt; <span class="kw">match</span> <a href="#L139"><span class="fn">primaries</span></a>(mine, <span class="ty">Zero</span>) {
+<a class="ln" id="L166" href="#L166">166</a>      <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;world &quot;</span>, id, <span class="str">&quot; has no primary namespace; mark one #(World::world, \&quot;id\&quot;, primary)&quot;</span>]))
+<a class="ln" id="L167" href="#L167">167</a>      <span class="ty">Cons</span>(p, <span class="ty">Nil</span>) =&gt; {
+<a class="ln" id="L168" href="#L168">168</a>        <span class="kw">if</span> id != <a href="#L38"><span class="fn">main_world_id</span></a>() &amp;&amp; p.snd.snd != package {
+<a class="ln" id="L169" href="#L169">169</a>          <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;namespace &quot;</span>, p.snd.fst, <span class="str">&quot; in &quot;</span>, p.snd.snd, <span class="str">&quot; cannot be the primary of world &quot;</span>, id,
+<a class="ln" id="L170" href="#L170">170</a>            <span class="str">&quot;: only &quot;</span>, package, <span class="str">&quot;, which declares the world, decides it&quot;</span>]))
+<a class="ln" id="L171" href="#L171">171</a>        }
+<a class="ln" id="L172" href="#L172">172</a>        <span class="ty">WorldPool</span> { id: id, package: package, names: <span class="fn">List::map</span>((<span class="var">n</span>: <span class="ty">NamespaceDeclaration</span> × <span class="ty">Text</span>) =&gt; n.fst.id, mine), primary: p.fst, saved: saved || id == <a href="#L38"><span class="fn">main_world_id</span></a>(), free: free &amp;&amp; id != <a href="#L38"><span class="fn">main_world_id</span></a>(), paused: paused &amp;&amp; id != <a href="#L38"><span class="fn">main_world_id</span></a>(), active: <a href="#L150"><span class="fn">actives</span></a>(mine, <span class="ty">Zero</span>) }
+<a class="ln" id="L173" href="#L173">173</a>      }
+<a class="ln" id="L174" href="#L174">174</a>      <span class="ty">Cons</span>(p, <span class="ty">Cons</span>(q, _)) =&gt; <span class="kw">perform</span> <span class="fn">rejected</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;world &quot;</span>, id, <span class="str">&quot; has more than one primary namespace: &quot;</span>, p.snd.fst, <span class="str">&quot; and &quot;</span>, q.snd.fst]))
+<a class="ln" id="L175" href="#L175">175</a>    }
+<a class="ln" id="L176" href="#L176">176</a>  }
+<a class="ln" id="L177" href="#L177">177</a>}
+<a class="ln" id="L178" href="#L178">178</a>
+<a class="ln" id="L179" href="#L179">179</a><span class="kw">fn</span> <span class="fn">build_all</span>(<span class="var">ws</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">WorldDeclaration</span>), <span class="var">ns</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a> × <span class="ty">NamespaceDeclaration</span>)): <span class="ty">List</span>(<a href="#L17"><span class="ty">WorldPool</span></a>) ! {rejected, div} {
+<a class="ln" id="L180" href="#L180">180</a>  <span class="kw">match</span> ws {
+<a class="ln" id="L181" href="#L181">181</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L182" href="#L182">182</a>    <span class="ty">Cons</span>(w, rest) =&gt; <span class="ty">Cons</span>(<a href="#L159"><span class="fn">build_world</span></a>(w.snd.id, w.fst.package, w.snd.saved, w.snd.free, w.snd.paused, ns), <a href="#L179"><span class="fn">build_all</span></a>(rest, ns))
+<a class="ln" id="L183" href="#L183">183</a>  }
+<a class="ln" id="L184" href="#L184">184</a>}
+<a class="ln" id="L185" href="#L185">185</a>
+<a class="ln" id="L186" href="#L186">186</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">register_worlds</span>(<span class="var">items</span>: <span class="ty">List</span>(<a href="#L15"><span class="ty">LocatedRegistration</span></a>)): <span class="ty">Result</span>(<a href="#L36"><span class="ty">Registered</span></a>, <span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L187" href="#L187">187</a>  <span class="kw">handle</span> {
+<a class="ln" id="L188" href="#L188">188</a>    <span class="kw">let</span> ws := <a href="#L76"><span class="fn">worlds_of</span></a>(items)
+<a class="ln" id="L189" href="#L189">189</a>    <span class="kw">let</span> ns := <a href="#L86"><span class="fn">namespaces_of</span></a>(items)
+<a class="ln" id="L190" href="#L190">190</a>    <a href="#L96"><span class="fn">check_worlds</span></a>(ws, <span class="ty">Nil</span>)
+<a class="ln" id="L191" href="#L191">191</a>    <span class="kw">let</span> ids := <span class="ty">Cons</span>(<a href="#L38"><span class="fn">main_world_id</span></a>(), <span class="fn">List::map</span>((<span class="var">w</span>: <span class="ty">LocatedRegistration</span> × <span class="ty">WorldDeclaration</span>) =&gt; w.snd.id, ws))
+<a class="ln" id="L192" href="#L192">192</a>    <a href="#L113"><span class="fn">check_namespaces</span></a>(ns, ids, <span class="ty">Nil</span>)
+<a class="ln" id="L193" href="#L193">193</a>    <span class="kw">let</span> main := <a href="#L159"><span class="fn">build_world</span></a>(<a href="#L38"><span class="fn">main_world_id</span></a>(), <span class="str">&quot;engine&quot;</span>, <span class="kw">true</span>, <span class="kw">false</span>, <span class="kw">false</span>, ns)
+<a class="ln" id="L194" href="#L194">194</a>    <span class="ty">Ok</span>(<span class="ty">Registered</span> { worlds: <span class="ty">Cons</span>(main, <a href="#L179"><span class="fn">build_all</span></a>(ws, ns)) })
+<a class="ln" id="L195" href="#L195">195</a>  } <span class="kw">with</span> { <span class="fn">rejected</span>(reason) =&gt; <span class="ty">Err</span>(reason) }
+<a class="ln" id="L196" href="#L196">196</a>}
+<a class="ln" id="L197" href="#L197">197</a>
+<a class="ln" id="L198" href="#L198">198</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">main_of</span>(<span class="var">r</span>: &amp;<a href="#L36"><span class="ty">Registered</span></a>): <a href="#L17"><span class="ty">WorldPool</span></a> {
+<a class="ln" id="L199" href="#L199">199</a>  <span class="kw">match</span> r.worlds {
+<a class="ln" id="L200" href="#L200">200</a>    <span class="ty">Cons</span>(w, _) =&gt; w
+<a class="ln" id="L201" href="#L201">201</a>    <span class="ty">Nil</span> =&gt; <span class="ty">WorldPool</span> { id: <a href="#L38"><span class="fn">main_world_id</span></a>(), package: <span class="str">&quot;engine&quot;</span>, names: [<a href="#L39"><span class="fn">default_namespace_id</span></a>()], primary: <span class="ty">Zero</span>, saved: <span class="kw">true</span>, free: <span class="kw">false</span>, paused: <span class="kw">false</span>, active: <span class="ty">Nil</span> }
+<a class="ln" id="L202" href="#L202">202</a>  }
+<a class="ln" id="L203" href="#L203">203</a>}
+</code></pre>
+</html>

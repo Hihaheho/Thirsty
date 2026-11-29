@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>cases/persist.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / cases/persist.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> <span class="str">&quot;../src/io.taut&quot;</span> { read }
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::text_ops { <span class="ty">Text</span> }
+<a class="ln" id="L3" href="#L3">3</a><span class="com">// Save and load of the engine's worlds (persistence.md 「save と load」). Run</span>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// from thirsty/ with read access to fixtures/ and permission to invoke the</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// compiler. fixtures/spawning says what each tick does; at tick 3 `napper`</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// parks in wait(2) with the tick in a local and wakes at tick 5.</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> std::builtin::host { fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run, stop }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> std::list { <span class="ty">List</span> }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> api::text { find_from, replace }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;../src/compiler.taut&quot;</span> { compile_content_cached }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;../src/engine.taut&quot;</span> { <span class="ty">Engine</span> }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;../src/observe.taut&quot;</span> { <span class="ty">ObservedNamespace</span>, <span class="ty">ObservedState</span>, observe_world_of }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> api::entity_spec { <span class="ty">InitField</span>, <span class="ty">InitScalar</span> }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">import</span> <span class="str">&quot;harness.taut&quot;</span> { after_io, load_into, loaded_only, parked_in, save_of, started, stepped, text_of }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">import</span> <span class="str">&quot;../src/project.taut&quot;</span> { parse_project }
+<a class="ln" id="L16" href="#L16">16</a>
+<a class="ln" id="L17" href="#L17">17</a><span class="kw">effect</span> <span class="fn">scenario_failed</span>(<span class="var">reason</span>: <span class="ty">Text</span>): <span class="ty">Never</span> <span class="kw">resume</span> <span class="num">0</span>
+<a class="ln" id="L18" href="#L18">18</a>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">result</span>&lt;<span class="ty">A</span>&gt;(<span class="var">value</span>: <span class="ty">Result</span>(<span class="ty">A</span>, <span class="ty">Text</span>)): <span class="ty">A</span> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L20" href="#L20">20</a>  <span class="kw">match</span> value { <span class="ty">Ok</span>(v) =&gt; v, <span class="ty">Err</span>(reason) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(reason) }
+<a class="ln" id="L21" href="#L21">21</a>}
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">boot</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
+<a class="ln" id="L24" href="#L24">24</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L25" href="#L25">25</a>} {
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">handle</span> {
+<a class="ln" id="L27" href="#L27">27</a>    <span class="kw">let</span> project := <a href="#L19"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/spawning/Thirsty.eure&quot;</span>)))
+<a class="ln" id="L28" href="#L28">28</a>    <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L19"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/spawning&quot;</span>, project.packages))))
+<a class="ln" id="L29" href="#L29">29</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L30" href="#L30">30</a>}
+<a class="ln" id="L31" href="#L31">31</a>
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">fn</span> <span class="fn">step</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} { <a href="#L19"><span class="fn">result</span></a>(<span class="fn">stepped</span>(e)) }
+<a class="ln" id="L33" href="#L33">33</a>
+<a class="ln" id="L34" href="#L34">34</a><span class="kw">fn</span> <span class="fn">steps</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">n</span>: i64): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L35" href="#L35">35</a>  <span class="kw">if</span> n &lt;= <span class="num">0</span> { e } <span class="kw">else</span> { <a href="#L34"><span class="fn">steps</span></a>(<a href="#L32"><span class="fn">step</span></a>(e), <span class="kw">handle</span> { n - <span class="num">1</span> } <span class="kw">with</span> { <span class="fn">overflow</span>() =&gt; <span class="num">0</span> }) }
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">load</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">text</span>: <span class="ty">Text</span>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed} { <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L167"><span class="fn">loaded_only</span></a>(e, text)) }
+<a class="ln" id="L39" href="#L39">39</a>
+<a class="ln" id="L40" href="#L40">40</a><span class="com">// The save `text` with another shape hash for the stored type `id`: the first</span>
+<a class="ln" id="L41" href="#L41">41</a><span class="com">// character of the hash, the text token after the type's ID and version in</span>
+<a class="ln" id="L42" href="#L42">42</a><span class="com">// the list of types, is changed.</span>
+<a class="ln" id="L43" href="#L43">43</a><span class="kw">fn</span> <span class="fn">with_other_shape</span>(<span class="var">text</span>: <span class="ty">Text</span>, <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div, overflow, scenario_failed} {
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">match</span> <span class="fn">find_from</span>(text, id, <span class="num">0</span>) {
+<a class="ln" id="L45" href="#L45">45</a>    <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;the save does not name the type &quot;</span>, id))
+<a class="ln" id="L46" href="#L46">46</a>    <span class="ty">Some</span>(at) =&gt; <span class="kw">match</span> <span class="fn">find_from</span>(text, <span class="str">&quot;:&quot;</span>, at + <span class="fn">Text::len</span>(id)) {
+<a class="ln" id="L47" href="#L47">47</a>      <span class="ty">None</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;the save has no shape hash after the type&quot;</span>)
+<a class="ln" id="L48" href="#L48">48</a>      <span class="ty">Some</span>(colon) =&gt; {
+<a class="ln" id="L49" href="#L49">49</a>        <span class="kw">let</span> first := <span class="fn">Text::slice_or_empty</span>(text, colon + <span class="num">1</span>, colon + <span class="num">2</span>)
+<a class="ln" id="L50" href="#L50">50</a>        <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="fn">Text::slice_or_empty</span>(text, <span class="num">0</span>, colon + <span class="num">1</span>), <span class="kw">if</span> first == <span class="str">&quot;0&quot;</span> { <span class="str">&quot;1&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;0&quot;</span> }, <span class="fn">Text::slice_or_empty</span>(text, colon + <span class="num">2</span>, <span class="fn">Text::len</span>(text))])
+<a class="ln" id="L51" href="#L51">51</a>      }
+<a class="ln" id="L52" href="#L52">52</a>    }
+<a class="ln" id="L53" href="#L53">53</a>  }
+<a class="ln" id="L54" href="#L54">54</a>}
+<a class="ln" id="L55" href="#L55">55</a>
+<a class="ln" id="L56" href="#L56">56</a><span class="com">// Why the engine refuses the save `text`; &quot;&quot; when it loads it.</span>
+<a class="ln" id="L57" href="#L57">57</a><span class="kw">fn</span> <span class="fn">refused</span>(<span class="var">e</span>: &amp;<span class="kw">mut</span> <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">text</span>: <span class="ty">Text</span>): <span class="ty">Text</span> ! {div, overflow} {
+<a class="ln" id="L58" href="#L58">58</a>  <span class="kw">match</span> <a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> e, text) { <span class="ty">Ok</span>(_) =&gt; <span class="str">&quot;&quot;</span>, <span class="ty">Err</span>(m) =&gt; m }
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">fn</span> <span class="fn">persist_test_1</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L62" href="#L62">62</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;persist.taut::a saved world loads back as it was and goes on as the uninterrupted one&quot;</span>, () =&gt; {
+<a class="ln" id="L63" href="#L63">63</a>  <span class="kw">handle</span> {
+<a class="ln" id="L64" href="#L64">64</a>    <span class="kw">var</span> t3 := <a href="#L34"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">4</span>)
+<a class="ln" id="L65" href="#L65">65</a>    <span class="fn">expect</span>(<span class="fn">Nat::eq</span>(<a href="../cases/harness.taut.html#L165"><span class="fn">parked_in</span></a>(&amp;t3, <span class="str">&quot;main&quot;</span>), <span class="num">1</span>), <span class="str">&quot;napper is parked at the save&quot;</span>)
+<a class="ln" id="L66" href="#L66">66</a>    <span class="kw">let</span> text := <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> t3))
+<a class="ln" id="L67" href="#L67">67</a>    <span class="kw">let</span> at_save := <a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;t3)
+<a class="ln" id="L68" href="#L68">68</a>    <span class="kw">let</span> uninterrupted := <a href="#L34"><span class="fn">steps</span></a>(t3, <span class="num">3</span>)
+<a class="ln" id="L69" href="#L69">69</a>    <span class="com">// Another engine, at another tick, takes the save.</span>
+<a class="ln" id="L70" href="#L70">70</a>    <span class="kw">let</span> other := <a href="#L34"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">1</span>)
+<a class="ln" id="L71" href="#L71">71</a>    <span class="kw">let</span> back := <a href="#L38"><span class="fn">load</span></a>(other, text)
+<a class="ln" id="L72" href="#L72">72</a>    <span class="fn">expect</span>(<a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;back) == at_save, <span class="fn">concat</span>(<span class="str">&quot;after the load\n&quot;</span>, <a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;back)))
+<a class="ln" id="L73" href="#L73">73</a>    <span class="kw">let</span> resumed := <a href="#L34"><span class="fn">steps</span></a>(back, <span class="num">3</span>)
+<a class="ln" id="L74" href="#L74">74</a>    <span class="com">// napper resumed at tick 5 with its local; the ahead world's next spawn</span>
+<a class="ln" id="L75" href="#L75">75</a>    <span class="com">// got the same ID; every Query order is the same, so is the inspect text.</span>
+<a class="ln" id="L76" href="#L76">76</a>    <span class="fn">expect</span>(<a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;resumed) == <a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;uninterrupted), <span class="fn">concat</span>(<span class="str">&quot;three ticks after the load\n&quot;</span>, <a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;resumed)))
+<a class="ln" id="L77" href="#L77">77</a>    <span class="fn">expect</span>(resumed.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, resumed.diagnostics))
+<a class="ln" id="L78" href="#L78">78</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason) }
+<a class="ln" id="L79" href="#L79">79</a>})
+<a class="ln" id="L80" href="#L80">80</a>}
+<a class="ln" id="L81" href="#L81">81</a>
+<a class="ln" id="L82" href="#L82">82</a><span class="kw">fn</span> <span class="fn">persist_test_2</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L83" href="#L83">83</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;persist.taut::a damaged or unfitting save is refused and the running world stays&quot;</span>, () =&gt; {
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">handle</span> {
+<a class="ln" id="L85" href="#L85">85</a>    <span class="kw">var</span> t1 := <a href="#L34"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">2</span>)
+<a class="ln" id="L86" href="#L86">86</a>    <span class="kw">let</span> text := <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> t1))
+<a class="ln" id="L87" href="#L87">87</a>    <span class="fn">expect</span>(<a href="#L57"><span class="fn">refused</span></a>(&amp;<span class="kw">mut</span> t1, <span class="str">&quot;this is not a save&quot;</span>) != <span class="str">&quot;&quot;</span>, <span class="str">&quot;a damaged file&quot;</span>)
+<a class="ln" id="L88" href="#L88">88</a>    <span class="kw">let</span> cut := <span class="fn">Text::slice_or_empty</span>(text, <span class="num">0</span>, <span class="kw">handle</span> { <span class="fn">div</span>(<span class="fn">Text::len</span>(text), <span class="num">2</span>) } <span class="kw">with</span> { <span class="fn">divzero</span>() =&gt; <span class="num">0</span> })
+<a class="ln" id="L89" href="#L89">89</a>    <span class="fn">expect</span>(<a href="#L57"><span class="fn">refused</span></a>(&amp;<span class="kw">mut</span> t1, cut) != <span class="str">&quot;&quot;</span>, <span class="str">&quot;half a file&quot;</span>)
+<a class="ln" id="L90" href="#L90">90</a>    <span class="com">// A save is a stream of tokens that carry their lengths (api::codec), so</span>
+<a class="ln" id="L91" href="#L91">91</a>    <span class="com">// a text in it is replaced by one of the same length.</span>
+<a class="ln" id="L92" href="#L92">92</a>    <span class="kw">let</span> renamed := <span class="fn">replace</span>(text, <span class="str">&quot;spawning::kid&quot;</span>, <span class="str">&quot;spawning::kix&quot;</span>)
+<a class="ln" id="L93" href="#L93">93</a>    <span class="kw">let</span> unknown := <a href="#L57"><span class="fn">refused</span></a>(&amp;<span class="kw">mut</span> t1, renamed)
+<a class="ln" id="L94" href="#L94">94</a>    <span class="fn">expect</span>(<span class="fn">Text::starts_with</span>(unknown, <span class="str">&quot;the save has a stored type the running program does not register: spawning::kix&quot;</span>), unknown)
+<a class="ln" id="L95" href="#L95">95</a>    <span class="kw">let</span> unfitting := <a href="#L57"><span class="fn">refused</span></a>(&amp;<span class="kw">mut</span> t1, <a href="#L43"><span class="fn">with_other_shape</span></a>(text, <span class="str">&quot;spawning::kid&quot;</span>))
+<a class="ln" id="L96" href="#L96">96</a>    <span class="fn">expect</span>(<span class="fn">Text::starts_with</span>(unfitting, <span class="str">&quot;a saved value does not fit the current definition of spawning::kid&quot;</span>), unfitting)
+<a class="ln" id="L97" href="#L97">97</a>    <span class="com">// The engine the refusals were made against is unchanged.</span>
+<a class="ln" id="L98" href="#L98">98</a>    <span class="fn">expect</span>(<a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;<a href="#L32"><span class="fn">step</span></a>(t1)) == <a href="../cases/harness.taut.html#L163"><span class="fn">text_of</span></a>(&amp;<a href="#L34"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">3</span>)), <span class="str">&quot;the running world goes on&quot;</span>)
+<a class="ln" id="L99" href="#L99">99</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason) }
+<a class="ln" id="L100" href="#L100">100</a>})
+<a class="ln" id="L101" href="#L101">101</a>}
+<a class="ln" id="L102" href="#L102">102</a>
+<a class="ln" id="L103" href="#L103">103</a>
+<a class="ln" id="L104" href="#L104">104</a><span class="kw">fn</span> <span class="fn">boot_saving</span>(): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {
+<a class="ln" id="L105" href="#L105">105</a>  fs_temp_dir, fs_remove, fs_read, fs_write, fs_create_dir, fs_stat, fs_list_dir, fs_read_link, proc_run, div, overflow, scenario_failed,
+<a class="ln" id="L106" href="#L106">106</a>} {
+<a class="ln" id="L107" href="#L107">107</a>  <span class="kw">handle</span> {
+<a class="ln" id="L108" href="#L108">108</a>    <span class="kw">let</span> project := <a href="#L19"><span class="fn">result</span></a>(<a href="../src/project.taut.html#L124"><span class="fn">parse_project</span></a>(<a href="../src/io.taut.html#L10"><span class="fn">read</span></a>(<span class="str">&quot;fixtures/saving/Thirsty.eure&quot;</span>)))
+<a class="ln" id="L109" href="#L109">109</a>    <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L26"><span class="fn">started</span></a>(project, <a href="#L19"><span class="fn">result</span></a>(<a href="../src/compiler.taut.html#L1066"><span class="fn">compile_content_cached</span></a>(<span class="str">&quot;fixtures/saving&quot;</span>, project.packages))))
+<a class="ln" id="L110" href="#L110">110</a>  } <span class="kw">with</span> { <span class="fn">stop</span>(message) =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(message) }
+<a class="ln" id="L111" href="#L111">111</a>}
+<a class="ln" id="L112" href="#L112">112</a>
+<a class="ln" id="L113" href="#L113">113</a><span class="com">// One tick, then what the engine process does between ticks.</span>
+<a class="ln" id="L114" href="#L114">114</a><span class="kw">fn</span> <span class="fn">tick_io</span>(<span class="var">e</span>: <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a> ! {div, overflow, scenario_failed, fs_read, fs_write, fs_rename} { <a href="../cases/harness.taut.html#L122"><span class="fn">after_io</span></a>(<a href="#L32"><span class="fn">step</span></a>(e)) }
+<a class="ln" id="L115" href="#L115">115</a>
+<a class="ln" id="L116" href="#L116">116</a><span class="kw">fn</span> <span class="fn">main_state</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ty</span>: <span class="ty">Text</span>, <span class="var">field</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">let</span> seen := <a href="#L124"><span class="fn">find_ns</span></a>(<a href="../src/observe.taut.html#L74"><span class="fn">observe_world_of</span></a>(e, <span class="str">&quot;main&quot;</span>), <span class="str">&quot;main::main&quot;</span>)
+<a class="ln" id="L118" href="#L118">118</a>  <span class="kw">match</span> <span class="fn">List::filter</span>((<span class="var">p</span>: &amp;<span class="ty">ObservedState</span>) =&gt; p.owner == <span class="str">&quot;&quot;</span> &amp;&amp; p.ty == ty, &amp;seen.states) {
+<a class="ln" id="L119" href="#L119">119</a>    <span class="ty">Cons</span>(p, _) =&gt; <a href="#L128"><span class="fn">int_of</span></a>(p.value.fields, field)
+<a class="ln" id="L120" href="#L120">120</a>    <span class="ty">Nil</span> =&gt; -<span class="num">1</span>
+<a class="ln" id="L121" href="#L121">121</a>  }
+<a class="ln" id="L122" href="#L122">122</a>}
+<a class="ln" id="L123" href="#L123">123</a>
+<a class="ln" id="L124" href="#L124">124</a><span class="kw">fn</span> <span class="fn">find_ns</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/observe.taut.html#L26"><span class="ty">ObservedNamespace</span></a>), <span class="var">name</span>: <span class="ty">Text</span>): <a href="../src/observe.taut.html#L26"><span class="ty">ObservedNamespace</span></a> ! {scenario_failed, div, overflow} {
+<a class="ln" id="L125" href="#L125">125</a>  <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;missing namespace: &quot;</span>, name)), <span class="ty">Cons</span>(ns, rest) =&gt; <span class="kw">if</span> ns.name == name { ns } <span class="kw">else</span> { <a href="#L124"><span class="fn">find_ns</span></a>(rest, name) } }
+<a class="ln" id="L126" href="#L126">126</a>}
+<a class="ln" id="L127" href="#L127">127</a>
+<a class="ln" id="L128" href="#L128">128</a><span class="kw">fn</span> <span class="fn">int_of</span>(<span class="var">fields</span>: <span class="ty">List</span>(<span class="ty">InitField</span>), <span class="var">name</span>: <span class="ty">Text</span>): i64 ! {scenario_failed, div, overflow} {
+<a class="ln" id="L129" href="#L129">129</a>  <span class="kw">match</span> fields {
+<a class="ln" id="L130" href="#L130">130</a>    <span class="ty">Nil</span> =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;missing field: &quot;</span>, name))
+<a class="ln" id="L131" href="#L131">131</a>    <span class="ty">Cons</span>(f, rest) =&gt; <span class="kw">if</span> f.name == name {
+<a class="ln" id="L132" href="#L132">132</a>      <span class="kw">match</span> f.value { <span class="ty">InitInt</span>(value) =&gt; value, _ =&gt; <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="fn">concat</span>(<span class="str">&quot;expected integer field: &quot;</span>, name)) }
+<a class="ln" id="L133" href="#L133">133</a>    } <span class="kw">else</span> { <a href="#L128"><span class="fn">int_of</span></a>(rest, name) }
+<a class="ln" id="L134" href="#L134">134</a>  }
+<a class="ln" id="L135" href="#L135">135</a>}
+<a class="ln" id="L136" href="#L136">136</a>
+<a class="ln" id="L137" href="#L137">137</a><span class="kw">fn</span> <span class="fn">persist_test_3</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L138" href="#L138">138</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;persist.taut::content saves and loads: Saved now, Loaded after the load, ToteLoaded once per tote&quot;</span>, () =&gt; {
+<a class="ln" id="L139" href="#L139">139</a>  <span class="kw">handle</span> {
+<a class="ln" id="L140" href="#L140">140</a>    <span class="kw">let</span> t0 := <a href="#L114"><span class="fn">tick_io</span></a>(<a href="#L104"><span class="fn">boot_saving</span></a>())
+<a class="ln" id="L141" href="#L141">141</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;t0, <span class="str">&quot;Hellos&quot;</span>, <span class="str">&quot;n&quot;</span>) == <span class="num">1</span>, <span class="str">&quot;ToteLoaded before the first tick&quot;</span>)
+<a class="ln" id="L142" href="#L142">142</a>    <span class="kw">let</span> t1 := <a href="#L114"><span class="fn">tick_io</span></a>(t0)
+<a class="ln" id="L143" href="#L143">143</a>    <span class="fn">expect</span>(<span class="kw">match</span> t1.diagnostics { <span class="ty">Cons</span>(d, <span class="ty">Nil</span>) =&gt; d == <span class="str">&quot;save was requested while another save or load is in progress; saving.systems::again does not continue&quot;</span>, _ =&gt; <span class="kw">false</span> }, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, t1.diagnostics))
+<a class="ln" id="L144" href="#L144">144</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;t1, <span class="str">&quot;Again&quot;</span>, <span class="str">&quot;n&quot;</span>) == -<span class="num">1</span>, <span class="str">&quot;the refused caller does not continue&quot;</span>)
+<a class="ln" id="L145" href="#L145">145</a>    <span class="kw">let</span> t2 := <a href="#L114"><span class="fn">tick_io</span></a>(t1)
+<a class="ln" id="L146" href="#L146">146</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;t2, <span class="str">&quot;Rec&quot;</span>, <span class="str">&quot;saved&quot;</span>) == <span class="num">1</span> &amp;&amp; <a href="#L116"><span class="fn">main_state</span></a>(&amp;t2, <span class="str">&quot;Rec&quot;</span>, <span class="str">&quot;loaded&quot;</span>) == <span class="num">0</span>, <span class="str">&quot;save returns Saved&quot;</span>)
+<a class="ln" id="L147" href="#L147">147</a>    <span class="kw">let</span> t3 := <a href="#L114"><span class="fn">tick_io</span></a>(t2)
+<a class="ln" id="L148" href="#L148">148</a>    <span class="fn">expect</span>(t3.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, t3.diagnostics))
+<a class="ln" id="L149" href="#L149">149</a>    <span class="com">// The load put back the world of the save, at tick 2, Rec not yet set.</span>
+<a class="ln" id="L150" href="#L150">150</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;t3, <span class="str">&quot;Rec&quot;</span>, <span class="str">&quot;saved&quot;</span>) == -<span class="num">1</span> &amp;&amp; <a href="#L116"><span class="fn">main_state</span></a>(&amp;t3, <span class="str">&quot;AfterLoad&quot;</span>, <span class="str">&quot;n&quot;</span>) == -<span class="num">1</span>, <span class="str">&quot;the loaded world; load's caller does not continue&quot;</span>)
+<a class="ln" id="L151" href="#L151">151</a>    <span class="kw">let</span> t4 := <a href="#L114"><span class="fn">tick_io</span></a>(t3)
+<a class="ln" id="L152" href="#L152">152</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;t4, <span class="str">&quot;Rec&quot;</span>, <span class="str">&quot;loaded&quot;</span>) == <span class="num">1</span> &amp;&amp; <a href="#L116"><span class="fn">main_state</span></a>(&amp;t4, <span class="str">&quot;Rec&quot;</span>, <span class="str">&quot;saved&quot;</span>) == <span class="num">0</span> &amp;&amp; <a href="#L116"><span class="fn">main_state</span></a>(&amp;t4, <span class="str">&quot;Rec&quot;</span>, <span class="str">&quot;tick&quot;</span>) == <span class="num">2</span>, <span class="str">&quot;save returns Loaded after the load&quot;</span>)
+<a class="ln" id="L153" href="#L153">153</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;t4, <span class="str">&quot;Hellos&quot;</span>, <span class="str">&quot;n&quot;</span>) == <span class="num">2</span>, <span class="str">&quot;ToteLoaded once more after the load&quot;</span>)
+<a class="ln" id="L154" href="#L154">154</a>    <span class="fn">expect</span>(t4.diagnostics == <span class="ty">Nil</span>, <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, t4.diagnostics))
+<a class="ln" id="L155" href="#L155">155</a>    <span class="kw">match</span> <span class="kw">perform</span> <span class="fn">fs_remove</span>(<span class="str">&quot;fixtures/saving/world.save&quot;</span>) { <span class="ty">Ok</span>(_) =&gt; #(), <span class="ty">Err</span>(_) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, <span class="str">&quot;the save was written&quot;</span>) }
+<a class="ln" id="L156" href="#L156">156</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason) }
+<a class="ln" id="L157" href="#L157">157</a>})
+<a class="ln" id="L158" href="#L158">158</a>}
+<a class="ln" id="L159" href="#L159">159</a>
+<a class="ln" id="L160" href="#L160">160</a><span class="kw">fn</span> <span class="fn">persist_test_4</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L161" href="#L161">161</a><span class="kw">perform</span> <span class="fn">test</span>(<span class="str">&quot;persist.taut::a continuation whose code cannot be read is dropped, its system starts again, and the load says so&quot;</span>, () =&gt; {
+<a class="ln" id="L162" href="#L162">162</a>  <span class="kw">handle</span> {
+<a class="ln" id="L163" href="#L163">163</a>    <span class="kw">var</span> t3 := <a href="#L34"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">4</span>)
+<a class="ln" id="L164" href="#L164">164</a>    <span class="kw">let</span> text := <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L50"><span class="fn">save_of</span></a>(&amp;<span class="kw">mut</span> t3))
+<a class="ln" id="L165" href="#L165">165</a>    <span class="com">// Both forms of the code damaged, each by a text of the same length: the</span>
+<a class="ln" id="L166" href="#L166">166</a>    <span class="com">// ISA image no longer has its checksum, and the NIR it would be rebuilt</span>
+<a class="ln" id="L167" href="#L167">167</a>    <span class="com">// from no longer parses.</span>
+<a class="ln" id="L168" href="#L168">168</a>    <span class="kw">let</span> unreadable := <span class="fn">replace</span>(<span class="fn">replace</span>(text, <span class="str">&quot;data shared enum List&lt;&quot;</span>, <span class="str">&quot;dxta shared enum List&lt;&quot;</span>), <span class="str">&quot;kthirsty-isa;&quot;</span>, <span class="str">&quot;kthirsty-isb;&quot;</span>)
+<a class="ln" id="L169" href="#L169">169</a>    <span class="kw">if</span> unreadable == text { <span class="kw">perform</span> <span class="fn">scenario_failed</span>(<span class="str">&quot;the save holds no code to damage&quot;</span>) }
+<a class="ln" id="L170" href="#L170">170</a>    <span class="kw">var</span> other := <a href="#L34"><span class="fn">steps</span></a>(<a href="#L23"><span class="fn">boot</span></a>(), <span class="num">1</span>)
+<a class="ln" id="L171" href="#L171">171</a>    <span class="kw">let</span> notes := <a href="#L19"><span class="fn">result</span></a>(<a href="../cases/harness.taut.html#L51"><span class="fn">load_into</span></a>(&amp;<span class="kw">mut</span> other, unreadable))
+<a class="ln" id="L172" href="#L172">172</a>    <span class="fn">expect</span>(<span class="fn">List::any</span>((<span class="var">m</span>: &amp;<span class="ty">Text</span>) =&gt; <span class="fn">Text::ends_with</span>(m, <span class="str">&quot;could not be read; the system starts from the top&quot;</span>), &amp;notes), <span class="fn">Text::join</span>(<span class="str">&quot; | &quot;</span>, notes))
+<a class="ln" id="L173" href="#L173">173</a>    <span class="kw">let</span> later := <a href="#L34"><span class="fn">steps</span></a>(other, <span class="num">3</span>)
+<a class="ln" id="L174" href="#L174">174</a>    <span class="fn">expect</span>(<a href="#L116"><span class="fn">main_state</span></a>(&amp;later, <span class="str">&quot;Woke&quot;</span>, <span class="str">&quot;n&quot;</span>) == -<span class="num">1</span>, <span class="str">&quot;napper's wait was dropped; it starts from the top and never wakes&quot;</span>)
+<a class="ln" id="L175" href="#L175">175</a>    <span class="fn">expect</span>(<span class="fn">Nat::eq</span>(<a href="../cases/harness.taut.html#L165"><span class="fn">parked_in</span></a>(&amp;later, <span class="str">&quot;main&quot;</span>), <span class="num">0</span>), <span class="str">&quot;nothing parked&quot;</span>)
+<a class="ln" id="L176" href="#L176">176</a>  } <span class="kw">with</span> { <span class="fn">scenario_failed</span>(reason) =&gt; <span class="fn">expect</span>(<span class="kw">false</span>, reason) }
+<a class="ln" id="L177" href="#L177">177</a>})
+<a class="ln" id="L178" href="#L178">178</a>}
+<a class="ln" id="L179" href="#L179">179</a>
+<a class="ln" id="L180" href="#L180">180</a><span class="com">// The tests of this file, which tests/all.taut performs.</span>
+<a class="ln" id="L181" href="#L181">181</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">persist_tests</span>(): <span class="ty">Unit</span> ! {<span class="fn">test</span>(() -&gt; <span class="ty">Unit</span> ! {fs_create_dir, fs_list_dir, fs_read, fs_read_link, fs_remove, fs_rename, fs_stat, fs_temp_dir, fs_write, proc_run})} {
+<a class="ln" id="L182" href="#L182">182</a>  <a href="#L61"><span class="fn">persist_test_1</span></a>()
+<a class="ln" id="L183" href="#L183">183</a>  <a href="#L82"><span class="fn">persist_test_2</span></a>()
+<a class="ln" id="L184" href="#L184">184</a>  <a href="#L137"><span class="fn">persist_test_3</span></a>()
+<a class="ln" id="L185" href="#L185">185</a>  <a href="#L160"><span class="fn">persist_test_4</span></a>()
+<a class="ln" id="L186" href="#L186">186</a>}
+</code></pre>
+</html>

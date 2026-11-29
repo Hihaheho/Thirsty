@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/repr/src/pages.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/repr/src/pages.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::map
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> <span class="str">&quot;text.taut&quot;</span> { text_words, write_text }
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;memory.taut&quot;</span> { <span class="ty">Memory</span>, memory, reserve_words, size, write_word }
+<a class="ln" id="L4" href="#L4">4</a>
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">pub(open)</span> <span class="kw">enum</span> <span class="ty">Owner</span> { <span class="ty">FreePage</span>, <span class="ty">RunPage</span>, <span class="ty">StorePage</span>, <span class="ty">FiberPage</span>(u64) }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Span</span> { first: u64, pages: u64 }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Mark</span> { spans: u64, cursor: u64, end: u64, used: u64 }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Heap</span> {
+<a class="ln" id="L9" href="#L9">9</a>  page_words: u64, page_shift: u64, detached_serial: u64, mem: <a href="../../../totes/repr/src/memory.taut.html#L2"><span class="ty">Memory</span></a>, owners: <span class="ty">Vec</span>(<a href="#L5"><span class="ty">Owner</span></a>), spans: <span class="ty">Vec</span>(<a href="#L6"><span class="ty">Span</span></a>),
+<a class="ln" id="L10" href="#L10">10</a>  constant_cursor: u64, constant_end: u64, constants: <span class="ty">Ordmap</span>(<span class="ty">Text</span>, u64),
+<a class="ln" id="L11" href="#L11">11</a>  cursor: u64, end: u64, used: u64, peak: u64, poison: <span class="ty">Bool</span>
+<a class="ln" id="L12" href="#L12">12</a>}
+<a class="ln" id="L13" href="#L13">13</a>
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">heap</span>(<span class="var">poison</span>: <span class="ty">Bool</span>): <a href="#L8"><span class="ty">Heap</span></a> ! {div, overflow} { <a href="#L16"><span class="fn">sized_heap</span></a>(poison, <span class="num">12</span>) }
+<a class="ln" id="L15" href="#L15">15</a>
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">sized_heap</span>(<span class="var">poison</span>: <span class="ty">Bool</span>, <span class="var">shift</span>: u64): <a href="#L8"><span class="ty">Heap</span></a> ! {div, overflow} {
+<a class="ln" id="L17" href="#L17">17</a>  <span class="kw">let</span> words := <span class="fn">U64::shl</span>(<span class="num">1</span>, shift)
+<a class="ln" id="L18" href="#L18">18</a>  <span class="kw">var</span> m := <a href="../../../totes/repr/src/memory.taut.html#L4"><span class="fn">memory</span></a>()
+<a class="ln" id="L19" href="#L19">19</a>  <span class="kw">let</span> reserved := <a href="../../../totes/repr/src/memory.taut.html#L8"><span class="fn">reserve_words</span></a>(&amp;<span class="kw">mut</span> m, words)
+<a class="ln" id="L20" href="#L20">20</a>  <span class="ty">Heap</span> { page_words: words, page_shift: shift, detached_serial: <span class="num">18446744073709551615</span>, mem: m, owners: <span class="fn">Vec::new</span>(), spans: <span class="fn">Vec::new</span>(), constant_cursor: <span class="num">0</span>, constant_end: <span class="num">0</span>, constants: <span class="fn">Ordmap::empty</span>(),
+<a class="ln" id="L21" href="#L21">21</a>    cursor: <span class="num">0</span>, end: <span class="num">0</span>, used: <span class="num">0</span>, peak: <span class="num">0</span>, poison: poison }
+<a class="ln" id="L22" href="#L22">22</a>}
+<a class="ln" id="L23" href="#L23">23</a>
+<a class="ln" id="L24" href="#L24">24</a><span class="kw">fn</span> <span class="fn">page_addr</span>(<span class="var">h</span>: &amp;<a href="#L8"><span class="ty">Heap</span></a>, <span class="var">i</span>: u64): u64 ! {overflow} { (i + <span class="num">1</span>) * h.page_words }
+<a class="ln" id="L25" href="#L25">25</a>
+<a class="ln" id="L26" href="#L26">26</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">owner</span>(<span class="var">h</span>: &amp;<a href="#L8"><span class="ty">Heap</span></a>, <span class="var">addr</span>: u64): <span class="ty">Option</span>(<a href="#L5"><span class="ty">Owner</span></a>) ! {overflow} {
+<a class="ln" id="L27" href="#L27">27</a>  <span class="kw">if</span> addr &lt; h.page_words { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L28" href="#L28">28</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;h.owners, <span class="fn">U64::shr</span>(addr, h.page_shift) - <span class="num">1</span>) { <span class="ty">None</span> =&gt; <span class="ty">None</span>, <span class="ty">Some</span>(o) =&gt; <span class="ty">Some</span>(o) }
+<a class="ln" id="L29" href="#L29">29</a>  }
+<a class="ln" id="L30" href="#L30">30</a>}
+<a class="ln" id="L31" href="#L31">31</a>
+<a class="ln" id="L32" href="#L32">32</a><span class="kw">fn</span> <span class="fn">fill</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>, <span class="var">lo</span>: u64, <span class="var">hi</span>: u64, <span class="var">value</span>: u64): <span class="ty">Unit</span> ! {overflow, div} {
+<a class="ln" id="L33" href="#L33">33</a>  <span class="kw">var</span> i := lo
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">while</span> i &lt; hi { <span class="kw">let</span> ok := <a href="../../../totes/repr/src/memory.taut.html#L19"><span class="fn">write_word</span></a>(&amp;<span class="kw">mut</span> h.mem, i, value); i := i + <span class="num">1</span> }
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">take_pages</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>, <span class="var">n</span>: u64, <span class="var">who</span>: <a href="#L5"><span class="ty">Owner</span></a>): <a href="#L6"><span class="ty">Span</span></a> ! {div, overflow} {
+<a class="ln" id="L38" href="#L38">38</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">var</span> free: u64 := <span class="num">0</span>
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;h.owners) &amp;&amp; free &lt; n {
+<a class="ln" id="L41" href="#L41">41</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;h.owners, i) {
+<a class="ln" id="L42" href="#L42">42</a>      <span class="ty">Some</span>(<span class="ty">FreePage</span>) =&gt; { free := free + <span class="num">1</span> }
+<a class="ln" id="L43" href="#L43">43</a>      _ =&gt; { free := <span class="num">0</span> }
+<a class="ln" id="L44" href="#L44">44</a>    }
+<a class="ln" id="L45" href="#L45">45</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L46" href="#L46">46</a>  }
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">let</span> first := i - free
+<a class="ln" id="L48" href="#L48">48</a>  <span class="kw">let</span> end := first + n
+<a class="ln" id="L49" href="#L49">49</a>  <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;h.owners) &lt; end {
+<a class="ln" id="L50" href="#L50">50</a>    <span class="kw">let</span> base := <a href="../../../totes/repr/src/memory.taut.html#L8"><span class="fn">reserve_words</span></a>(&amp;<span class="kw">mut</span> h.mem, h.page_words)
+<a class="ln" id="L51" href="#L51">51</a>    <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> h.owners, <a href="#L5"><span class="ty">FreePage</span></a>)
+<a class="ln" id="L52" href="#L52">52</a>  }
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">var</span> j := first
+<a class="ln" id="L54" href="#L54">54</a>  <span class="kw">while</span> j &lt; end {
+<a class="ln" id="L55" href="#L55">55</a>    <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> h.owners, j) { <span class="ty">Some</span>(p) =&gt; { *p := who }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L56" href="#L56">56</a>    j := j + <span class="num">1</span>
+<a class="ln" id="L57" href="#L57">57</a>  }
+<a class="ln" id="L58" href="#L58">58</a>  <span class="ty">Span</span> { first: first, pages: n }
+<a class="ln" id="L59" href="#L59">59</a>}
+<a class="ln" id="L60" href="#L60">60</a>
+<a class="ln" id="L61" href="#L61">61</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">release_pages</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>, <span class="var">span</span>: <a href="#L6"><span class="ty">Span</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L62" href="#L62">62</a>  <span class="kw">var</span> i := span.first
+<a class="ln" id="L63" href="#L63">63</a>  <span class="kw">let</span> end := i + span.pages
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">while</span> i &lt; end {
+<a class="ln" id="L65" href="#L65">65</a>    <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> h.owners, i) { <span class="ty">Some</span>(p) =&gt; { *p := <a href="#L5"><span class="ty">FreePage</span></a> }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L66" href="#L66">66</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L67" href="#L67">67</a>  }
+<a class="ln" id="L68" href="#L68">68</a>  <span class="kw">if</span> h.poison { <a href="#L32"><span class="fn">fill</span></a>(&amp;<span class="kw">mut</span> h, <a href="#L24"><span class="fn">page_addr</span></a>(&amp;h, span.first), <a href="#L24"><span class="fn">page_addr</span></a>(&amp;h, end), <span class="num">16045690984833335023</span>) }
+<a class="ln" id="L69" href="#L69">69</a>}
+<a class="ln" id="L70" href="#L70">70</a>
+<a class="ln" id="L71" href="#L71">71</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">mark</span>(<span class="var">h</span>: &amp;<a href="#L8"><span class="ty">Heap</span></a>): <a href="#L7"><span class="ty">Mark</span></a> {
+<a class="ln" id="L72" href="#L72">72</a>  <span class="ty">Mark</span> { spans: <span class="fn">Vec::len</span>(&amp;h.spans), cursor: h.cursor, end: h.end, used: h.used }
+<a class="ln" id="L73" href="#L73">73</a>}
+<a class="ln" id="L74" href="#L74">74</a>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">allocate</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>, <span class="var">n</span>: u64): u64 ! {div, overflow} {
+<a class="ln" id="L76" href="#L76">76</a>  <span class="kw">if</span> n &gt; h.end - h.cursor {
+<a class="ln" id="L77" href="#L77">77</a>    <span class="kw">let</span> count := <span class="num">1</span> + <span class="fn">U64::shr</span>(n - <span class="num">1</span>, h.page_shift)
+<a class="ln" id="L78" href="#L78">78</a>    <span class="kw">let</span> span := <a href="#L37"><span class="fn">take_pages</span></a>(&amp;<span class="kw">mut</span> h, count, <a href="#L5"><span class="ty">RunPage</span></a>)
+<a class="ln" id="L79" href="#L79">79</a>    <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> h.spans, span)
+<a class="ln" id="L80" href="#L80">80</a>    h.cursor := <a href="#L24"><span class="fn">page_addr</span></a>(&amp;h, span.first)
+<a class="ln" id="L81" href="#L81">81</a>    h.end := h.cursor + (<span class="kw">if</span> count &gt; <span class="num">1</span> { n } <span class="kw">else</span> { h.page_words })
+<a class="ln" id="L82" href="#L82">82</a>    h.used := h.used + count
+<a class="ln" id="L83" href="#L83">83</a>    <span class="kw">if</span> h.used &gt; h.peak { h.peak := h.used }
+<a class="ln" id="L84" href="#L84">84</a>  }
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">let</span> start := h.cursor
+<a class="ln" id="L86" href="#L86">86</a>  h.cursor := start + n
+<a class="ln" id="L87" href="#L87">87</a>  <a href="#L32"><span class="fn">fill</span></a>(&amp;<span class="kw">mut</span> h, start, h.cursor, <span class="num">0</span>)
+<a class="ln" id="L88" href="#L88">88</a>  start
+<a class="ln" id="L89" href="#L89">89</a>}
+<a class="ln" id="L90" href="#L90">90</a>
+<a class="ln" id="L91" href="#L91">91</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">rewind</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>, <span class="var">checkpoint</span>: <a href="#L7"><span class="ty">Mark</span></a>): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L92" href="#L92">92</a>  <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;h.spans) &gt; checkpoint.spans {
+<a class="ln" id="L93" href="#L93">93</a>    <span class="kw">match</span> <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> h.spans) { <span class="ty">Some</span>(s) =&gt; <a href="#L61"><span class="fn">release_pages</span></a>(&amp;<span class="kw">mut</span> h, s), <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L94" href="#L94">94</a>  }
+<a class="ln" id="L95" href="#L95">95</a>  h.cursor := checkpoint.cursor
+<a class="ln" id="L96" href="#L96">96</a>  h.end := checkpoint.end
+<a class="ln" id="L97" href="#L97">97</a>  h.used := checkpoint.used
+<a class="ln" id="L98" href="#L98">98</a>}
+<a class="ln" id="L99" href="#L99">99</a>
+<a class="ln" id="L100" href="#L100">100</a><span class="com">// The address of the constant `text`, written the first time it is asked for.</span>
+<a class="ln" id="L101" href="#L101">101</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">constant_text</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>, <span class="var">text</span>: <span class="ty">Text</span>): u64 ! {div, overflow, divzero} {
+<a class="ln" id="L102" href="#L102">102</a>  <span class="kw">match</span> <span class="fn">Ordmap::get</span>(h.constants, text, Ordmap::compare_text) {
+<a class="ln" id="L103" href="#L103">103</a>    <span class="ty">Some</span>(p) =&gt; p
+<a class="ln" id="L104" href="#L104">104</a>    <span class="ty">None</span> =&gt; {
+<a class="ln" id="L105" href="#L105">105</a>      <span class="kw">let</span> n := <a href="../../../totes/repr/src/text.taut.html#L5"><span class="fn">text_words</span></a>(&amp;text)
+<a class="ln" id="L106" href="#L106">106</a>      <span class="kw">if</span> n &gt; h.constant_end - h.constant_cursor {
+<a class="ln" id="L107" href="#L107">107</a>        <span class="kw">let</span> span := <a href="#L37"><span class="fn">take_pages</span></a>(&amp;<span class="kw">mut</span> h, <span class="num">1</span> + <span class="fn">U64::shr</span>(n - <span class="num">1</span>, h.page_shift), <a href="#L5"><span class="ty">StorePage</span></a>)
+<a class="ln" id="L108" href="#L108">108</a>        h.constant_cursor := <a href="#L24"><span class="fn">page_addr</span></a>(&amp;h, span.first)
+<a class="ln" id="L109" href="#L109">109</a>        h.constant_end := h.constant_cursor + span.pages * h.page_words
+<a class="ln" id="L110" href="#L110">110</a>      }
+<a class="ln" id="L111" href="#L111">111</a>      <span class="kw">let</span> at := h.constant_cursor
+<a class="ln" id="L112" href="#L112">112</a>      h.constant_cursor := at + n
+<a class="ln" id="L113" href="#L113">113</a>      <span class="kw">let</span> p := <a href="../../../totes/repr/src/text.taut.html#L6"><span class="fn">write_text</span></a>(&amp;<span class="kw">mut</span> h.mem, at, <span class="num">0</span>, &amp;text)
+<a class="ln" id="L114" href="#L114">114</a>      h.constants := <span class="fn">Ordmap::insert</span>(h.constants, text, p, Ordmap::compare_text)
+<a class="ln" id="L115" href="#L115">115</a>      p
+<a class="ln" id="L116" href="#L116">116</a>    }
+<a class="ln" id="L117" href="#L117">117</a>  }
+<a class="ln" id="L118" href="#L118">118</a>}
+<a class="ln" id="L119" href="#L119">119</a>
+<a class="ln" id="L120" href="#L120">120</a><span class="com">// Parked ticket numbers grow from zero. Running machines claim from the</span>
+<a class="ln" id="L121" href="#L121">121</a><span class="com">// other end, checking the live page table even for externally supplied ids.</span>
+<a class="ln" id="L122" href="#L122">122</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">next_detached_owner</span>(<span class="var">h</span>: &amp;<span class="kw">mut</span> <a href="#L8"><span class="ty">Heap</span></a>): u64 ! {div, overflow} {
+<a class="ln" id="L123" href="#L123">123</a>  <span class="kw">var</span> id := h.detached_serial
+<a class="ln" id="L124" href="#L124">124</a>  <span class="kw">var</span> found := <span class="kw">false</span>
+<a class="ln" id="L125" href="#L125">125</a>  <span class="kw">while</span> <span class="fn">not</span>(found) {
+<a class="ln" id="L126" href="#L126">126</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L127" href="#L127">127</a>    <span class="kw">var</span> used := <span class="kw">false</span>
+<a class="ln" id="L128" href="#L128">128</a>    <span class="kw">while</span> <span class="fn">not</span>(used) &amp;&amp; i &lt; <span class="fn">Vec::len</span>(&amp;h.owners) {
+<a class="ln" id="L129" href="#L129">129</a>      used := <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;h.owners, i) { <span class="ty">Some</span>(<span class="ty">FiberPage</span>(other)) =&gt; other == id, _ =&gt; <span class="kw">false</span> }
+<a class="ln" id="L130" href="#L130">130</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L131" href="#L131">131</a>    }
+<a class="ln" id="L132" href="#L132">132</a>    <span class="kw">if</span> used {
+<a class="ln" id="L133" href="#L133">133</a>      id := <span class="kw">if</span> id == <span class="num">0</span> { <span class="num">18446744073709551615</span> } <span class="kw">else</span> { id - <span class="num">1</span> }
+<a class="ln" id="L134" href="#L134">134</a>    } <span class="kw">else</span> { found := <span class="kw">true</span> }
+<a class="ln" id="L135" href="#L135">135</a>  }
+<a class="ln" id="L136" href="#L136">136</a>  h.detached_serial := <span class="kw">if</span> id == <span class="num">0</span> { <span class="num">18446744073709551615</span> } <span class="kw">else</span> { id - <span class="num">1</span> }
+<a class="ln" id="L137" href="#L137">137</a>  id
+<a class="ln" id="L138" href="#L138">138</a>}
+</code></pre>
+</html>

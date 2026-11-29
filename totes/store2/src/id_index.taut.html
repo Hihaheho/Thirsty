@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/id_index.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/id_index.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::base
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::list
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> <span class="str">&quot;nodes.taut&quot;</span> { at, size }
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> <span class="str">&quot;value.taut&quot;</span> { word_at }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> <span class="str">&quot;chunk.taut&quot;</span> { copy_into }
+<a class="ln" id="L6" href="#L6">6</a>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// Entity ID -&gt; packed position (0: no row), a persistent 64-way tree of</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// one recursive node type (parallel.md §1): an inner node holds 64</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// children (`kids`), a leaf 64 positions (`words`; `kids` empty). The root</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="com">// is at level `height` (digit `height` of an ID picks its child); it starts</span>
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// at level 4 (IDs below 2^30 need no growth) and gains a level whenever an</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// ID needs one. A leaf that holds no position any more is dropped (None),</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="com">// and so is a node whose children are all None: a despawned range costs</span>
+<a class="ln" id="L14" href="#L14">14</a><span class="com">// nothing.</span>
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">IxNode</span> { kids: &amp;rc <span class="ty">Vec</span>(<span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>)), words: &amp;rc <span class="ty">Vec</span>(u64) }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">IdIndex</span> { height: u64, root: <a href="#L15"><span class="ty">IxNode</span></a> }
+<a class="ln" id="L17" href="#L17">17</a>
+<a class="ln" id="L18" href="#L18">18</a><span class="kw">fn</span> <span class="fn">base_height</span>(): u64 { <span class="num">4</span> }
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">fn</span> <span class="fn">none_kids</span>(): <span class="ty">Vec</span>(<span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>)) ! {div, overflow} { <span class="kw">var</span> v: <span class="ty">Vec</span>(<span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>)) := <span class="fn">Vec::new</span>(); <span class="kw">var</span> i: u64 := <span class="num">0</span>; <span class="kw">while</span> i &lt; <span class="num">64</span> { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> v, <span class="ty">None</span>); i := i + <span class="num">1</span> }; v }
+<a class="ln" id="L20" href="#L20">20</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">empty_index</span>(): <a href="#L16"><span class="ty">IdIndex</span></a> ! {div, overflow} { <span class="ty">IdIndex</span> { height: <a href="#L18"><span class="fn">base_height</span></a>(), root: <span class="ty">IxNode</span> { kids: &amp;rc <a href="#L19"><span class="fn">none_kids</span></a>(), words: &amp;rc <span class="fn">Vec::new</span>() } } }
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">digit</span>(<span class="var">id</span>: u64, <span class="var">level</span>: u64): u64 ! {overflow} { <span class="kw">if</span> level &gt;= <span class="num">11</span> { <span class="num">0</span> } <span class="kw">else</span> { <span class="fn">U64::and</span>(<span class="fn">U64::shr</span>(id, <span class="num">6</span> * level), <span class="num">63</span>) } }
+<a class="ln" id="L22" href="#L22">22</a><span class="com">// Whether IDs below 64^(level+1) cover `id`.</span>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">covers</span>(<span class="var">level</span>: u64, <span class="var">id</span>: u64): <span class="ty">Bool</span> ! {overflow} { level &gt;= <span class="num">10</span> || <span class="fn">U64::shr</span>(id, <span class="num">6</span> * (level + <span class="num">1</span>)) == <span class="num">0</span> }
+<a class="ln" id="L24" href="#L24">24</a>
+<a class="ln" id="L25" href="#L25">25</a><span class="kw">fn</span> <span class="fn">find</span>(<span class="var">n</span>: &amp;<a href="#L15"><span class="ty">IxNode</span></a>, <span class="var">id</span>: u64, <span class="var">level</span>: u64): u64 ! {div, overflow} {
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">if</span> level == <span class="num">0</span> { <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;n.words, <a href="#L21"><span class="fn">digit</span></a>(id, <span class="num">0</span>)) } <span class="kw">else</span> {
+<a class="ln" id="L27" href="#L27">27</a>    <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;n.kids, <a href="#L21"><span class="fn">digit</span></a>(id, level)) { <span class="ty">Some</span>(<span class="ty">Some</span>(c)) =&gt; <a href="#L25"><span class="fn">find</span></a>(&amp;c, id, level - <span class="num">1</span>), _ =&gt; <span class="num">0</span> }
+<a class="ln" id="L28" href="#L28">28</a>  }
+<a class="ln" id="L29" href="#L29">29</a>}
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">lookup</span>(<span class="var">ix</span>: &amp;<a href="#L16"><span class="ty">IdIndex</span></a>, <span class="var">id</span>: u64): u64 ! {div, overflow} {
+<a class="ln" id="L31" href="#L31">31</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L23"><span class="fn">covers</span></a>(ix.height, id)) { <span class="num">0</span> } <span class="kw">else</span> { <a href="#L25"><span class="fn">find</span></a>(&amp;ix.root, id, ix.height) }
+<a class="ln" id="L32" href="#L32">32</a>}
+<a class="ln" id="L33" href="#L33">33</a><span class="kw">fn</span> <span class="fn">take_group</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × u64), <span class="var">level</span>: u64, <span class="var">g</span>: u64): <span class="ty">List</span>(u64 × u64) × <span class="ty">List</span>(u64 × u64) ! {overflow} {
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L35" href="#L35">35</a>    <span class="ty">Nil</span> =&gt; #(<span class="ty">Nil</span>, <span class="ty">Nil</span>)
+<a class="ln" id="L36" href="#L36">36</a>    <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">if</span> <a href="#L21"><span class="fn">digit</span></a>(x.fst, level) == g { <span class="kw">let</span> more := <a href="#L33"><span class="fn">take_group</span></a>(rest, level, g); #(<span class="ty">Cons</span>(x, more.fst), more.snd) } <span class="kw">else</span> { #(<span class="ty">Nil</span>, xs) }
+<a class="ln" id="L37" href="#L37">37</a>  }
+<a class="ln" id="L38" href="#L38">38</a>}
+<a class="ln" id="L39" href="#L39">39</a><span class="kw">fn</span> <span class="fn">put_leaf</span>(<span class="var">old</span>: <span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>), <span class="var">changes</span>: <span class="ty">List</span>(u64 × u64)): <span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>) ! {div, overflow} {
+<a class="ln" id="L40" href="#L40">40</a>  <span class="kw">var</span> ws: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L41" href="#L41">41</a>  <span class="kw">match</span> old { <span class="ty">Some</span>(l) =&gt; <a href="../../../totes/store2/src/chunk.taut.html#L45"><span class="fn">copy_into</span></a>(&amp;<span class="kw">mut</span> ws, &amp;l.words, <span class="num">0</span>, <span class="num">64</span>), <span class="ty">None</span> =&gt; { <span class="kw">var</span> i: u64 := <span class="num">0</span>; <span class="kw">while</span> i &lt; <span class="num">64</span> { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> ws, <span class="num">0</span>); i := i + <span class="num">1</span> } } }
+<a class="ln" id="L42" href="#L42">42</a>  <span class="kw">var</span> rest := changes
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L44" href="#L44">44</a>  <span class="kw">while</span> more { <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }, <span class="ty">Cons</span>(c, tail) =&gt; { <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> ws, <a href="#L21"><span class="fn">digit</span></a>(c.fst, <span class="num">0</span>)) { <span class="ty">Some</span>(w) =&gt; { *w := c.snd }, <span class="ty">None</span> =&gt; {} }; rest := tail } } }
+<a class="ln" id="L45" href="#L45">45</a>  <span class="kw">var</span> live := <span class="kw">false</span>
+<a class="ln" id="L46" href="#L46">46</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L47" href="#L47">47</a>  <span class="kw">while</span> <span class="fn">not</span>(live) &amp;&amp; i &lt; <span class="num">64</span> { live := <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;ws, i) != <span class="num">0</span>; i := i + <span class="num">1</span> }
+<a class="ln" id="L48" href="#L48">48</a>  <span class="kw">if</span> live { <span class="ty">Some</span>(<span class="ty">IxNode</span> { kids: &amp;rc <span class="fn">Vec::new</span>(), words: &amp;rc ws }) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L49" href="#L49">49</a>}
+<a class="ln" id="L50" href="#L50">50</a><span class="com">// The node at `level` with `changes` (ascending IDs under it) put in; None</span>
+<a class="ln" id="L51" href="#L51">51</a><span class="com">// when nothing is left under it. `keep` keeps an empty node (the root).</span>
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">fn</span> <span class="fn">put</span>(<span class="var">old</span>: <span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>), <span class="var">changes</span>: <span class="ty">List</span>(u64 × u64), <span class="var">level</span>: u64, <span class="var">keep</span>: <span class="ty">Bool</span>): <span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>) ! {div, overflow} {
+<a class="ln" id="L53" href="#L53">53</a>  <span class="kw">if</span> level == <span class="num">0</span> { <a href="#L39"><span class="fn">put_leaf</span></a>(old, changes) } <span class="kw">else</span> {
+<a class="ln" id="L54" href="#L54">54</a>    <span class="kw">var</span> kids: <span class="ty">Vec</span>(<span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>)) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L55" href="#L55">55</a>    <span class="kw">var</span> rest := changes
+<a class="ln" id="L56" href="#L56">56</a>    <span class="kw">var</span> any := <span class="kw">false</span>
+<a class="ln" id="L57" href="#L57">57</a>    <span class="kw">var</span> g: u64 := <span class="num">0</span>
+<a class="ln" id="L58" href="#L58">58</a>    <span class="kw">while</span> g &lt; <span class="num">64</span> {
+<a class="ln" id="L59" href="#L59">59</a>      <span class="kw">let</span> before: <span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>) := <span class="kw">match</span> old { <span class="ty">Some</span>(n) =&gt; <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;n.kids, g) { <span class="ty">Some</span>(c) =&gt; c, <span class="ty">None</span> =&gt; <span class="ty">None</span> }, <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L60" href="#L60">60</a>      <span class="kw">let</span> child: <span class="ty">Option</span>(<a href="#L15"><span class="ty">IxNode</span></a>) := <span class="kw">match</span> rest {
+<a class="ln" id="L61" href="#L61">61</a>        <span class="ty">Cons</span>(x, _) =&gt; <span class="kw">if</span> <a href="#L21"><span class="fn">digit</span></a>(x.fst, level) == g { <span class="kw">let</span> split := <a href="#L33"><span class="fn">take_group</span></a>(rest, level, g); rest := split.snd; <a href="#L52"><span class="fn">put</span></a>(before, split.fst, level - <span class="num">1</span>, <span class="kw">false</span>) } <span class="kw">else</span> { before }
+<a class="ln" id="L62" href="#L62">62</a>        <span class="ty">Nil</span> =&gt; before
+<a class="ln" id="L63" href="#L63">63</a>      }
+<a class="ln" id="L64" href="#L64">64</a>      <span class="kw">match</span> child { <span class="ty">Some</span>(_) =&gt; { any := <span class="kw">true</span> }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L65" href="#L65">65</a>      <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> kids, child)
+<a class="ln" id="L66" href="#L66">66</a>      g := g + <span class="num">1</span>
+<a class="ln" id="L67" href="#L67">67</a>    }
+<a class="ln" id="L68" href="#L68">68</a>    <span class="kw">if</span> any || keep { <span class="ty">Some</span>(<span class="ty">IxNode</span> { kids: &amp;rc kids, words: &amp;rc <span class="fn">Vec::new</span>() }) } <span class="kw">else</span> { <span class="ty">None</span> }
+<a class="ln" id="L69" href="#L69">69</a>  }
+<a class="ln" id="L70" href="#L70">70</a>}
+<a class="ln" id="L71" href="#L71">71</a><span class="kw">fn</span> <span class="fn">last_id</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64 × u64)): u64 { <span class="kw">match</span> xs { <span class="ty">Nil</span> =&gt; <span class="num">0</span>, <span class="ty">Cons</span>(x, rest) =&gt; <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; x.fst, _ =&gt; <a href="#L71"><span class="fn">last_id</span></a>(rest) } } }
+<a class="ln" id="L72" href="#L72">72</a><span class="kw">fn</span> <span class="fn">has_kid</span>(<span class="var">n</span>: &amp;<a href="#L15"><span class="ty">IxNode</span></a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L73" href="#L73">73</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L74" href="#L74">74</a>  <span class="kw">var</span> any := <span class="kw">false</span>
+<a class="ln" id="L75" href="#L75">75</a>  <span class="kw">while</span> <span class="fn">not</span>(any) &amp;&amp; i &lt; <a href="../../../totes/store2/src/nodes.taut.html#L10"><span class="fn">size</span></a>(&amp;n.kids) { <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;n.kids, i) { <span class="ty">Some</span>(<span class="ty">Some</span>(_)) =&gt; { any := <span class="kw">true</span> }, _ =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L76" href="#L76">76</a>  any
+<a class="ln" id="L77" href="#L77">77</a>}
+<a class="ln" id="L78" href="#L78">78</a><span class="com">// All `changes` (ascending IDs, each once) in one path copy.</span>
+<a class="ln" id="L79" href="#L79">79</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">set_positions</span>(<span class="var">ix</span>: &amp;<a href="#L16"><span class="ty">IdIndex</span></a>, <span class="var">changes</span>: <span class="ty">List</span>(u64 × u64)): <span class="ty">Result</span>(<a href="#L16"><span class="ty">IdIndex</span></a>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L80" href="#L80">80</a>  <span class="kw">let</span> top := <a href="#L71"><span class="fn">last_id</span></a>(changes)
+<a class="ln" id="L81" href="#L81">81</a>  <span class="kw">var</span> height := ix.height
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">var</span> root := <span class="ty">IxNode</span> { kids: ix.root.kids, words: ix.root.words }
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">while</span> <span class="fn">not</span>(<a href="#L23"><span class="fn">covers</span></a>(height, top)) {
+<a class="ln" id="L84" href="#L84">84</a>    <span class="kw">var</span> kids := <a href="#L19"><span class="fn">none_kids</span></a>()
+<a class="ln" id="L85" href="#L85">85</a>    <span class="kw">if</span> <a href="#L72"><span class="fn">has_kid</span></a>(&amp;root) { <span class="kw">match</span> <span class="fn">Vec::get_mut</span>(&amp;<span class="kw">mut</span> kids, <span class="num">0</span>) { <span class="ty">Some</span>(k) =&gt; { *k := <span class="ty">Some</span>(root) }, <span class="ty">None</span> =&gt; {} } }
+<a class="ln" id="L86" href="#L86">86</a>    root := <span class="ty">IxNode</span> { kids: &amp;rc kids, words: &amp;rc <span class="fn">Vec::new</span>() }
+<a class="ln" id="L87" href="#L87">87</a>    height := height + <span class="num">1</span>
+<a class="ln" id="L88" href="#L88">88</a>  }
+<a class="ln" id="L89" href="#L89">89</a>  <span class="kw">match</span> changes {
+<a class="ln" id="L90" href="#L90">90</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="ty">IdIndex</span> { height: height, root: root })
+<a class="ln" id="L91" href="#L91">91</a>    _ =&gt; <span class="kw">match</span> <a href="#L52"><span class="fn">put</span></a>(<span class="ty">Some</span>(root), changes, height, <span class="kw">true</span>) {
+<a class="ln" id="L92" href="#L92">92</a>      <span class="ty">Some</span>(r) =&gt; <span class="ty">Ok</span>(<span class="ty">IdIndex</span> { height: height, root: r })
+<a class="ln" id="L93" href="#L93">93</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;ID index lost its root&quot;</span>)
+<a class="ln" id="L94" href="#L94">94</a>    }
+<a class="ln" id="L95" href="#L95">95</a>  }
+<a class="ln" id="L96" href="#L96">96</a>}
+<a class="ln" id="L97" href="#L97">97</a><span class="kw">fn</span> <span class="fn">count_under</span>(<span class="var">n</span>: &amp;<a href="#L15"><span class="ty">IxNode</span></a>, <span class="var">level</span>: u64, <span class="var">leaves</span>: &amp;<span class="kw">mut</span> u64, <span class="var">nodes</span>: &amp;<span class="kw">mut</span> u64): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L99" href="#L99">99</a>  <span class="kw">while</span> i &lt; <span class="num">64</span> {
+<a class="ln" id="L100" href="#L100">100</a>    <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;n.kids, i) {
+<a class="ln" id="L101" href="#L101">101</a>      <span class="ty">Some</span>(<span class="ty">Some</span>(c)) =&gt; <span class="kw">if</span> level == <span class="num">1</span> { *leaves := leaves + <span class="num">1</span> } <span class="kw">else</span> { *nodes := nodes + <span class="num">1</span>; <a href="#L97"><span class="fn">count_under</span></a>(&amp;c, level - <span class="num">1</span>, &amp;<span class="kw">mut</span> leaves, &amp;<span class="kw">mut</span> nodes) }
+<a class="ln" id="L102" href="#L102">102</a>      _ =&gt; {}
+<a class="ln" id="L103" href="#L103">103</a>    }
+<a class="ln" id="L104" href="#L104">104</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L105" href="#L105">105</a>  }
+<a class="ln" id="L106" href="#L106">106</a>}
+<a class="ln" id="L107" href="#L107">107</a><span class="com">// (leaves, nodes) of the index (the root not counted), for the audit and</span>
+<a class="ln" id="L108" href="#L108">108</a><span class="com">// the tests of leaf release.</span>
+<a class="ln" id="L109" href="#L109">109</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">index_nodes</span>(<span class="var">ix</span>: &amp;<a href="#L16"><span class="ty">IdIndex</span></a>): u64 × u64 ! {div, overflow} {
+<a class="ln" id="L110" href="#L110">110</a>  <span class="kw">var</span> leaves: u64 := <span class="num">0</span>
+<a class="ln" id="L111" href="#L111">111</a>  <span class="kw">var</span> nodes: u64 := <span class="num">0</span>
+<a class="ln" id="L112" href="#L112">112</a>  <a href="#L97"><span class="fn">count_under</span></a>(&amp;ix.root, ix.height, &amp;<span class="kw">mut</span> leaves, &amp;<span class="kw">mut</span> nodes)
+<a class="ln" id="L113" href="#L113">113</a>  #(leaves, nodes)
+<a class="ln" id="L114" href="#L114">114</a>}
+<a class="ln" id="L115" href="#L115">115</a><span class="kw">fn</span> <span class="fn">entries_under</span>(<span class="var">n</span>: &amp;<a href="#L15"><span class="ty">IxNode</span></a>, <span class="var">level</span>: u64, <span class="var">base</span>: u64, <span class="var">out</span>: &amp;<span class="kw">mut</span> <span class="ty">List</span>(u64 × u64)): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L116" href="#L116">116</a>  <span class="kw">var</span> i: u64 := <span class="num">64</span>
+<a class="ln" id="L117" href="#L117">117</a>  <span class="kw">while</span> i &gt; <span class="num">0</span> {
+<a class="ln" id="L118" href="#L118">118</a>    i := i - <span class="num">1</span>
+<a class="ln" id="L119" href="#L119">119</a>    <span class="kw">if</span> level == <span class="num">0</span> {
+<a class="ln" id="L120" href="#L120">120</a>      <span class="kw">let</span> pos := <a href="../../../totes/store2/src/value.taut.html#L21"><span class="fn">word_at</span></a>(&amp;n.words, i)
+<a class="ln" id="L121" href="#L121">121</a>      <span class="kw">if</span> pos != <span class="num">0</span> { *out := <span class="ty">Cons</span>(#(base + i, pos), out) }
+<a class="ln" id="L122" href="#L122">122</a>    } <span class="kw">else</span> {
+<a class="ln" id="L123" href="#L123">123</a>      <span class="kw">match</span> <a href="../../../totes/store2/src/nodes.taut.html#L9"><span class="fn">at</span></a>(&amp;n.kids, i) { <span class="ty">Some</span>(<span class="ty">Some</span>(c)) =&gt; <a href="#L115"><span class="fn">entries_under</span></a>(&amp;c, level - <span class="num">1</span>, base + <span class="fn">U64::shl</span>(i, <span class="num">6</span> * level), &amp;<span class="kw">mut</span> out), _ =&gt; {} }
+<a class="ln" id="L124" href="#L124">124</a>    }
+<a class="ln" id="L125" href="#L125">125</a>  }
+<a class="ln" id="L126" href="#L126">126</a>}
+<a class="ln" id="L127" href="#L127">127</a><span class="com">// Every (ID, position) the index holds, ascending IDs.</span>
+<a class="ln" id="L128" href="#L128">128</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">index_entries</span>(<span class="var">ix</span>: &amp;<a href="#L16"><span class="ty">IdIndex</span></a>): <span class="ty">List</span>(u64 × u64) ! {div, overflow} {
+<a class="ln" id="L129" href="#L129">129</a>  <span class="kw">var</span> out: <span class="ty">List</span>(u64 × u64) := <span class="ty">Nil</span>
+<a class="ln" id="L130" href="#L130">130</a>  <a href="#L115"><span class="fn">entries_under</span></a>(&amp;ix.root, ix.height, <span class="num">0</span>, &amp;<span class="kw">mut</span> out)
+<a class="ln" id="L131" href="#L131">131</a>  out
+<a class="ln" id="L132" href="#L132">132</a>}
+</code></pre>
+</html>

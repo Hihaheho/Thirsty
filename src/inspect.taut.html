@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>src/inspect.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../index.html">index</a> / src/inspect.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a><span class="kw">import</span> std::list
+<a class="ln" id="L4" href="#L4">4</a><span class="kw">import</span> repr::pages { <span class="ty">Heap</span> }
+<a class="ln" id="L5" href="#L5">5</a><span class="kw">import</span> repr::types { <span class="ty">Types</span>, at }
+<a class="ln" id="L6" href="#L6">6</a><span class="kw">import</span> repr::view { <span class="ty">Handle</span> }
+<a class="ln" id="L7" href="#L7">7</a><span class="kw">import</span> <span class="str">&quot;stores/worlds.taut&quot;</span> { <span class="ty">Numbering</span>, <span class="ty">WorldStore</span>, store_primary }
+<a class="ln" id="L8" href="#L8">8</a><span class="kw">import</span> <span class="str">&quot;stores/saved.taut&quot;</span> { <span class="ty">SavedCell</span>, <span class="ty">SavedRow</span>, export_namespace }
+<a class="ln" id="L9" href="#L9">9</a><span class="kw">import</span> <span class="str">&quot;registration.taut&quot;</span> { <span class="ty">WorldPool</span> }
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">import</span> <span class="str">&quot;engine.taut&quot;</span> { <span class="ty">Engine</span>, <span class="ty">Realm</span>, image }
+<a class="ln" id="L11" href="#L11">11</a><span class="kw">import</span> <span class="str">&quot;across.taut&quot;</span> { observations_text }
+<a class="ln" id="L12" href="#L12">12</a><span class="kw">import</span> <span class="str">&quot;placement.taut&quot;</span> { <span class="ty">EntityBinding</span>, authored_key }
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">import</span> <span class="str">&quot;text.taut&quot;</span> { render_value }
+<a class="ln" id="L14" href="#L14">14</a>
+<a class="ln" id="L15" href="#L15">15</a><span class="com">// The text of the worlds (`--dump`), read from the store; the files of</span>
+<a class="ln" id="L16" href="#L16">16</a><span class="com">// tests/references/ hold this text. Each namespace, its</span>
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// entities in the store's order (archetypes as they first appeared, rows as</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// they were added) with their components in the order of their type</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="com">// numbers, then its State values.</span>
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">fn</span> <span class="fn">rendered</span>(<span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">x</span>: <span class="ty">Handle</span>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} { <a href="../src/text.taut.html#L102"><span class="fn">render_value</span></a>(&amp;h.mem, &amp;ts, x.ty, x.addr) }
+<a class="ln" id="L22" href="#L22">22</a>
+<a class="ln" id="L23" href="#L23">23</a><span class="kw">fn</span> <span class="fn">entity_lines</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/stores/saved.taut.html#L24"><span class="ty">SavedRow</span></a>(<span class="ty">Text</span>)), <span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L34"><span class="ty">EntityBinding</span></a>)): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L24" href="#L24">24</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L25" href="#L25">25</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L26" href="#L26">26</a>    <span class="ty">Cons</span>(x, rest) =&gt; {
+<a class="ln" id="L27" href="#L27">27</a>      <span class="kw">let</span> tail := <a href="#L23"><span class="fn">entity_lines</span></a>(rest, bindings)
+<a class="ln" id="L28" href="#L28">28</a>      <span class="kw">match</span> x {
+<a class="ln" id="L29" href="#L29">29</a>        <span class="ty">RowArchetype</span>(_) =&gt; tail
+<a class="ln" id="L30" href="#L30">30</a>        <span class="ty">RowEntity</span>(id) =&gt; <span class="ty">Cons</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;  &quot;</span>, <span class="kw">match</span> <a href="../src/placement.taut.html#L44"><span class="fn">authored_key</span></a>(bindings, id) { <span class="ty">None</span> =&gt; <span class="str">&quot;entity&quot;</span>, <span class="ty">Some</span>(name) =&gt; name }, <span class="str">&quot; id=&quot;</span>, <span class="fn">Text::of_u64</span>(id), <span class="str">&quot;\n&quot;</span>]), tail)
+<a class="ln" id="L31" href="#L31">31</a>        <span class="ty">RowComponent</span>(key, version, value) =&gt; <span class="ty">Cons</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;    &quot;</span>, key.id, <span class="str">&quot; v&quot;</span>, <span class="fn">Text::of_u64</span>(version), <span class="str">&quot; &quot;</span>, value, <span class="str">&quot;\n&quot;</span>]), tail)
+<a class="ln" id="L32" href="#L32">32</a>      }
+<a class="ln" id="L33" href="#L33">33</a>    }
+<a class="ln" id="L34" href="#L34">34</a>  }
+<a class="ln" id="L35" href="#L35">35</a>}
+<a class="ln" id="L36" href="#L36">36</a>
+<a class="ln" id="L37" href="#L37">37</a><span class="com">// State cells as `state OWNER TYPE` and WorldState cells as `world_state TYPE`.</span>
+<a class="ln" id="L38" href="#L38">38</a><span class="kw">fn</span> <span class="fn">state_lines</span>(<span class="var">xs</span>: <span class="ty">List</span>(<a href="../src/stores/saved.taut.html#L25"><span class="ty">SavedCell</span></a>(<span class="ty">Text</span>))): <span class="ty">List</span>(<span class="ty">Text</span>) ! {div} {
+<a class="ln" id="L39" href="#L39">39</a>  <span class="kw">match</span> xs {
+<a class="ln" id="L40" href="#L40">40</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>
+<a class="ln" id="L41" href="#L41">41</a>    <span class="ty">Cons</span>(s, rest) =&gt; {
+<a class="ln" id="L42" href="#L42">42</a>      <span class="kw">let</span> head := <span class="kw">if</span> s.owner == <span class="str">&quot;&quot;</span> { <span class="fn">concat</span>(<span class="str">&quot;  world_state &quot;</span>, s.key.id) } <span class="kw">else</span> { <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [<span class="str">&quot;  state &quot;</span>, s.owner, <span class="str">&quot; &quot;</span>, s.key.id]) }
+<a class="ln" id="L43" href="#L43">43</a>      <span class="ty">Cons</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [head, <span class="str">&quot; v&quot;</span>, <span class="fn">Text::of_u64</span>(s.version), <span class="str">&quot; &quot;</span>, s.value, <span class="str">&quot;\n&quot;</span>]), <a href="#L38"><span class="fn">state_lines</span></a>(rest))
+<a class="ln" id="L44" href="#L44">44</a>    }
+<a class="ln" id="L45" href="#L45">45</a>  }
+<a class="ln" id="L46" href="#L46">46</a>}
+<a class="ln" id="L47" href="#L47">47</a>
+<a class="ln" id="L48" href="#L48">48</a><span class="kw">fn</span> <span class="fn">namespace_text</span>(
+<a class="ln" id="L49" href="#L49">49</a>  <span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L34"><span class="ty">EntityBinding</span></a>), <span class="var">name</span>: <span class="ty">Text</span>, <span class="var">slot</span>: u64, <span class="var">paused</span>: <span class="ty">Bool</span>
+<a class="ln" id="L50" href="#L50">50</a>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L51" href="#L51">51</a>  <span class="kw">match</span> <a href="../src/stores/saved.taut.html#L93"><span class="fn">export_namespace</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, slot, <a href="#L21">rendered</a>) {
+<a class="ln" id="L52" href="#L52">52</a>    <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L53" href="#L53">53</a>    <span class="ty">Some</span>(<span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L54" href="#L54">54</a>    <span class="ty">Some</span>(<span class="ty">Ok</span>(x)) =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, [
+<a class="ln" id="L55" href="#L55">55</a>      <span class="str">&quot;namespace &quot;</span>, name, <span class="str">&quot; slot=&quot;</span>, <span class="fn">Text::of_u64</span>(slot), <span class="str">&quot; tick=&quot;</span>, <span class="fn">Text::of_i64</span>(x.tick),
+<a class="ln" id="L56" href="#L56">56</a>      <span class="kw">if</span> slot == <a href="../src/stores/worlds.taut.html#L82"><span class="fn">store_primary</span></a>(&amp;w) { <span class="str">&quot; primary&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;&quot;</span> }, <span class="kw">if</span> x.active { <span class="str">&quot; active&quot;</span> } <span class="kw">else</span> { <span class="str">&quot; inactive&quot;</span> },
+<a class="ln" id="L57" href="#L57">57</a>      <span class="kw">if</span> paused { <span class="str">&quot; paused&quot;</span> } <span class="kw">else</span> { <span class="str">&quot;&quot;</span> }, <span class="str">&quot;\n&quot;</span>,
+<a class="ln" id="L58" href="#L58">58</a>      <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, <a href="#L23"><span class="fn">entity_lines</span></a>(x.rows, bindings)), <span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, <a href="#L38"><span class="fn">state_lines</span></a>(x.cells))
+<a class="ln" id="L59" href="#L59">59</a>    ]))
+<a class="ln" id="L60" href="#L60">60</a>  }
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">fn</span> <span class="fn">namespaces_text</span>(
+<a class="ln" id="L64" href="#L64">64</a>  <span class="var">h</span>: &amp;<span class="ty">Heap</span>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>, <span class="var">im</span>: &amp;<a href="../src/stores/worlds.taut.html#L42"><span class="ty">Numbering</span></a>, <span class="var">w</span>: &amp;<a href="../src/stores/worlds.taut.html#L33"><span class="ty">WorldStore</span></a>, <span class="var">bindings</span>: &amp;<span class="ty">List</span>(<a href="../src/placement.taut.html#L34"><span class="ty">EntityBinding</span></a>), <span class="var">names</span>: <span class="ty">List</span>(<span class="ty">Text</span>), <span class="var">slot</span>: u64, <span class="var">paused</span>: <span class="ty">Bool</span>
+<a class="ln" id="L65" href="#L65">65</a>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L66" href="#L66">66</a>  <span class="kw">match</span> names {
+<a class="ln" id="L67" href="#L67">67</a>    <span class="ty">Nil</span> =&gt; <span class="ty">Ok</span>(<span class="str">&quot;&quot;</span>)
+<a class="ln" id="L68" href="#L68">68</a>    <span class="ty">Cons</span>(name, rest) =&gt; <span class="kw">match</span> #(<a href="#L48"><span class="fn">namespace_text</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, bindings, name, slot, paused), <a href="#L63"><span class="fn">namespaces_text</span></a>(&amp;h, &amp;ts, &amp;im, &amp;w, bindings, rest, slot + <span class="num">1</span>, paused)) {
+<a class="ln" id="L69" href="#L69">69</a>      #(<span class="ty">Ok</span>(one), <span class="ty">Ok</span>(more)) =&gt; <span class="ty">Ok</span>(<span class="fn">concat</span>(one, more))
+<a class="ln" id="L70" href="#L70">70</a>      #(<span class="ty">Err</span>(e), _) | #(_, <span class="ty">Err</span>(e)) =&gt; <span class="ty">Err</span>(e)
+<a class="ln" id="L71" href="#L71">71</a>    }
+<a class="ln" id="L72" href="#L72">72</a>  }
+<a class="ln" id="L73" href="#L73">73</a>}
+<a class="ln" id="L74" href="#L74">74</a>
+<a class="ln" id="L75" href="#L75">75</a><span class="kw">fn</span> <span class="fn">names_of_world</span>(<span class="var">ws</span>: <span class="ty">List</span>(<a href="../src/registration.taut.html#L17"><span class="ty">WorldPool</span></a>), <span class="var">id</span>: <span class="ty">Text</span>): <span class="ty">List</span>(<span class="ty">Text</span>) {
+<a class="ln" id="L76" href="#L76">76</a>  <span class="kw">match</span> ws { <span class="ty">Nil</span> =&gt; <span class="ty">Nil</span>, <span class="ty">Cons</span>(w, t) =&gt; <span class="kw">if</span> w.id == id { w.names } <span class="kw">else</span> { <a href="#L75"><span class="fn">names_of_world</span></a>(t, id) } }
+<a class="ln" id="L77" href="#L77">77</a>}
+<a class="ln" id="L78" href="#L78">78</a>
+<a class="ln" id="L79" href="#L79">79</a><span class="com">// The namespaces of `main`, then those of the other worlds in registration</span>
+<a class="ln" id="L80" href="#L80">80</a><span class="com">// order; a paused world other than `main` says so on each of its namespaces.</span>
+<a class="ln" id="L81" href="#L81">81</a><span class="kw">fn</span> <span class="fn">worlds_text</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>, <span class="var">ts</span>: &amp;<span class="ty">Types</span>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L82" href="#L82">82</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L83" href="#L83">83</a>  <span class="kw">var</span> parts: <span class="ty">List</span>(<span class="ty">Text</span>) := <span class="ty">Nil</span>
+<a class="ln" id="L84" href="#L84">84</a>  <span class="kw">var</span> failure: <span class="ty">Option</span>(<span class="ty">Text</span>) := <span class="ty">None</span>
+<a class="ln" id="L85" href="#L85">85</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;e.worlds) &amp;&amp; failure == <span class="ty">None</span> {
+<a class="ln" id="L86" href="#L86">86</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;e.worlds, i) {
+<a class="ln" id="L87" href="#L87">87</a>      <span class="ty">None</span> =&gt; {}
+<a class="ln" id="L88" href="#L88">88</a>      <span class="ty">Some</span>(r) =&gt; {
+<a class="ln" id="L89" href="#L89">89</a>        <span class="kw">let</span> names := <span class="kw">if</span> i == <span class="num">0</span> { e.program.project.names } <span class="kw">else</span> { <a href="#L75"><span class="fn">names_of_world</span></a>(e.program.registered.worlds, r.id) }
+<a class="ln" id="L90" href="#L90">90</a>        <span class="kw">match</span> <a href="#L63"><span class="fn">namespaces_text</span></a>(&amp;e.heap, &amp;ts, &amp;e.generation.map, &amp;r.named, &amp;e.bindings, names, <span class="num">0</span>, i != <span class="num">0</span> &amp;&amp; r.paused) {
+<a class="ln" id="L91" href="#L91">91</a>          <span class="ty">Ok</span>(t) =&gt; { parts := <span class="ty">Cons</span>(t, parts) }
+<a class="ln" id="L92" href="#L92">92</a>          <span class="ty">Err</span>(m) =&gt; { failure := <span class="ty">Some</span>(m) }
+<a class="ln" id="L93" href="#L93">93</a>        }
+<a class="ln" id="L94" href="#L94">94</a>      }
+<a class="ln" id="L95" href="#L95">95</a>    }
+<a class="ln" id="L96" href="#L96">96</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L97" href="#L97">97</a>  }
+<a class="ln" id="L98" href="#L98">98</a>  <span class="kw">match</span> failure { <span class="ty">Some</span>(m) =&gt; <span class="ty">Err</span>(m), <span class="ty">None</span> =&gt; <span class="ty">Ok</span>(<span class="fn">Text::join</span>(<span class="str">&quot;&quot;</span>, <span class="fn">List::reverse</span>(parts))) }
+<a class="ln" id="L99" href="#L99">99</a>}
+<a class="ln" id="L100" href="#L100">100</a>
+<a class="ln" id="L101" href="#L101">101</a><span class="com">// The worlds, then what the systems read in the last step that tools show.</span>
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">inspect_world</span>(<span class="var">e</span>: &amp;<a href="../src/engine.taut.html#L98"><span class="ty">Engine</span></a>): <span class="ty">Result</span>(<span class="ty">Text</span>, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L103" href="#L103">103</a>  <span class="kw">match</span> <a href="../src/engine.taut.html#L686"><span class="fn">image</span></a>(&amp;e) {
+<a class="ln" id="L104" href="#L104">104</a>    <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;the generation in use has no image&quot;</span>)
+<a class="ln" id="L105" href="#L105">105</a>    <span class="ty">Some</span>(img) =&gt; <span class="kw">match</span> <a href="#L81"><span class="fn">worlds_text</span></a>(&amp;e, &amp;img.types) {
+<a class="ln" id="L106" href="#L106">106</a>      <span class="ty">Ok</span>(worlds) =&gt; <span class="ty">Ok</span>(<span class="fn">concat</span>(worlds, <a href="../src/across.taut.html#L249"><span class="fn">observations_text</span></a>(&amp;e)))
+<a class="ln" id="L107" href="#L107">107</a>      <span class="ty">Err</span>(m) =&gt; <span class="ty">Err</span>(m)
+<a class="ln" id="L108" href="#L108">108</a>    }
+<a class="ln" id="L109" href="#L109">109</a>  }
+<a class="ln" id="L110" href="#L110">110</a>}
+</code></pre>
+</html>

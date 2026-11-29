@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>totes/store2/src/value.taut</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6e7781;--kw:#cf222e;--str:#0a3069;--num:#0550ae;--com:#6e7781;--mac:#8250df;--ty:#953800;--fn:#6639ba;--var:#116329;--op:#0550ae;--link:#0969da;--sel:#fff8c5}@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--mut:#7d8590;--kw:#ff7b72;--str:#a5d6ff;--num:#79c0ff;--com:#8b949e;--mac:#d2a8ff;--ty:#ffa657;--fn:#d2a8ff;--var:#7ee787;--op:#79c0ff;--link:#58a6ff;--sel:#3a3000}}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}nav,main{padding:8px 16px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}pre{margin:0;padding:8px 0;font:13px/1.5 ui-monospace,monospace;overflow-x:auto}pre a{color:inherit}pre a[href^="#"],pre a[href*=".html"]{text-decoration:underline dotted}.ln{display:inline-block;width:5ch;margin-right:2ch;text-align:right;color:var(--mut);user-select:none;text-decoration:none!important}.ln:target{background:var(--sel)}.kw{color:var(--kw)}.str{color:var(--str)}.num{color:var(--num)}.com{color:var(--com)}.mac{color:var(--mac)}.ty{color:var(--ty)}.fn{color:var(--fn)}.var{color:var(--var)}.op{color:var(--op)}ul{list-style:none;padding-left:0}li li{padding-left:2ch}.kind{color:var(--mut)}</style>
+<nav><a href="../../../index.html">index</a> / totes/store2/src/value.taut</nav>
+<pre><code><a class="ln" id="L1" href="#L1">1</a><span class="kw">import</span> std::text_ops
+<a class="ln" id="L2" href="#L2">2</a><span class="kw">import</span> std::base
+<a class="ln" id="L3" href="#L3">3</a>
+<a class="ln" id="L4" href="#L4">4</a><span class="com">// A component or State value as the store receives and returns it: the row</span>
+<a class="ln" id="L5" href="#L5">5</a><span class="com">// words of its type, and the words of every box the row reaches, laid out</span>
+<a class="ln" id="L6" href="#L6">6</a><span class="com">// in one block (`blob`). A box word in `words`, or inside the blob, holds an</span>
+<a class="ln" id="L7" href="#L7">7</a><span class="com">// offset into the blob, so the value can be moved by copying: the store</span>
+<a class="ln" id="L8" href="#L8">8</a><span class="com">// never looks inside a blob. Turning a VM heap value into this form (and</span>
+<a class="ln" id="L9" href="#L9">9</a><span class="com">// back) is the caller's work; the store only keeps the blob beside the row.</span>
+<a class="ln" id="L10" href="#L10">10</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Value</span> { words: &amp;rc <span class="ty">Vec</span>(u64), blob: &amp;rc <span class="ty">Vec</span>(u64) }
+<a class="ln" id="L11" href="#L11">11</a><span class="com">// Per type: row words, and whether a value of it can own boxes (a type that</span>
+<a class="ln" id="L12" href="#L12">12</a><span class="com">// cannot never carries a blob, and its chunks have no box segments).</span>
+<a class="ln" id="L13" href="#L13">13</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Layout</span> { words: u64, boxed: <span class="ty">Bool</span> }
+<a class="ln" id="L14" href="#L14">14</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">TypeKey</span> { id: <span class="ty">Text</span>, version: <span class="ty">Nat</span> }
+<a class="ln" id="L15" href="#L15">15</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">TypeInfo</span> { key: <a href="#L14"><span class="ty">TypeKey</span></a>, layout: <a href="#L13"><span class="ty">Layout</span></a> }
+<a class="ln" id="L16" href="#L16">16</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">StateSlot</span> { owner: <span class="ty">Text</span>, ty: u64 }
+<a class="ln" id="L17" href="#L17">17</a><span class="com">// World type numbers and State slots, issued in registration order. Worlds</span>
+<a class="ln" id="L18" href="#L18">18</a><span class="com">// that sync must have issued the same numbers (`numbering_extends`).</span>
+<a class="ln" id="L19" href="#L19">19</a><span class="kw">pub(open)</span> <span class="kw">struct</span> <span class="ty">Registry</span> { types: <span class="ty">Vec</span>(<a href="#L15"><span class="ty">TypeInfo</span></a>), states: <span class="ty">Vec</span>(<a href="#L16"><span class="ty">StateSlot</span></a>) }
+<a class="ln" id="L20" href="#L20">20</a>
+<a class="ln" id="L21" href="#L21">21</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">word_at</span>(<span class="var">v</span>: &amp;<span class="ty">Vec</span>(u64), <span class="var">i</span>: u64): u64 { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;v, i) { <span class="ty">Some</span>(w) =&gt; <span class="fn">U64::or</span>(w, <span class="num">0</span>), <span class="ty">None</span> =&gt; <span class="num">0</span> } }
+<a class="ln" id="L22" href="#L22">22</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">vec_of</span>(<span class="var">xs</span>: <span class="ty">List</span>(u64)): <span class="ty">Vec</span>(u64) ! {div} {
+<a class="ln" id="L23" href="#L23">23</a>  <span class="kw">var</span> v: <span class="ty">Vec</span>(u64) := <span class="fn">Vec::new</span>()
+<a class="ln" id="L24" href="#L24">24</a>  <span class="kw">var</span> rest := xs
+<a class="ln" id="L25" href="#L25">25</a>  <span class="kw">var</span> more := <span class="kw">true</span>
+<a class="ln" id="L26" href="#L26">26</a>  <span class="kw">while</span> more { <span class="kw">match</span> rest { <span class="ty">Nil</span> =&gt; { more := <span class="kw">false</span> }, <span class="ty">Cons</span>(x, tail) =&gt; { <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> v, x); rest := tail } } }
+<a class="ln" id="L27" href="#L27">27</a>  v
+<a class="ln" id="L28" href="#L28">28</a>}
+<a class="ln" id="L29" href="#L29">29</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">value_of</span>(<span class="var">words</span>: <span class="ty">List</span>(u64), <span class="var">blob</span>: <span class="ty">List</span>(u64)): <a href="#L10"><span class="ty">Value</span></a> ! {div} { <span class="ty">Value</span> { words: &amp;rc <a href="#L22"><span class="fn">vec_of</span></a>(words), blob: &amp;rc <a href="#L22"><span class="fn">vec_of</span></a>(blob) } }
+<a class="ln" id="L30" href="#L30">30</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">first_word</span>(<span class="var">v</span>: &amp;<a href="#L10"><span class="ty">Value</span></a>): u64 { <a href="#L21"><span class="fn">word_at</span></a>(&amp;v.words, <span class="num">0</span>) }
+<a class="ln" id="L31" href="#L31">31</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">words_list</span>(<span class="var">v</span>: &amp;<span class="ty">Vec</span>(u64)): <span class="ty">List</span>(u64) ! {div, overflow} {
+<a class="ln" id="L32" href="#L32">32</a>  <span class="kw">var</span> n := <span class="fn">Vec::len</span>(&amp;v)
+<a class="ln" id="L33" href="#L33">33</a>  <span class="kw">var</span> out: <span class="ty">List</span>(u64) := <span class="ty">Nil</span>
+<a class="ln" id="L34" href="#L34">34</a>  <span class="kw">while</span> n &gt; <span class="num">0</span> { n := n - <span class="num">1</span>; out := <span class="ty">Cons</span>(<a href="#L21"><span class="fn">word_at</span></a>(&amp;v, n), out) }
+<a class="ln" id="L35" href="#L35">35</a>  out
+<a class="ln" id="L36" href="#L36">36</a>}
+<a class="ln" id="L37" href="#L37">37</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">same_value</span>(<span class="var">a</span>: &amp;<a href="#L10"><span class="ty">Value</span></a>, <span class="var">b</span>: &amp;<a href="#L10"><span class="ty">Value</span></a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L38" href="#L38">38</a>  <a href="#L31"><span class="fn">words_list</span></a>(&amp;a.words) == <a href="#L31"><span class="fn">words_list</span></a>(&amp;b.words) &amp;&amp; <a href="#L31"><span class="fn">words_list</span></a>(&amp;a.blob) == <a href="#L31"><span class="fn">words_list</span></a>(&amp;b.blob)
+<a class="ln" id="L39" href="#L39">39</a>}
+<a class="ln" id="L40" href="#L40">40</a>
+<a class="ln" id="L41" href="#L41">41</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">registry</span>(): <a href="#L19"><span class="ty">Registry</span></a> { <span class="ty">Registry</span> { types: <span class="fn">Vec::new</span>(), states: <span class="fn">Vec::new</span>() } }
+<a class="ln" id="L42" href="#L42">42</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">register_type</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L19"><span class="ty">Registry</span></a>, <span class="var">key</span>: <a href="#L14"><span class="ty">TypeKey</span></a>, <span class="var">layout</span>: <a href="#L13"><span class="ty">Layout</span></a>): <span class="ty">Result</span>(u64, <span class="ty">Text</span>) ! {div, overflow} {
+<a class="ln" id="L43" href="#L43">43</a>  <span class="kw">match</span> <a href="#L53"><span class="fn">resolve_key</span></a>(&amp;r, key) {
+<a class="ln" id="L44" href="#L44">44</a>    <span class="ty">Some</span>(n) =&gt; <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.types, n) {
+<a class="ln" id="L45" href="#L45">45</a>      <span class="ty">Some</span>(t) =&gt; <span class="kw">if</span> t.layout == layout { <span class="ty">Ok</span>(n) } <span class="kw">else</span> { <span class="ty">Err</span>(<span class="str">&quot;a type key is bound to two layouts&quot;</span>) }
+<a class="ln" id="L46" href="#L46">46</a>      <span class="ty">None</span> =&gt; <span class="ty">Err</span>(<span class="str">&quot;invalid registry&quot;</span>)
+<a class="ln" id="L47" href="#L47">47</a>    }
+<a class="ln" id="L48" href="#L48">48</a>    <span class="ty">None</span> =&gt; { <span class="kw">let</span> n := <span class="fn">Vec::len</span>(&amp;r.types); <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> r.types, <span class="ty">TypeInfo</span> { key: key, layout: layout }); <span class="ty">Ok</span>(n) }
+<a class="ln" id="L49" href="#L49">49</a>  }
+<a class="ln" id="L50" href="#L50">50</a>}
+<a class="ln" id="L51" href="#L51">51</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">layout_of</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>, <span class="var">ty</span>: u64): <span class="ty">Option</span>(<a href="#L13"><span class="ty">Layout</span></a>) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.types, ty) { <span class="ty">Some</span>(t) =&gt; <span class="ty">Some</span>(t.layout), <span class="ty">None</span> =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L52" href="#L52">52</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">key_of</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>, <span class="var">ty</span>: u64): <span class="ty">Option</span>(<a href="#L14"><span class="ty">TypeKey</span></a>) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.types, ty) { <span class="ty">Some</span>(t) =&gt; <span class="ty">Some</span>(t.key), <span class="ty">None</span> =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L53" href="#L53">53</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">resolve_key</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>, <span class="var">key</span>: <a href="#L14"><span class="ty">TypeKey</span></a>): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L54" href="#L54">54</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L55" href="#L55">55</a>  <span class="kw">var</span> found: <span class="ty">Option</span>(u64) := <span class="ty">None</span>
+<a class="ln" id="L56" href="#L56">56</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;r.types) &amp;&amp; found == <span class="ty">None</span> {
+<a class="ln" id="L57" href="#L57">57</a>    <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.types, i) { <span class="ty">Some</span>(t) =&gt; <span class="kw">if</span> t.key == key { found := <span class="ty">Some</span>(i) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L58" href="#L58">58</a>    i := i + <span class="num">1</span>
+<a class="ln" id="L59" href="#L59">59</a>  }
+<a class="ln" id="L60" href="#L60">60</a>  found
+<a class="ln" id="L61" href="#L61">61</a>}
+<a class="ln" id="L62" href="#L62">62</a><span class="com">// The State slot of (owner, world type), issued on first use.</span>
+<a class="ln" id="L63" href="#L63">63</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">state_slot</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L19"><span class="ty">Registry</span></a>, <span class="var">owner</span>: <span class="ty">Text</span>, <span class="var">ty</span>: u64): <span class="ty">Option</span>(u64) ! {div, overflow} {
+<a class="ln" id="L64" href="#L64">64</a>  <span class="kw">if</span> ty &gt;= <span class="fn">Vec::len</span>(&amp;r.types) { <span class="ty">None</span> } <span class="kw">else</span> {
+<a class="ln" id="L65" href="#L65">65</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L66" href="#L66">66</a>    <span class="kw">var</span> found: <span class="ty">Option</span>(u64) := <span class="ty">None</span>
+<a class="ln" id="L67" href="#L67">67</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;r.states) &amp;&amp; found == <span class="ty">None</span> {
+<a class="ln" id="L68" href="#L68">68</a>      <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.states, i) { <span class="ty">Some</span>(s) =&gt; <span class="kw">if</span> s.owner == owner &amp;&amp; s.ty == ty { found := <span class="ty">Some</span>(i) }, <span class="ty">None</span> =&gt; {} }
+<a class="ln" id="L69" href="#L69">69</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L70" href="#L70">70</a>    }
+<a class="ln" id="L71" href="#L71">71</a>    <span class="kw">match</span> found {
+<a class="ln" id="L72" href="#L72">72</a>      <span class="ty">Some</span>(n) =&gt; <span class="ty">Some</span>(n)
+<a class="ln" id="L73" href="#L73">73</a>      <span class="ty">None</span> =&gt; { <span class="kw">let</span> n := <span class="fn">Vec::len</span>(&amp;r.states); <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> r.states, <span class="ty">StateSlot</span> { owner: owner, ty: ty }); <span class="ty">Some</span>(n) }
+<a class="ln" id="L74" href="#L74">74</a>    }
+<a class="ln" id="L75" href="#L75">75</a>  }
+<a class="ln" id="L76" href="#L76">76</a>}
+<a class="ln" id="L77" href="#L77">77</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">state_type</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>, <span class="var">slot</span>: u64): <span class="ty">Option</span>(u64) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.states, slot) { <span class="ty">Some</span>(s) =&gt; <span class="ty">Some</span>(s.ty), <span class="ty">None</span> =&gt; <span class="ty">None</span> } }
+<a class="ln" id="L78" href="#L78">78</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">state_name</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>, <span class="var">slot</span>: u64): <span class="ty">Option</span>(<span class="ty">Text</span> × <a href="#L14"><span class="ty">TypeKey</span></a>) {
+<a class="ln" id="L79" href="#L79">79</a>  <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.states, slot) {
+<a class="ln" id="L80" href="#L80">80</a>    <span class="ty">None</span> =&gt; <span class="ty">None</span>
+<a class="ln" id="L81" href="#L81">81</a>    <span class="ty">Some</span>(s) =&gt; <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.types, s.ty) { <span class="ty">Some</span>(t) =&gt; <span class="ty">Some</span>(#(s.owner, t.key)), <span class="ty">None</span> =&gt; <span class="ty">None</span> }
+<a class="ln" id="L82" href="#L82">82</a>  }
+<a class="ln" id="L83" href="#L83">83</a>}
+<a class="ln" id="L84" href="#L84">84</a><span class="com">// `model` numbers every type and State slot `target` numbers the same way,</span>
+<a class="ln" id="L85" href="#L85">85</a><span class="com">// and perhaps more after them.</span>
+<a class="ln" id="L86" href="#L86">86</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">numbering_extends</span>(<span class="var">model</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>, <span class="var">target</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L87" href="#L87">87</a>  <span class="kw">if</span> <span class="fn">Vec::len</span>(&amp;target.types) &gt; <span class="fn">Vec::len</span>(&amp;model.types) || <span class="fn">Vec::len</span>(&amp;target.states) &gt; <span class="fn">Vec::len</span>(&amp;model.states) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L88" href="#L88">88</a>    <span class="kw">var</span> ok := <span class="kw">true</span>
+<a class="ln" id="L89" href="#L89">89</a>    <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L90" href="#L90">90</a>    <span class="kw">while</span> ok &amp;&amp; i &lt; <span class="fn">Vec::len</span>(&amp;target.types) {
+<a class="ln" id="L91" href="#L91">91</a>      ok := <span class="kw">match</span> #(<span class="fn">Vec::get</span>(&amp;target.types, i), <span class="fn">Vec::get</span>(&amp;model.types, i)) { #(<span class="ty">Some</span>(a), <span class="ty">Some</span>(b)) =&gt; a == b, _ =&gt; <span class="kw">false</span> }
+<a class="ln" id="L92" href="#L92">92</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L93" href="#L93">93</a>    }
+<a class="ln" id="L94" href="#L94">94</a>    i := <span class="num">0</span>
+<a class="ln" id="L95" href="#L95">95</a>    <span class="kw">while</span> ok &amp;&amp; i &lt; <span class="fn">Vec::len</span>(&amp;target.states) {
+<a class="ln" id="L96" href="#L96">96</a>      ok := <span class="kw">match</span> #(<span class="fn">Vec::get</span>(&amp;target.states, i), <span class="fn">Vec::get</span>(&amp;model.states, i)) { #(<span class="ty">Some</span>(a), <span class="ty">Some</span>(b)) =&gt; a == b, _ =&gt; <span class="kw">false</span> }
+<a class="ln" id="L97" href="#L97">97</a>      i := i + <span class="num">1</span>
+<a class="ln" id="L98" href="#L98">98</a>    }
+<a class="ln" id="L99" href="#L99">99</a>    ok
+<a class="ln" id="L100" href="#L100">100</a>  }
+<a class="ln" id="L101" href="#L101">101</a>}
+<a class="ln" id="L102" href="#L102">102</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">copy_registry</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>): <a href="#L19"><span class="ty">Registry</span></a> ! {div, overflow} {
+<a class="ln" id="L103" href="#L103">103</a>  <span class="kw">var</span> out := <a href="#L41"><span class="fn">registry</span></a>()
+<a class="ln" id="L104" href="#L104">104</a>  <span class="kw">var</span> i: u64 := <span class="num">0</span>
+<a class="ln" id="L105" href="#L105">105</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;r.types) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.types, i) { <span class="ty">Some</span>(t) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> out.types, t), <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L106" href="#L106">106</a>  i := <span class="num">0</span>
+<a class="ln" id="L107" href="#L107">107</a>  <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;r.states) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;r.states, i) { <span class="ty">Some</span>(s) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> out.states, s), <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L108" href="#L108">108</a>  out
+<a class="ln" id="L109" href="#L109">109</a>}
+<a class="ln" id="L110" href="#L110">110</a><span class="com">// `target` takes the numbers `source` issued after the ones they share;</span>
+<a class="ln" id="L111" href="#L111">111</a><span class="com">// false (and no change) when `target` numbered one of its own since.</span>
+<a class="ln" id="L112" href="#L112">112</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">extend_numbering</span>(<span class="var">target</span>: &amp;<span class="kw">mut</span> <a href="#L19"><span class="ty">Registry</span></a>, <span class="var">source</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>): <span class="ty">Bool</span> ! {div, overflow} {
+<a class="ln" id="L113" href="#L113">113</a>  <span class="kw">if</span> <span class="fn">not</span>(<a href="#L86"><span class="fn">numbering_extends</span></a>(&amp;source, &amp;target)) { <span class="kw">false</span> } <span class="kw">else</span> {
+<a class="ln" id="L114" href="#L114">114</a>    <span class="kw">var</span> i := <span class="fn">Vec::len</span>(&amp;target.types)
+<a class="ln" id="L115" href="#L115">115</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;source.types) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;source.types, i) { <span class="ty">Some</span>(t) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> target.types, t), <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L116" href="#L116">116</a>    i := <span class="fn">Vec::len</span>(&amp;target.states)
+<a class="ln" id="L117" href="#L117">117</a>    <span class="kw">while</span> i &lt; <span class="fn">Vec::len</span>(&amp;source.states) { <span class="kw">match</span> <span class="fn">Vec::get</span>(&amp;source.states, i) { <span class="ty">Some</span>(s) =&gt; <span class="fn">Vec::push</span>(&amp;<span class="kw">mut</span> target.states, s), <span class="ty">None</span> =&gt; {} }; i := i + <span class="num">1</span> }
+<a class="ln" id="L118" href="#L118">118</a>    <span class="kw">true</span>
+<a class="ln" id="L119" href="#L119">119</a>  }
+<a class="ln" id="L120" href="#L120">120</a>}
+<a class="ln" id="L121" href="#L121">121</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">type_count</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>): u64 { <span class="fn">Vec::len</span>(&amp;r.types) }
+<a class="ln" id="L122" href="#L122">122</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">state_count</span>(<span class="var">r</span>: &amp;<a href="#L19"><span class="ty">Registry</span></a>): u64 { <span class="fn">Vec::len</span>(&amp;r.states) }
+<a class="ln" id="L123" href="#L123">123</a><span class="com">// Drop the types numbered at or after `n` (a registration that failed</span>
+<a class="ln" id="L124" href="#L124">124</a><span class="com">// part way: numbers nothing stored yet).</span>
+<a class="ln" id="L125" href="#L125">125</a><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">forget_types_from</span>(<span class="var">r</span>: &amp;<span class="kw">mut</span> <a href="#L19"><span class="ty">Registry</span></a>, <span class="var">n</span>: u64): <span class="ty">Unit</span> ! {div, overflow} {
+<a class="ln" id="L126" href="#L126">126</a>  <span class="kw">while</span> <span class="fn">Vec::len</span>(&amp;r.types) &gt; n { <span class="kw">let</span> _gone := <span class="fn">Vec::pop</span>(&amp;<span class="kw">mut</span> r.types) }
+<a class="ln" id="L127" href="#L127">127</a>}
+</code></pre>
+</html>
